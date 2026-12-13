@@ -1,0 +1,545 @@
+//! I server in esecuzione e i documenti aperti su di essi.
+//!
+//! Il [`Manager`] vive nell'app (thread della UI) e non attende mai: avvia i
+//! processi sul proprio runtime tokio, restituisce come future le risposte
+//! da attendere (`initialize`, richieste) e manda gli eventi dei server su
+//! un canale (vedi [`Manager::take_events`]). Un server per (configurazione,
+//! radice del workspace), avviato all'apertura del primo file del suo
+//! linguaggio.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+use editor_core::ropey::Rope;
+use editor_core::{AppliedTxn, DocId};
+use lsp_types::notification::{
+    DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
+};
+use lsp_types::{
+    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    DidSaveTextDocumentParams, InitializeParams, InitializeResult, ServerCapabilities,
+    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri,
+    VersionedTextDocumentIdentifier, WorkspaceFolder,
+};
+use serde_json::json;
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc;
+
+use crate::client::{self, Client, Error, EventSender, ServerEvent, ServerId};
+use crate::log::Log;
+use crate::position::{Encoding, to_lsp};
+use crate::servers::{self, ServerConfig};
+use crate::sync::{SyncOptions, Versions, content_changes};
+use crate::uri;
+
+pub type InitFuture = Pin<Box<dyn Future<Output = Result<InitializeResult, Error>> + Send>>;
+
+/// A server to initialize: await the future, then call
+/// [`Manager::initialized`] with its result.
+pub struct Start {
+    pub server: ServerId,
+    pub init: InitFuture,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    /// Waiting for the answer to `initialize`.
+    Starting,
+    Running,
+    /// The program is not installed (not in `PATH`).
+    NotFound,
+    /// It could not start, failed `initialize` or exited on its own.
+    Failed(String),
+    /// Shut down by us.
+    Stopped,
+}
+
+pub struct Server {
+    pub id: ServerId,
+    pub config: &'static ServerConfig,
+    pub root: PathBuf,
+    pub status: Status,
+    client: Option<Client>,
+    pub capabilities: Option<ServerCapabilities>,
+    pub encoding: Encoding,
+    sync: SyncOptions,
+}
+
+impl Server {
+    pub fn client(&self) -> Option<&Client> {
+        self.client
+            .as_ref()
+            .filter(|_| self.status == Status::Running)
+    }
+}
+
+struct Doc {
+    server: ServerId,
+    path: PathBuf,
+    uri: Uri,
+    language_id: &'static str,
+    /// The current text, for `didOpen` (also after a restart).
+    text: Rope,
+    /// Set once `didOpen` was sent.
+    versions: Option<Versions>,
+}
+
+/// Where a request about a document goes.
+pub struct DocTarget<'a> {
+    pub client: &'a Client,
+    pub uri: Uri,
+    pub encoding: Encoding,
+    /// The version the server has: answers refer to it.
+    pub version: i32,
+}
+
+pub struct Manager {
+    rt: Option<Runtime>,
+    events: EventSender,
+    receiver: Option<mpsc::UnboundedReceiver<ServerEvent>>,
+    servers: Vec<Server>,
+    docs: HashMap<DocId, Doc>,
+    next_id: ServerId,
+    log: Option<Log>,
+    registry: &'static [ServerConfig],
+}
+
+impl Manager {
+    pub fn new() -> io::Result<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("lsp")
+            .enable_all()
+            .build()?;
+        let (events, receiver) = mpsc::unbounded_channel();
+        Ok(Self {
+            rt: Some(rt),
+            events,
+            receiver: Some(receiver),
+            servers: Vec::new(),
+            docs: HashMap::new(),
+            next_id: 1,
+            log: Log::from_env(),
+            registry: servers::SERVERS,
+        })
+    }
+
+    /// A manager that takes its servers from `registry` (tests).
+    pub fn with_registry(registry: &'static [ServerConfig]) -> io::Result<Self> {
+        let mut manager = Self::new()?;
+        manager.registry = registry;
+        Ok(manager)
+    }
+
+    /// The events of every server, once (for the UI's subscription).
+    pub fn take_events(&mut self) -> Option<mpsc::UnboundedReceiver<ServerEvent>> {
+        self.receiver.take()
+    }
+
+    pub fn servers(&self) -> &[Server] {
+        &self.servers
+    }
+
+    pub fn server(&self, id: ServerId) -> Option<&Server> {
+        self.servers.iter().find(|s| s.id == id)
+    }
+
+    fn server_mut(&mut self, id: ServerId) -> Option<&mut Server> {
+        self.servers.iter_mut().find(|s| s.id == id)
+    }
+
+    /// The server of document `doc`, if it has one.
+    pub fn server_of(&self, doc: DocId) -> Option<&Server> {
+        self.server(self.docs.get(&doc)?.server)
+    }
+
+    /// The document open at `path` on `server`.
+    pub fn doc_at(&self, server: ServerId, path: &Path) -> Option<DocId> {
+        let path = uri::normalize(path);
+        self.docs
+            .iter()
+            .find(|(_, d)| d.server == server && d.path == path)
+            .map(|(&id, _)| id)
+    }
+
+    /// Attaches document `doc` (the file `path` of `language`) to the server
+    /// for its language and `root`, starting it if needed. Nothing happens for
+    /// languages without a server or a document already attached to `path`.
+    pub fn open(
+        &mut self,
+        doc: DocId,
+        path: &Path,
+        language: &str,
+        text: &Rope,
+        root: &Path,
+    ) -> Option<Start> {
+        let path = uri::normalize(path);
+        if self.docs.get(&doc).is_some_and(|d| d.path == path) {
+            return None;
+        }
+        self.close(doc);
+        let (config, language_id) = servers::for_language(self.registry, language, &path)?;
+        let uri = uri::from_path(&path)?;
+        let root = uri::normalize(root);
+        let existing = self
+            .servers
+            .iter()
+            .find(|s| std::ptr::eq(s.config, config) && s.root == root)
+            .map(|s| s.id);
+        let (server, start) = match existing {
+            Some(id) => (id, None),
+            None => {
+                let id = self.next_id;
+                self.next_id += 1;
+                self.servers.push(Server {
+                    id,
+                    config,
+                    root,
+                    status: Status::Stopped,
+                    client: None,
+                    capabilities: None,
+                    encoding: Encoding::default(),
+                    sync: SyncOptions::from_capabilities(&ServerCapabilities::default()),
+                });
+                (id, self.start(id))
+            }
+        };
+        self.docs.insert(
+            doc,
+            Doc {
+                server,
+                path,
+                uri,
+                language_id,
+                text: text.clone(),
+                versions: None,
+            },
+        );
+        if self
+            .server(server)
+            .is_some_and(|s| s.status == Status::Running)
+        {
+            self.did_open(doc);
+        }
+        start
+    }
+
+    /// Spawns server `id`'s process and returns its `initialize`.
+    fn start(&mut self, id: ServerId) -> Option<Start> {
+        let rt = self.rt.as_ref()?.handle().clone();
+        let (events, log) = (self.events.clone(), self.log.clone());
+        let server = self.server_mut(id)?;
+        server.capabilities = None;
+        let Some(program) = servers::find_program(server.config.command) else {
+            server.status = Status::NotFound;
+            if let Some(log) = &log {
+                log.write(server.config.name, "!!", "programma non trovato nel PATH");
+            }
+            return None;
+        };
+        let mut command = tokio::process::Command::new(program);
+        command.args(server.config.args).current_dir(&server.root);
+        let root_uri = uri::from_path(&server.root);
+        let folder_name = server
+            .root
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let folders: Vec<WorkspaceFolder> = root_uri
+            .iter()
+            .map(|uri| WorkspaceFolder {
+                uri: uri.clone(),
+                name: folder_name.clone(),
+            })
+            .collect();
+        let opts = client::Options {
+            id,
+            name: server.config.name.to_owned(),
+            folders: folders.clone(),
+            events,
+            log,
+            rt,
+        };
+        let client = match Client::spawn(command, opts) {
+            Ok(client) => client,
+            Err(e) => {
+                server.status = if e.kind() == io::ErrorKind::NotFound {
+                    Status::NotFound
+                } else {
+                    Status::Failed(e.to_string())
+                };
+                return None;
+            }
+        };
+        let init = client.initialize(initialize_params(root_uri, folders));
+        server.client = Some(client);
+        server.status = Status::Starting;
+        Some(Start {
+            server: id,
+            init: Box::pin(init),
+        })
+    }
+
+    /// The answer to `initialize` of server `id`: the documents attached
+    /// meanwhile are opened.
+    pub fn initialized(&mut self, id: ServerId, result: Result<InitializeResult, Error>) {
+        let Some(server) = self.server_mut(id) else {
+            return;
+        };
+        if server.status != Status::Starting {
+            return;
+        }
+        match result {
+            Ok(result) => {
+                let caps = result.capabilities;
+                server.encoding = Encoding::from_kind(caps.position_encoding.as_ref());
+                server.sync = SyncOptions::from_capabilities(&caps);
+                server.capabilities = Some(caps);
+                server.status = Status::Running;
+                let docs: Vec<DocId> = self
+                    .docs
+                    .iter()
+                    .filter(|(_, d)| d.server == id)
+                    .map(|(&doc, _)| doc)
+                    .collect();
+                for doc in docs {
+                    self.did_open(doc);
+                }
+            }
+            Err(e) => {
+                server.status = Status::Failed(e.to_string());
+                if let Some(client) = server.client.take() {
+                    // Not usable: shut it down (the task is already spawned).
+                    drop(client.shutdown());
+                }
+            }
+        }
+    }
+
+    fn did_open(&mut self, doc: DocId) {
+        let Some(d) = self.docs.get_mut(&doc) else {
+            return;
+        };
+        let Some(server) = self.servers.iter().find(|s| s.id == d.server) else {
+            return;
+        };
+        let Some(client) = server.client() else {
+            return;
+        };
+        let version = 0;
+        if server.sync.open_close {
+            client.notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: d.uri.clone(),
+                    language_id: d.language_id.to_owned(),
+                    version,
+                    text: d.text.to_string(),
+                },
+            });
+        }
+        d.versions = Some(Versions::new(version, d.text.clone()));
+    }
+
+    /// The text of `doc` changed: `didChange` with a new version.
+    pub fn changed(&mut self, doc: DocId, applied: &[AppliedTxn]) {
+        let Some(d) = self.docs.get_mut(&doc) else {
+            return;
+        };
+        let Some(last) = applied.last() else {
+            return;
+        };
+        d.text = last.after.clone();
+        let Some(versions) = &mut d.versions else {
+            return;
+        };
+        let Some(server) = self.servers.iter().find(|s| s.id == d.server) else {
+            return;
+        };
+        let Some(client) = server.client() else {
+            return;
+        };
+        let changes = content_changes(applied, server.encoding, server.sync.change);
+        let version = versions.push(applied);
+        if server.sync.open_close && !changes.is_empty() {
+            client.notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: d.uri.clone(),
+                    version,
+                },
+                content_changes: changes,
+            });
+        }
+    }
+
+    pub fn saved(&mut self, doc: DocId) {
+        let Some(d) = self.docs.get(&doc) else {
+            return;
+        };
+        let Some(server) = self.server(d.server) else {
+            return;
+        };
+        let (Some(client), Some(include_text), Some(_)) =
+            (server.client(), server.sync.save, &d.versions)
+        else {
+            return;
+        };
+        client.notify::<DidSaveTextDocument>(DidSaveTextDocumentParams {
+            text_document: TextDocumentIdentifier { uri: d.uri.clone() },
+            text: include_text.then(|| d.text.to_string()),
+        });
+    }
+
+    /// `doc` was closed (or bound to another file): `didClose`.
+    pub fn close(&mut self, doc: DocId) {
+        let Some(d) = self.docs.remove(&doc) else {
+            return;
+        };
+        let Some(server) = self.server(d.server) else {
+            return;
+        };
+        if let (Some(client), Some(_), true) =
+            (server.client(), &d.versions, server.sync.open_close)
+        {
+            client.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
+                text_document: TextDocumentIdentifier { uri: d.uri },
+            });
+        }
+    }
+
+    /// Documents attached to some server.
+    pub fn docs(&self) -> impl Iterator<Item = DocId> + '_ {
+        self.docs.keys().copied()
+    }
+
+    /// The connection of server `id` ended (an [`client::Event::Closed`]).
+    pub fn closed(&mut self, id: ServerId, expected: bool, status: Option<String>) {
+        let Some(server) = self.server_mut(id) else {
+            return;
+        };
+        server.client = None;
+        server.status = if expected {
+            Status::Stopped
+        } else {
+            Status::Failed(status.unwrap_or_else(|| "connessione chiusa".to_owned()))
+        };
+        for d in self.docs.values_mut().filter(|d| d.server == id) {
+            d.versions = None;
+        }
+    }
+
+    /// Starts server `id` again; its documents are opened once initialized.
+    pub fn restart(&mut self, id: ServerId) -> Option<Start> {
+        let server = self.server_mut(id)?;
+        if matches!(server.status, Status::Starting | Status::Running) {
+            return None;
+        }
+        self.start(id)
+    }
+
+    /// Where requests about `doc` go: `None` without a running server or
+    /// before `didOpen`.
+    pub fn target(&self, doc: DocId) -> Option<DocTarget<'_>> {
+        let d = self.docs.get(&doc)?;
+        let server = self.server(d.server)?;
+        Some(DocTarget {
+            client: server.client()?,
+            uri: d.uri.clone(),
+            encoding: server.encoding,
+            version: d.versions.as_ref()?.current(),
+        })
+    }
+
+    /// The position parameters for char `pos` of `doc`, with the version
+    /// the server will answer for.
+    pub fn position(
+        &self,
+        doc: DocId,
+        pos: usize,
+    ) -> Option<(DocTarget<'_>, TextDocumentPositionParams)> {
+        let target = self.target(doc)?;
+        let text = self.docs.get(&doc)?.versions.as_ref()?.text()?;
+        let params = TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier {
+                uri: target.uri.clone(),
+            },
+            position: to_lsp(text, pos, target.encoding),
+        };
+        Some((target, params))
+    }
+
+    /// The versions sent for `doc` and the server's encoding, to map answers.
+    pub fn versions(&self, doc: DocId) -> Option<(&Versions, Encoding)> {
+        let d = self.docs.get(&doc)?;
+        Some((d.versions.as_ref()?, self.server(d.server)?.encoding))
+    }
+
+    /// Shuts every server down (`shutdown`, `exit`); for quitting.
+    pub fn shutdown_all(&mut self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let shutdowns: Vec<_> = self
+            .servers
+            .iter_mut()
+            .filter_map(|s| {
+                s.status = Status::Stopped;
+                s.client.take()
+            })
+            .map(|c| c.shutdown())
+            .collect();
+        async move {
+            for s in shutdowns {
+                s.await;
+            }
+        }
+    }
+}
+
+impl Drop for Manager {
+    fn drop(&mut self) {
+        // Never wait for the runtime's tasks (the UI thread is quitting).
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+/// What we tell the server about us: only what we implement.
+fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> InitializeParams {
+    let params = json!({
+        "processId": std::process::id(),
+        "clientInfo": { "name": "editor", "version": env!("CARGO_PKG_VERSION") },
+        "rootUri": root,
+        "workspaceFolders": folders,
+        "capabilities": {
+            "general": { "positionEncodings": ["utf-8", "utf-16"] },
+            "textDocument": {
+                "synchronization": { "didSave": true, "dynamicRegistration": false },
+                "publishDiagnostics": { "versionSupport": true, "relatedInformation": false },
+                "hover": { "contentFormat": ["markdown", "plaintext"] },
+                "definition": { "linkSupport": true }
+            },
+            "window": { "workDoneProgress": true, "showMessage": {} },
+            "workspace": { "configuration": true, "workspaceFolders": true }
+        }
+    });
+    serde_json::from_value(params).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initialize_params_declare_our_capabilities() {
+        let root = uri::from_path(&std::env::current_dir().unwrap());
+        let params = initialize_params(root.clone(), Vec::new());
+        assert_eq!(params.process_id, Some(std::process::id()));
+        let caps = params.capabilities;
+        let general = caps.general.unwrap();
+        assert_eq!(general.position_encodings.unwrap().len(), 2);
+        let text = caps.text_document.unwrap();
+        assert!(text.hover.is_some() && text.definition.is_some());
+        assert!(text.completion.is_none());
+        assert_eq!(caps.window.unwrap().work_done_progress, Some(true));
+    }
+}

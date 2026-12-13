@@ -290,7 +290,7 @@ impl Client {
         params: Value,
     ) -> (
         i64,
-        impl Future<Output = Result<Value, Error>> + Send + 'static,
+        impl Future<Output = Result<Value, Error>> + Send + 'static + use<>,
     ) {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -319,7 +319,7 @@ impl Client {
         params: R::Params,
     ) -> (
         i64,
-        impl Future<Output = Result<R::Result, Error>> + Send + 'static,
+        impl Future<Output = Result<R::Result, Error>> + Send + 'static + use<R>,
     ) {
         let params = serde_json::to_value(params).unwrap_or(Value::Null);
         let (id, result) = self.request_raw(R::METHOD, params);
@@ -349,7 +349,7 @@ impl Client {
     pub fn initialize(
         &self,
         params: InitializeParams,
-    ) -> impl Future<Output = Result<InitializeResult, Error>> + Send + 'static {
+    ) -> impl Future<Output = Result<InitializeResult, Error>> + Send + 'static + use<> {
         let (_, result) = self.request::<lsp_types::request::Initialize>(params);
         let this = self.clone();
         async move {
@@ -361,7 +361,7 @@ impl Client {
 
     /// `shutdown` (with a timeout), then `exit`. Runs on the client's
     /// runtime, so it can be awaited from any executor.
-    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static {
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
         let this = self.clone();
         let task = self.inner.rt.spawn(async move {

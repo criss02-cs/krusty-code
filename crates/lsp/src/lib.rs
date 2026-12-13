@@ -6,11 +6,14 @@
 pub mod client;
 pub mod jsonrpc;
 pub mod log;
+pub mod manager;
 pub mod position;
+pub mod servers;
 pub mod sync;
 pub mod transport;
 pub mod uri;
 
 pub use client::{Client, Error, Event, ServerEvent, ServerId};
 pub use lsp_types;
+pub use manager::{Manager, Server, Start, Status};
 pub use position::Encoding;
