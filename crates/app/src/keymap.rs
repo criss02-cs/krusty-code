@@ -75,6 +75,8 @@ pub enum Global {
     },
     /// F12: go to the definition of the symbol at the cursor.
     Definition,
+    /// Ctrl+I: second key of Ctrl+K Ctrl+I (hover at the cursor).
+    Info,
     /// Back or forward in the history of positions.
     Navigate {
         back: bool,
@@ -124,6 +126,7 @@ pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
                 'k' => Some(Global::ChordK),
                 'o' => Some(Global::OpenFile),
                 'p' => Some(Global::Picker),
+                'i' => Some(Global::Info),
                 _ => Some(Global::Other),
             }
         }

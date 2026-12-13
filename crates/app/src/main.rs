@@ -5,9 +5,11 @@
 mod diagnostics;
 mod dialog;
 mod goto;
+mod hover;
 mod keymap;
 mod locations;
 mod lsp;
+mod markdown;
 mod modal;
 mod nav;
 mod picker;
@@ -76,6 +78,8 @@ struct App {
     generation: u64,
     /// The go-to-definition waiting for its answer.
     definition: Option<goto::Ticket>,
+    /// The hover request waiting for its answer (to cancel it).
+    hover_request: Option<(editor_lsp::ServerId, i64)>,
     /// Bumped to center the view on the cursor (after a jump).
     center: u64,
     /// Where the jumps came from (Alt+←/→).
@@ -130,6 +134,8 @@ enum Message {
     Search(search_bar::Msg),
     Picker(picker::Msg),
     Locations(locations::Msg),
+    /// The answer to a hover request.
+    Hover(goto::Ticket, Box<hover::HoverResult>),
     /// The answer to a go-to-definition.
     Definition(
         goto::Ticket,
@@ -183,6 +189,7 @@ impl App {
             popup: None,
             generation: 0,
             definition: None,
+            hover_request: None,
             center: 0,
             nav: nav::History::default(),
         }
@@ -216,6 +223,7 @@ impl App {
             | Message::SavePicked { .. }
             | Message::Modal(_)
             | Message::Definition(..)
+            | Message::Hover(..)
             | Message::Parsed(..) => false,
             Message::Lsp(_) => false,
             Message::Status(_) => true,
@@ -249,7 +257,7 @@ impl App {
         }
         // Any key or click hides the popup.
         if matches!(message, Message::Edit(_) | Message::Global(..)) {
-            self.popup = None;
+            self.hide_popup();
         }
         let before = (self.ws.active_id(), self.doc().revision());
         let task = match message {
@@ -284,6 +292,10 @@ impl App {
                     }
                     None => Task::none(),
                 }
+            }
+            Message::Hover(ticket, result) => {
+                self.hover_result(ticket, *result);
+                Task::none()
             }
             Message::Definition(ticket, encoding, result) => {
                 self.definition_result(ticket, encoding, *result)
@@ -408,10 +420,20 @@ impl App {
     }
 
     fn global(&mut self, key: Global, status: event::Status) -> Task<Message> {
-        // Ctrl+K Ctrl+O: open folder. Any other key cancels the chord.
-        if std::mem::take(&mut self.chord) && key == Global::OpenFile {
-            let task = dialog::pick_folder(self.ws.root());
-            return self.dialog(task, Message::FolderPicked);
+        // Ctrl+K Ctrl+O: open folder, Ctrl+K Ctrl+I: hover. Any other key
+        // cancels the chord.
+        if std::mem::take(&mut self.chord) {
+            match key {
+                Global::OpenFile => {
+                    let task = dialog::pick_folder(self.ws.root());
+                    return self.dialog(task, Message::FolderPicked);
+                }
+                Global::Info => {
+                    let head = self.doc().selection().primary().head;
+                    return self.show_popup(head, Vec::new());
+                }
+                _ => {}
+            }
         }
         // While the picker is open its field has the keyboard.
         if let Some(overlay) = &mut self.picker {
@@ -510,6 +532,7 @@ impl App {
                 Task::none()
             }
             Global::Navigate { back } => self.navigate(back),
+            Global::Info => Task::none(),
             Global::Definition => {
                 let head = self.doc().selection().primary().head;
                 self.goto_definition(head)
@@ -519,20 +542,15 @@ impl App {
 
     fn pointer(&mut self, pointer: widget::Pointer) -> Task<Message> {
         match pointer {
-            widget::Pointer::Moved => self.popup = None,
+            widget::Pointer::Moved => self.hide_popup(),
             widget::Pointer::Definition { pos } => {
-                self.popup = None;
+                self.hide_popup();
                 self.execute(Command::SetCursor { pos, extend: false });
                 return self.goto_definition(pos);
             }
             widget::Pointer::Rest { pos } => {
-                let doc = self.ws.active_id();
-                let diagnostics = self.diagnostics.at(doc, pos);
-                self.popup = (!diagnostics.is_empty()).then_some(popup::Popup {
-                    doc,
-                    anchor: pos,
-                    diagnostics,
-                });
+                let diagnostics = self.diagnostics.at(self.ws.active_id(), pos);
+                return self.show_popup(pos, diagnostics);
             }
         }
         Task::none()
@@ -561,6 +579,8 @@ impl App {
             doc,
             anchor: start,
             diagnostics,
+            hover: Vec::new(),
+            hover_ticket: None,
         });
     }
 
@@ -802,7 +822,7 @@ impl App {
         let popup = self
             .popup
             .as_ref()
-            .filter(|p| p.doc == self.ws.active_id())
+            .filter(|p| p.doc == self.ws.active_id() && !p.is_empty())
             .map(|p| (p.anchor, p.view()));
         let editor = widget::editor_view(self.ws.active_id(), doc, Message::Edit)
             .on_pointer(Message::Pointer)

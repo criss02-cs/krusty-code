@@ -12,6 +12,7 @@ editor-syntax = { version = "0.1.0", path = "../syntax" }
 iced = { version = "0.14", features = ["advanced"] }
 ignore = "0.4"
 nucleo = "0.5"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 rfd = "0.18"
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", default-features = false, features = ["sync"] }

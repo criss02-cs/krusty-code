@@ -98,12 +98,17 @@ async fn round_trip(args: &'static [&'static str]) {
                 work_done_progress_params: Default::default(),
             });
     let hover = hover.await.unwrap().unwrap();
-    let lsp_types::HoverContents::Scalar(lsp_types::MarkedString::String(s)) = hover.contents
-    else {
+    let lsp_types::HoverContents::Markup(markup) = hover.contents else {
         panic!("{hover:?}");
     };
     let col = if args.is_empty() { 4 } else { 5 };
-    assert_eq!(s, format!("{{\"character\":{col},\"line\":0}}"));
+    assert!(
+        markup
+            .value
+            .contains(&format!("**{{\"character\":{col},\"line\":0}}**")),
+        "{}",
+        markup.value
+    );
 
     // A crash, then a restart that opens the current text again.
     manager

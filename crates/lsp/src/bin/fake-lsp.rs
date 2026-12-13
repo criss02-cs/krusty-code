@@ -5,7 +5,7 @@
 //! - tiene il testo dei documenti applicando `didOpen`/`didChange` come un
 //!   server vero e a ogni modifica pubblica una diagnostica il cui messaggio
 //!   è il testo intero, con la versione;
-//! - `textDocument/hover`: risponde con la posizione ricevuta;
+//! - `textDocument/hover`: Markdown con la posizione ricevuta;
 //! - `textDocument/definition`: la riga 20 righe più sotto nello stesso file;
 //!   dalla prima riga due risultati (righe 11 e 26);
 //! - la notifica `test/crash` lo fa uscire con codice 3.
@@ -49,7 +49,13 @@ async fn serve(utf8: bool) {
                             "definitionProvider": true
                         }
                     }),
-                    "textDocument/hover" => json!({ "contents": params["position"].to_string() }),
+                    "textDocument/hover" => json!({ "contents": {
+                        "kind": "markdown",
+                        "value": format!(
+                            "```rust\nfn esempio(x: i32) -> bool\n```\n\nPosizione **{}** con `codice` e *corsivo*.",
+                            params["position"]
+                        )
+                    } }),
                     "textDocument/definition" => {
                         let uri = &params["textDocument"]["uri"];
                         let line = params["position"]["line"].as_u64().unwrap_or(0);

@@ -3,10 +3,14 @@
 //! geometria; qui si costruisce il contenuto.
 
 use editor_core::DocId;
-use iced::widget::{Column, column, container, text};
-use iced::{Element, Theme};
+use iced::font::{Style, Weight};
+use iced::widget::text::{Span, Wrapping};
+use iced::widget::{Column, column, container, rich_text, rule, text};
+use iced::{Element, Font, Theme};
 
 use crate::diagnostics::Diagnostic;
+use crate::goto::Ticket;
+use crate::markdown::{Block, Piece};
 use crate::widget::severity_color;
 
 pub struct Popup {
@@ -14,15 +18,30 @@ pub struct Popup {
     /// The char it is anchored at.
     pub anchor: usize,
     pub diagnostics: Vec<Diagnostic>,
+    /// The server's hover, once it answered.
+    pub hover: Vec<Block>,
+    /// The hover request still waiting for this popup.
+    pub hover_ticket: Option<Ticket>,
 }
 
 const SIZE: u32 = 13;
 
 impl Popup {
+    /// Nothing to show (yet): no diagnostics and no hover.
+    pub fn is_empty(&self) -> bool {
+        self.diagnostics.is_empty() && self.hover.is_empty()
+    }
+
     pub fn view<'a, Message: 'a>(&'a self) -> Element<'a, Message> {
         let mut items = Column::new().spacing(8);
         for d in &self.diagnostics {
             items = items.push(diagnostic(d));
+        }
+        if !self.diagnostics.is_empty() && !self.hover.is_empty() {
+            items = items.push(rule::horizontal(1));
+        }
+        for block in &self.hover {
+            items = items.push(markdown_block(block));
         }
         container(items)
             .padding(8)
@@ -63,4 +82,62 @@ fn diagnostic<'a, Message: 'a>(d: &'a Diagnostic) -> Element<'a, Message> {
     ]
     .spacing(2)
     .into()
+}
+
+fn markdown_block<'a, Message: 'a>(block: &'a Block) -> Element<'a, Message> {
+    match block {
+        Block::Text(pieces) => {
+            let spans: Vec<Span<'a, (), Font>> = pieces.iter().map(piece).collect();
+            rich_text(spans).size(SIZE).into()
+        }
+        Block::Code(lines) => {
+            let lines = lines.iter().map(|line| {
+                let spans: Vec<Span<'a, (), Font>> = line
+                    .iter()
+                    .map(|(t, color)| Span::new(t.as_str()).color_maybe(*color))
+                    .collect();
+                rich_text(spans)
+                    .size(SIZE)
+                    .font(Font::MONOSPACE)
+                    .wrapping(Wrapping::None)
+                    .into()
+            });
+            container(Column::with_children(lines))
+                .padding([4, 6])
+                .style(|theme: &Theme| {
+                    let palette = theme.extended_palette();
+                    container::Style {
+                        background: Some(palette.background.base.color.into()),
+                        border: iced::Border::default().rounded(3),
+                        ..container::Style::default()
+                    }
+                })
+                .clip(true)
+                .into()
+        }
+        Block::Rule => rule::horizontal(1).into(),
+    }
+}
+
+/// A styled piece of a paragraph. Bold and italic change the font, which
+/// cosmic-text 0.15 chooses per word: fine for Markdown, where emphasis
+/// covers whole words.
+fn piece(p: &Piece) -> Span<'_, (), Font> {
+    let mut font = if p.code {
+        Font::MONOSPACE
+    } else {
+        Font::DEFAULT
+    };
+    if p.bold {
+        font.weight = Weight::Bold;
+    }
+    if p.italic {
+        font.style = Style::Italic;
+    }
+    let span = Span::new(p.text.as_str()).font(font);
+    if p.code {
+        span.color(iced::color!(0xd19a66))
+    } else {
+        span
+    }
 }
