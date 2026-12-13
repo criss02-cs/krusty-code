@@ -18,6 +18,7 @@ use iced::widget::operation;
 
 use crate::locations::{self, Item};
 use crate::modal::Modal;
+use crate::nav::Place;
 use crate::{App, Message, Overlay, widget};
 
 /// A place to jump to, as the server gave it.
@@ -146,9 +147,43 @@ impl App {
         }
     }
 
+    /// Where the primary cursor is now, for the history.
+    fn place(&self) -> Place {
+        let doc = self.doc();
+        Place {
+            doc: self.ws.active_id(),
+            path: doc.buffer().path().map(Path::to_path_buf),
+            pos: doc.selection().primary().head,
+        }
+    }
+
+    /// Alt+← / Alt+→: back or forward in the history of positions.
+    pub(crate) fn navigate(&mut self, back: bool) -> Task<Message> {
+        let current = self.place();
+        let ws = &self.ws;
+        let reachable = |p: &Place| ws.get(p.doc).is_some() || p.path.is_some();
+        let Some(place) = self.nav.go(back, current, reachable) else {
+            return Task::none();
+        };
+        let id = match (self.ws.get(place.doc), &place.path) {
+            (Some(_), _) => place.doc,
+            (None, Some(path)) => match self.ws.open(path) {
+                Ok(id) => id,
+                Err(_) => return Task::none(),
+            },
+            (None, None) => return Task::none(),
+        };
+        self.ws.activate(id);
+        let pos = place.pos.min(self.doc().rope().len_chars());
+        self.execute(Command::SetCursor { pos, extend: false });
+        self.center += 1;
+        operation::focus(widget::EDITOR_ID)
+    }
+
     /// Opens (or activates) the file and puts the cursor at the position,
     /// centered in the view.
     pub(crate) fn jump(&mut self, jump: Jump) -> Task<Message> {
+        let from = self.place();
         let id = match self.ws.open(&jump.path) {
             Ok(id) => id,
             Err(e) => {
@@ -160,6 +195,7 @@ impl App {
             }
         };
         self.ws.activate(id);
+        self.nav.push(from);
         let pos = from_lsp(self.doc().rope(), jump.position, jump.encoding);
         self.execute(Command::SetCursor { pos, extend: false });
         self.center += 1;

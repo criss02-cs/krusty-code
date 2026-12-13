@@ -9,6 +9,7 @@ mod keymap;
 mod locations;
 mod lsp;
 mod modal;
+mod nav;
 mod picker;
 mod popup;
 mod search_bar;
@@ -77,6 +78,8 @@ struct App {
     definition: Option<goto::Ticket>,
     /// Bumped to center the view on the cursor (after a jump).
     center: u64,
+    /// Where the jumps came from (Alt+←/→).
+    nav: nav::History,
 }
 
 /// What the overlay of the picker shows.
@@ -181,6 +184,7 @@ impl App {
             generation: 0,
             definition: None,
             center: 0,
+            nav: nav::History::default(),
         }
     }
 
@@ -358,6 +362,7 @@ impl App {
                 syntax.edit(&editor_core::byte_edit::byte_edits(&changes));
             }
             self.diagnostics.map(id, &changes);
+            self.nav.map(id, &changes);
             self.lsp_changed(id, &changes);
         }
         let lsp = self.sync_lsp();
@@ -504,6 +509,7 @@ impl App {
                 self.goto_diagnostic(forward);
                 Task::none()
             }
+            Global::Navigate { back } => self.navigate(back),
             Global::Definition => {
                 let head = self.doc().selection().primary().head;
                 self.goto_definition(head)

@@ -75,9 +75,30 @@ pub enum Global {
     },
     /// F12: go to the definition of the symbol at the cursor.
     Definition,
+    /// Back or forward in the history of positions.
+    Navigate {
+        back: bool,
+    },
+}
+
+/// Back/forward in the history of positions: Alt+←/→, or on macOS (where
+/// Alt+arrows jump words) Ctrl+- / Ctrl+Shift+-. `Some(true)` = back.
+pub fn navigate(key: &Key, physical: Physical, m: Modifiers) -> Option<bool> {
+    if cfg!(target_os = "macos") {
+        let minus = key.to_latin(physical) == Some('-');
+        return (m.control() && !m.alt() && !m.logo() && minus).then_some(!m.shift());
+    }
+    match key {
+        Key::Named(Named::ArrowLeft) if m == Modifiers::ALT => Some(true),
+        Key::Named(Named::ArrowRight) if m == Modifiers::ALT => Some(false),
+        _ => None,
+    }
 }
 
 pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
+    if let Some(back) = navigate(key, physical, m) {
+        return Some(Global::Navigate { back });
+    }
     match key {
         Key::Named(Named::Escape) => Some(Global::Escape),
         Key::Named(Named::Enter) if !primary(m) => Some(Global::Enter { shift: m.shift() }),
@@ -126,6 +147,13 @@ pub fn map(
 }
 
 fn edit_command(key: &Key, modifiers: Modifiers, text: Option<&str>) -> Option<Command> {
+    // Alt+←/→ belong to the history of positions (an app key).
+    if !cfg!(target_os = "macos")
+        && modifiers == Modifiers::ALT
+        && matches!(key, Key::Named(Named::ArrowLeft | Named::ArrowRight))
+    {
+        return None;
+    }
     if let Key::Named(named) = key {
         let command = match named {
             Named::ArrowUp | Named::ArrowDown if add_cursor_modifiers(modifiers) => {
@@ -221,6 +249,23 @@ mod tests {
 
     fn named(n: Named) -> Key {
         Key::Named(n)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn alt_arrows_navigate_and_do_not_move() {
+        let left = named(Named::ArrowLeft);
+        assert_eq!(
+            global(&left, NO_CODE, Modifiers::ALT),
+            Some(Global::Navigate { back: true })
+        );
+        assert_eq!(map(&left, NO_CODE, Modifiers::ALT, None), None);
+        // Shift+Alt and Ctrl+Alt are not navigation.
+        assert_ne!(
+            global(&left, NO_CODE, Modifiers::ALT | Modifiers::SHIFT),
+            Some(Global::Navigate { back: true })
+        );
+        assert!(map(&left, NO_CODE, NONE, None).is_some());
     }
 
     #[test]
