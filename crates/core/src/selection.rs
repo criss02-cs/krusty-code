@@ -1,3 +1,5 @@
+use crate::transaction::{Assoc, Transaction};
+
 /// Un intervallo selezionato. `head` è la posizione del cursore, `anchor`
 /// l'estremo fisso; se coincidono è un semplice cursore. Offset in char.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,14 +35,24 @@ impl Range {
         self.anchor == self.head
     }
 
+    /// Overlapping or touching ranges (and cursors in the same spot) merge.
     fn overlaps(&self, other: &Range) -> bool {
-        // Touching non-empty ranges stay separate; anything else that shares a
-        // position (including two cursors in the same spot) merges.
-        self.from() < other.to() && other.from() < self.to()
-            || self.from() == other.from()
-            || (self.is_empty() || other.is_empty())
-                && self.from() <= other.to()
-                && other.from() <= self.to()
+        self.from() <= other.to() && other.from() <= self.to()
+    }
+
+    /// Maps the range through `txn`. The edges stay inside the selected text:
+    /// text inserted right at an edge does not extend the selection.
+    pub fn map(&self, txn: &Transaction) -> Range {
+        if self.is_empty() {
+            return Range::point(txn.map_pos(self.head, Assoc::After));
+        }
+        let from = txn.map_pos(self.from(), Assoc::After);
+        let to = txn.map_pos(self.to(), Assoc::Before).max(from);
+        if self.anchor <= self.head {
+            Range::new(from, to)
+        } else {
+            Range::new(to, from)
+        }
     }
 
     fn merge(self, other: Range) -> Range {
@@ -124,6 +136,11 @@ impl Selection {
         Self::new(self.ranges.iter().map(|r| f(*r)).collect(), self.primary)
     }
 
+    /// Maps every range through `txn` (an edit not tied to the cursors).
+    pub fn map(&self, txn: &Transaction) -> Self {
+        self.transform(|r| r.map(txn))
+    }
+
     /// Clamps every position to `len` (used after undo/redo as a safety net).
     pub fn clamp(&self, len: usize) -> Self {
         self.transform(|r| Range {
@@ -154,10 +171,38 @@ mod tests {
     }
 
     #[test]
-    fn touching_selections_stay_separate() {
+    fn touching_selections_merge() {
         let sel = Selection::new(vec![Range::new(0, 3), Range::new(3, 6)], 1);
-        assert_eq!(sel.ranges().len(), 2);
-        assert_eq!(sel.primary_index(), 1);
+        assert_eq!(sel.ranges(), &[Range::new(0, 6)]);
+        assert_eq!(sel.primary_index(), 0);
+        // A cursor touching a selection merges too; disjoint ones do not.
+        let sel = Selection::new(vec![Range::new(5, 2), Range::point(5), Range::point(7)], 2);
+        assert_eq!(sel.ranges(), &[Range::new(5, 2), Range::point(7)]);
+        assert_eq!(sel.primary(), Range::point(7));
+    }
+
+    #[test]
+    fn map_through_unrelated_edit() {
+        use ropey::Rope;
+        // "aa foo bb": replace "foo" with "barbaz" and insert at the edges.
+        let rope = Rope::from_str("aa foo bb");
+        let txn = Transaction::replace(
+            &rope,
+            [
+                (0, 0, "X".to_owned()),
+                (3, 6, "barbaz".to_owned()),
+                (9, 9, "!".to_owned()),
+            ],
+        );
+        let sel = Selection::new(vec![Range::new(0, 2), Range::new(9, 7), Range::point(4)], 1);
+        let mapped = sel.map(&txn);
+        // "Xaa barbaz bb!": the selections keep "aa" and "bb", the cursor
+        // inside the replaced text moves after it.
+        assert_eq!(
+            mapped.ranges(),
+            &[Range::new(1, 3), Range::point(10), Range::new(13, 11)]
+        );
+        assert_eq!(mapped.primary(), Range::new(13, 11));
     }
 
     #[test]

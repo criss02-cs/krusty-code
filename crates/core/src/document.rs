@@ -479,4 +479,77 @@ mod tests {
         t.run(Command::Undo);
         assert_eq!(t.text(), "aXb\ncXd");
     }
+
+    fn set_sel(t: &mut T, ranges: Vec<Range>, primary: usize) {
+        t.doc.selection = Selection::new(ranges, primary);
+    }
+
+    #[test]
+    fn cursors_on_the_same_line() {
+        let mut t = T::new("abc");
+        set_sel(&mut t, (0..=3).map(Range::point).collect(), 3);
+        t.typ("é😀");
+        assert_eq!(t.text(), "é😀aé😀bé😀cé😀");
+        let heads: Vec<usize> = t.doc.selection().ranges().iter().map(|r| r.head).collect();
+        assert_eq!(heads, [2, 5, 8, 11]);
+        assert_eq!(t.head(), 11);
+        t.run(Command::DeleteBackward);
+        assert_eq!(t.text(), "éaébécé");
+        t.run(Command::InsertNewline);
+        assert_eq!(t.text(), "é\naé\nbé\ncé\n");
+    }
+
+    #[test]
+    fn adjacent_cursors_delete_and_merge() {
+        // Backspace on cursors at 1, 2, 3 of "abcd": all three chars go and
+        // the cursors collapse into one.
+        let mut t = T::new("abcd");
+        set_sel(
+            &mut t,
+            vec![Range::point(1), Range::point(2), Range::point(3)],
+            1,
+        );
+        t.run(Command::DeleteBackward);
+        assert_eq!(t.text(), "d");
+        assert_eq!(t.doc.selection().ranges(), &[Range::point(0)]);
+        // Delete forward on two cursors whose graphemes touch.
+        let mut t = T::new("abcd");
+        set_sel(&mut t, vec![Range::point(1), Range::point(2)], 0);
+        t.run(Command::DeleteForward);
+        assert_eq!(t.text(), "ad");
+        assert_eq!(t.doc.selection().ranges(), &[Range::point(1)]);
+    }
+
+    #[test]
+    fn selections_merge_after_movement() {
+        // "ab cd": selections growing word by word end up touching, then merge.
+        let mut t = T::new("ab cd ef");
+        set_sel(&mut t, vec![Range::point(0), Range::point(3)], 0);
+        t.mv(Movement::WordRight, true);
+        assert_eq!(
+            t.doc.selection().ranges(),
+            &[Range::new(0, 2), Range::new(3, 5)]
+        );
+        t.mv(Movement::Right, true);
+        assert_eq!(t.doc.selection().ranges(), &[Range::new(0, 6)]);
+    }
+
+    #[test]
+    fn multi_cursor_undo_restores_selections() {
+        let mut t = T::new("one\ntwo\nthree");
+        let before = vec![Range::new(0, 3), Range::point(5), Range::new(13, 8)];
+        set_sel(&mut t, before.clone(), 2);
+        let sel_before = t.doc.selection().clone();
+        t.typ("X");
+        assert_eq!(t.text(), "X\ntXwo\nX");
+        t.typ("Y");
+        assert_eq!(t.text(), "XY\ntXYwo\nXY");
+        t.run(Command::Undo);
+        assert_eq!(t.text(), "one\ntwo\nthree");
+        assert_eq!(t.doc.selection(), &sel_before);
+        assert_eq!(t.doc.selection().primary(), Range::new(13, 8));
+        t.run(Command::Redo);
+        assert_eq!(t.text(), "XY\ntXYwo\nXY");
+        assert_eq!(t.doc.selection().ranges().len(), 3);
+    }
 }

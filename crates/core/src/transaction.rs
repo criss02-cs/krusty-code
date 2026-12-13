@@ -94,24 +94,31 @@ impl Transaction {
     }
 
     /// Maps a position from before the transaction to after it.
+    ///
+    /// Several changes may start at `pos` (pure insertions, possibly followed
+    /// by a deletion): `Before` lands before all of them, `After` after every
+    /// text inserted there.
     pub fn map_pos(&self, pos: usize, assoc: Assoc) -> usize {
         let mut delta: isize = 0;
         for c in &self.changes {
-            let end = c.at + c.deleted_len();
             if pos < c.at {
                 break;
             }
-            let ins = c.inserted_len();
-            if pos > end || (pos == end && c.at != end) {
-                delta += ins as isize - c.deleted_len() as isize;
+            let (del, ins) = (c.deleted_len(), c.inserted_len());
+            let end = c.at + del;
+            // Past the change: also when `pos` is the end of deleted text.
+            if pos > end || (pos == end && del > 0) {
+                delta += ins as isize - del as isize;
                 continue;
             }
             // `pos` is at the start of the change or inside the deleted text.
             let start = c.at.saturating_add_signed(delta);
-            return match assoc {
-                Assoc::Before => start,
-                Assoc::After => start + ins,
-            };
+            match assoc {
+                Assoc::Before => return start,
+                // A pure insertion: a later change may still start at `pos`.
+                Assoc::After if del == 0 => delta += ins as isize,
+                Assoc::After => return start + ins,
+            }
         }
         pos.saturating_add_signed(delta)
     }
@@ -181,5 +188,38 @@ mod tests {
         assert_eq!(txn.map_pos(7, Assoc::Before), 8);
         assert_eq!(txn.map_pos(7, Assoc::After), 9);
         assert_eq!(txn.map_pos(9, Assoc::After), 11);
+    }
+
+    #[test]
+    fn map_several_changes_at_the_same_position() {
+        // Deletion ending where an insertion starts: "ab|cd" -> "X|cd".
+        let (mut rope, txn) = edit("abcd", vec![(0, 2, ""), (2, 2, "X")]);
+        txn.apply(&mut rope);
+        assert_eq!(rope.to_string(), "Xcd");
+        assert_eq!(txn.map_pos(2, Assoc::Before), 0);
+        assert_eq!(txn.map_pos(2, Assoc::After), 1);
+        assert_eq!(txn.map_pos(1, Assoc::After), 0);
+
+        // Two insertions and a deletion starting at 1.
+        let (mut rope, txn) = edit("abcd", vec![(1, 1, "X"), (1, 1, "YZ"), (1, 3, "")]);
+        txn.apply(&mut rope);
+        assert_eq!(rope.to_string(), "aXYZd");
+        assert_eq!(txn.map_pos(1, Assoc::Before), 1);
+        assert_eq!(txn.map_pos(1, Assoc::After), 4);
+        assert_eq!(txn.map_pos(3, Assoc::After), 4);
+        assert_eq!(txn.map_pos(4, Assoc::Before), 5);
+        txn.invert().apply(&mut rope);
+        assert_eq!(rope.to_string(), "abcd");
+    }
+
+    #[test]
+    fn map_through_emoji_on_one_line() {
+        // Chars: 😀=1 char. Insert after each emoji of "😀😀".
+        let (mut rope, txn) = edit("😀😀", vec![(1, 1, "a"), (2, 2, "b")]);
+        txn.apply(&mut rope);
+        assert_eq!(rope.to_string(), "😀a😀b");
+        assert_eq!(txn.map_pos(1, Assoc::After), 2);
+        assert_eq!(txn.map_pos(2, Assoc::After), 4);
+        assert_eq!(txn.map_pos(2, Assoc::Before), 3);
     }
 }
