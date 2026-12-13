@@ -3,9 +3,13 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+pub mod client;
+pub mod jsonrpc;
+pub mod log;
 pub mod position;
 pub mod transport;
 pub mod uri;
 
+pub use client::{Client, Error, Event, ServerEvent, ServerId};
 pub use lsp_types;
 pub use position::Encoding;
