@@ -8,14 +8,18 @@ piccolo Zed/Lapce). Si lavora per milestone.
   atomico, clipboard. Fluido su file da 100.000 righe.
 - **M2 (fatto):** multi-cursore (Alt+click, Ctrl+Alt+↑/↓, Ctrl+D, Ctrl+Shift+L, Esc),
   copia/incolla per cursore, barra cerca/sostituisci (Ctrl+F/Ctrl+H) con regex e gruppi.
-- M3: tree-sitter, più buffer, fuzzy file
-  picker (`nucleo`) · M4: client LSP (`positionEncoding: utf-8`) · M5: split, albero
-  dei file, terminale integrato, git gutter, temi.
+- **M3 (fatto):** workspace con più documenti e tab, dialoghi di sistema (`rfd`),
+  syntax highlighting con tree-sitter (parse incrementale, anche in background),
+  parentesi corrispondente, fuzzy file picker (Ctrl+P, `ignore` + `nucleo`).
+- M4: client LSP (`positionEncoding: utf-8`) · M5: split, albero dei file, terminale
+  integrato, git gutter, temi.
 
 ## Comandi
 
 ```powershell
-cargo run -p editor -- <file>           # apre un file; senza argomenti: buffer vuoto
+cargo run -p editor -- <file>           # file; radice = repo git che lo contiene o la sua cartella
+cargo run -p editor -- <cartella>       # workspace con quella radice; senza argomenti: cartella corrente
+cargo run --release -p editor-syntax --example timings   # tempi di parse/highlight su ~12.000 righe
 cargo build --release -p editor         # target\release\editor.exe (niente console)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -28,12 +32,14 @@ cargo fmt --all
   ("failed to remove file"): va chiuso prima.
 - In dev le dipendenze sono compilate con `opt-level = 2` (`Cargo.toml` del workspace),
   altrimenti lo shaping di cosmic-text è troppo lento anche per l'uso normale.
+- Le grammatiche tree-sitter sono C compilato con `cc` (serve MSVC su Windows): la
+  prima build di `editor-syntax` è lenta, poi resta in cache.
 
 ## Struttura
 
 ```
 Cargo.toml                 workspace (resolver 3, edition 2024, lint condivisi)
-crates/core  (editor-core) nessuna dipendenza di UI: ropey, unicode-segmentation,
+crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segmentation,
                            unicode-width
   buffer.rs       Buffer: Rope + path + LineEnding; open, serializzazione
   save.rs         salvataggio sicuro: symlink, permessi, fallback sul posto
@@ -47,13 +53,26 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, unicode-segmentation
   search.rs       SearchQuery, Searcher: ricerca riga per riga sul rope (regex)
   command.rs      enum Command
   document.rs     Document::execute: unico punto con logica di editing
-crates/app   (editor, bin) iced 0.14, arboard
-  main.rs         App (Document, appunti, barra di ricerca), Message, update/view,
-                  subscription per i tasti globali
+  byte_edit.rs    ByteEdit/Point (byte, riga+colonna in byte) da Transaction
+  workspace.rs    Workspace (tab, DocId, radice, recenti, etichette), find_root
+crates/syntax (editor-syntax) tree-sitter 0.27 + grammatiche
+  language.rs     registro LANGUAGES (estensioni, grammatica, query), for_path
+  highlight.rs    NAMES, Highlight (capture → nome con fallback), Span
+  syntax.rs       Syntax: edit, parse (budget), ParseJob, highlight_lines,
+                  bracket_pair
+  tests.rs        incrementale = parse da zero dopo ogni tipo di modifica
+  examples/timings.rs  misure su ~12.000 righe di Rust
+crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
+  main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
+                  picker, chiusure, dialoghi), Message, update/view, subscription
   keymap.rs       tasti → Action / Global; unico punto per il modificatore primario
+  tabs.rs         barra delle tab
+  dialog.rs       dialoghi rfd asincroni con la finestra come parent
+  picker.rs       fuzzy file picker: scan con ignore, matching con nucleo
+  theme.rs        SyntaxTheme: colori per nome di capture (tema scuro nel codice)
   search_bar.rs   barra cerca/sostituisci (widget iced normali), conteggio asincrono
   widget/mod.rs   EditorView: widget custom (disegno, input, scroll, IME)
-  widget/layout.rs TextStyle (font, metriche), LineLayout, LineCache
+  widget/layout.rs TextStyle (font, metriche, shaping colorato), LineLayout, LineCache
 ```
 
 ## Core
@@ -64,8 +83,9 @@ crates/app   (editor, bin) iced 0.14, arboard
   bandiere = un passo). `grapheme.rs` usa `GraphemeCursor` sui chunk del rope.
 - **colonna visiva**: celle monospace (unicode-width, tab stop `TAB_WIDTH = 4`). Serve
   solo per la colonna desiderata su/giù.
-- **byte**: solo verso cosmic-text (e in futuro tree-sitter/LSP); si converte con
-  `Rope::char_to_byte`, `line_to_byte` & co. (O(log n)).
+- **byte**: verso cosmic-text, tree-sitter (e in futuro LSP); si converte con
+  `Rope::char_to_byte`, `line_to_byte` & co. (O(log n)). Le colonne di tree-sitter
+  (`Point`) sono **byte dall'inizio della riga**, non char.
 
 ### Modello
 - `Buffer`: in memoria il testo usa **solo `\n`**. ropey è compilato senza
@@ -128,6 +148,40 @@ crates/app   (editor, bin) iced 0.14, arboard
 - Un comando = una transazione = una voce di undo (salvo raggruppamento della
   digitazione): l'undo ripristina il testo su tutti i cursori e le selezioni di prima.
 
+### Workspace (`workspace.rs`)
+- `Workspace { root, entries: Vec<(DocId, Document)>, active, recent }`. C'è sempre
+  almeno un documento: chiudendo l'ultimo ne nasce uno vuoto. `DocId` non è riusato.
+- `open(path)`: percorsi resi assoluti con `std::path::absolute` (niente `\\?\` di
+  `canonicalize` su Windows, per la UI), confrontati per **percorso canonico**: un file
+  già aperto viene attivato. Un buffer vuoto mai toccato (`Document::is_pristine`)
+  nella tab attiva viene sostituito invece di restare.
+- Nuove tab subito dopo quella attiva; chiudendo la tab attiva si attiva quella a
+  destra, altrimenti quella a sinistra.
+- `close(id)` → `NeedsConfirmation` se modificato (non chiude); `force_close` scarta.
+- `labels()`: nome del file; percorso relativo alla radice (con `/`) se due tab hanno
+  lo stesso nome; buffer senza file `untitled`, `untitled-2`... (il numero libero più
+  basso).
+- `recent`: percorsi aperti o attivati, il più recente prima (max 100).
+- `find_root(path)`: l'antenato più vicino con `.git` (cartella o file, per i
+  worktree), altrimenti la cartella stessa.
+
+### Da transazioni a `ByteEdit` (`byte_edit.rs`)
+- `ByteEdit { start/old_end/new_end _byte, _point }` = `tree_sitter::InputEdit` (e il
+  formato delle posizioni LSP utf-8). Nessuna dipendenza da tree-sitter nel core.
+- `Transaction::byte_edits(old_rope)`: le `Change` sono in coordinate di prima e
+  disgiunte, quindi si emettono **dall'ultima alla prima**: ognuna è valida nel testo
+  in cui quelle più avanti sono già applicate, senza accumulare spostamenti (la stessa
+  regola di `apply`). Inizio con `char_to_byte`/`byte_to_line`; le fini vecchia e
+  nuova si calcolano dai testi `deleted`/`inserted` (byte e `\n` contati), senza
+  rileggere il rope. Più modifiche nello stesso punto (inserimenti + cancellazione)
+  funzionano perché anche lì si va all'indietro.
+- `apply_with_edits`: oltre `MAX_FINE_EDITS = 64` modifiche (sostituisci tutto) una
+  sola modifica che le copre tutte; la fine nuova è `map_pos(fine_vecchia, After)` sul
+  rope dopo l'applicazione.
+- `Document::track_edits()` attiva la registrazione; **tutte** le modifiche del testo
+  passano dalla funzione `apply` di `document.rs` (edit, replace, undo e redo tramite
+  `History::undo_with`/`redo_with`); `take_edits()` le consegna in ordine.
+
 ### Ricerca (`search.rs`)
 - Una sola `regex::Regex` per tutte le modalità: testo normale con `regex::escape`,
   maiuscole/minuscole con `case_insensitive` (case folding Unicode semplice).
@@ -172,6 +226,53 @@ crates/app   (editor, bin) iced 0.14, arboard
 - `SetCursor` (click) riduce la selezione a un solo range e aggancia la posizione al
   confine di grafema.
 
+## Syntax (`crates/syntax`)
+
+### Linguaggi (`language.rs`)
+- Versioni: `tree-sitter 0.27`, grammatiche `tree-sitter-rust 0.24`, `-toml-ng 0.7`
+  (`tree-sitter-toml` è ferma a una versione vecchia), `-json 0.24`, `-md 0.5`,
+  `-python 0.25`, `-javascript 0.25`, `-typescript 0.23`. Le grammatiche dipendono
+  solo da `tree-sitter-language`: sono compatibili se la loro ABI (14 o 15) è in
+  `MIN_COMPATIBLE_LANGUAGE_VERSION..=LANGUAGE_VERSION` (13..=15). Il test
+  `every_language_loads` lo verifica.
+- Aggiungere un linguaggio = una voce in `LANGUAGES` (nome, estensioni, nomi di file,
+  `fn() -> Language`, query concatenate). Query compilata alla prima apertura
+  (`OnceLock`); se non compila, errore su stderr e nessun highlighting.
+- TypeScript/TSX: query di TS **prima** di quelle di JS (e JSX): vince il primo pattern.
+- Markdown: solo la grammatica dei blocchi; enfasi e codice in linea richiedono la
+  grammatica inline iniettata (niente injection nel M3).
+
+### Parse (`syntax.rs`)
+- Parse dai chunk del rope (`chunk_at_byte`), mai una `String` del file. I predicati
+  delle query (`#match?`, `#eq?`) leggono il testo del nodo con un `TextProvider` sui
+  chunk.
+- `edit(&[ByteEdit])` chiama subito `Tree::edit`: fino al prossimo parse si usa
+  l'albero **interpolato**, le cui posizioni sono già spostate sul testo nuovo (è
+  questo "l'highlighting precedente mappato"). Un nodo che inizia esattamente nel
+  punto d'inserimento viene spostato dopo il testo inserito: il testo appena digitato
+  resta senza colore fino al parse.
+- `parse(rope, budget)`: `progress_callback` interrompe il parse oltre il budget e
+  l'albero precedente resta. `start_job` → `ParseJob` (`Send`: clone O(1) del rope e
+  dell'albero) → `run` in un thread → `finish_job`, che applica al nuovo albero le
+  modifiche arrivate nel frattempo e, se ce n'erano, lascia `needs_parse()`. Al più
+  un job per documento.
+- Tempi (12.000 righe di Rust, release; in debug sono simili perché le dipendenze
+  sono a `opt-level = 2`): parse completo 42 ms, parse incrementale per tasto 0,4 ms
+  in media (peggiore 1,2 ms), highlight di 50 righe ≤ 0,6 ms.
+
+### Highlight
+- `highlight_lines(rope, righe)`: `QueryCursor::set_byte_range` sulle sole righe
+  chieste. Precedenza: capture ordinate per (inizio, fine decrescente, pattern) e
+  dipinte su un array di byte, così il nodo interno vince su quello esterno; per lo
+  stesso nodo resta il primo pattern. Risultato: `Span { start, end, highlight }` per
+  riga, in **byte relativi alla riga**.
+- `Highlight` = indice in `NAMES` (i nomi che un tema può colorare); una capture si
+  risolve nel nome più lungo che ne è prefisso per componenti
+  (`function.method.call` → `function.method`), una volta sola al caricamento.
+- `bracket_pair(byte)`: la parentesi subito dopo il cursore (o prima) e la sua
+  compagna tra i figli dello stesso nodo padre. Le parentesi dentro stringhe e
+  commenti non sono nodi `(`/`)` e quindi sono ignorate.
+
 ## App
 
 ### Perché iced + cosmic-text (decisione presa prima di M1)
@@ -184,16 +285,19 @@ servirebbe con winit + wgpu + glyphon. Da riconsiderare solo se servirà un rend
 iced non permette.
 
 ### Flusso e focus
-1. `EditorView` è costruito in `view(&self)` con `&Document` (sola lettura) e una
-   callback `Fn(Edit) -> Message`.
+1. `EditorView` è costruito in `view(&self)` con il `DocId` e il `&Document` attivi
+   (sola lettura), la `Syntax` e il tema, e una callback `Fn(Edit) -> Message`.
 2. Gli eventi diventano `keymap::Action` (`Edit(Command)`, `Save`, `Copy`, `Cut`,
    `Paste`) e sono pubblicati come `widget::Edit { action, page_lines }`.
 3. `App::update` chiama `Document::execute` o gestisce file e appunti.
    **Nessuna logica di editing nel widget.**
 4. Al `RedrawRequested` successivo, se `(revision, head primario)` è cambiato, lo
    scroll segue il cursore e il lampeggio riparte.
-5. `view` è sempre `column![barra o space(0), editor]`: con due figli fissi l'editor
-   conserva il suo stato (scroll) quando la barra si apre o si chiude.
+5. `view` è sempre `stack![column![tab, barra o space(0), editor], picker o space]`:
+   con figli fissi l'editor conserva il suo stato quando barra e picker si aprono.
+6. Dopo ogni messaggio `App::sync_syntax`: sincronizza la `Syntax` del documento
+   attivo (vedi sotto). Se `(documento attivo, revision)` è cambiato, la barra di
+   ricerca ricalcola il conteggio.
 - Focus: `EditorView::operate` registra lo stato come `Focusable` con `EDITOR_ID`, così
   `widget::operation::focus(id)` sposta il focus tra editor e campi della barra
   (toglie il focus agli altri). Un click fuori dall'editor lo toglie comunque.
@@ -206,6 +310,64 @@ iced non permette.
   - Invio `Ignored` con la barra aperta = dal campo di ricerca (che non ha `on_submit`)
     → successiva, Maiusc+Invio precedente. Il campo sostituisci ha `on_submit` =
     Sostituisci.
+  - Con il picker aperto Esc e Ctrl+P lo chiudono, ↑/↓ (senza modificatori, solo
+    `Ignored`) muovono la selezione, Invio è l'`on_submit` del suo campo.
+
+### Tab, chiusura e dialoghi
+- Lo scroll appartiene al documento: lo stato del widget tiene
+  `views: HashMap<DocId, (scroll, last_seen)>` e in `layout` (che iced chiama dopo
+  ogni ricostruzione della vista, prima di `update`/`draw`) scambia quello corrente
+  se il `DocId` è cambiato. Un documento mai visto parte da zero senza seguire il
+  cursore.
+- Chiusura: `App::closing = Closing { queue, exit }`. Per le tab si chiudono in ordine
+  quelle senza modifiche e si chiede per la prima modificata: Sì = salva (con Salva
+  con nome se non ha file), No = chiudi, Annulla = ferma tutto. Chiudendo la
+  **finestra** (`exit_on_close_request(false)` + `CloseRequested` nella
+  subscription) non si chiude niente finché non si è risposto per tutti: Annulla
+  lascia aperte tutte le tab. Poi `iced::exit()`.
+- Dialoghi (`dialog.rs`): `AsyncFileDialog`/`AsyncMessageDialog` con
+  `set_parent` della finestra (`window::latest` + `window::run`). Girano in un altro
+  thread e **non disabilitano** la finestra: `App::dialogs` conta quelli aperti e
+  `update` scarta l'input dell'utente (non i risultati asincroni) finché sono aperti.
+- Pulsanti con etichette personalizzate (Salva / Non salvare / Annulla) richiedono la
+  feature `common-controls-v6` di rfd e un manifest dell'applicazione: si usano
+  Sì/No/Annulla di sistema, spiegati nel testo.
+- Errori di apertura (Ctrl+O, picker) e di salvataggio: dialogo di errore.
+
+### Highlighting nell'app
+- `App::syntaxes: HashMap<DocId, DocSyntax { path, syntax }>`. `sync_syntax` dopo
+  ogni messaggio: se il percorso è cambiato (Salva con nome) ricrea la `Syntax`
+  dall'estensione e attiva `track_edits`; passa le `ByteEdit` all'albero; se serve,
+  parse con `PARSE_BUDGET = 3 ms` sul thread della UI, oltre il quale (o all'apertura
+  di un file grande) un `ParseJob` in un thread → `Message::Parsed` (il risultato in
+  `Arc<Mutex<Option<_>>>` perché `Message` è `Clone`). Solo il documento attivo viene
+  analizzato; gli altri al loro ritorno.
+- Cache, tre livelli: (1) albero interpolato durante il parse in background;
+  (2) `HighlightCache` nello stato del widget: span delle righe visibili ±30, validi
+  per `(DocId, revision, generation)`, riusati da scroll e lampeggio; (3) `LineCache`
+  con chiave testo + span (relativi alla riga): una riga che non cambia, anche se si
+  sposta, non si rifà lo shaping.
+- `draw` prepara prima i layout colorati delle righe visibili; `LineCache::get`
+  (per x del cursore, hit-test, selezioni) restituisce un layout qualsiasi dello
+  stesso testo, perché il colore non cambia la posizione dei glifi: niente shaping
+  doppio.
+- Il tema dell'app è fisso `Theme::Dark` (i colori della sintassi sono pensati per
+  uno sfondo scuro). Le parentesi corrispondenti hanno un riquadro (quad con bordo).
+
+### Picker (`picker.rs`)
+- `Picker::open` avvia la scansione (`ignore::WalkBuilder`, parallela, `hidden(false)`,
+  `require_git(false)` perché `.gitignore` valga anche fuori da git, `.git/` e
+  `target/` esclusi con `filter_entry`) che spinge i percorsi relativi (con `/`) in un
+  `nucleo::Injector`. Riscansiona a ogni apertura (niente file watcher).
+- `nucleo` chiama `notify` per ogni elemento: un `AtomicBool` lo riduce a un solo
+  `Msg::Tick` in coda, che arriva da un canale con `Task::run` (abortito con il
+  picker). `tick(10)` a ogni tasto e a ogni Tick.
+- Si mostrano solo le prime 15 righe dello snapshot (per vederne altre si restringe la
+  query). Query vuota: prima i recenti (escluso il file attivo, così Ctrl+P, Invio
+  torna al precedente), poi gli altri.
+- Indici dei caratteri trovati con `Pattern::indices`; evidenziati **solo con il
+  colore** (vedi limiti di cosmic-text).
+- Misurato: 50.000 file scansionati in meno di ~150 ms (release), query istantanee.
 
 ### Barra di ricerca (`search_bar.rs`)
 - Evidenziazione: il widget riceve `Option<&Searcher>` e chiama `find_in_lines` sulle
@@ -260,12 +422,15 @@ iced non permette.
   inizio/fine riga e documento.
 - Le scorciatoie usano `Key::to_latin(physical_key)` (minuscolo), così Ctrl+Z resta sul
   tasto Z anche con layout non latini.
+- Ctrl+Tab è Ctrl su tutte le piattaforme (Cmd+Tab è di macOS); Tab con Ctrl non
+  inserisce mai una tabulazione.
 - AltGr su Windows arriva come Ctrl+Alt e deve produrre testo (es. `[` = AltGr+è sulla
   tastiera italiana): è scorciatoia solo Ctrl **senza** Alt, o Cmd.
 - Ctrl+Alt non è mai una scorciatoia con lettere (AltGr+E = € deve scrivere); fanno
   eccezione Ctrl+Alt+↑/↓, che non producono testo.
 - Scorciatoie: Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, Ctrl+S, Ctrl+C/X/V, Ctrl+D, Ctrl+Shift+L,
-  Ctrl+Alt+↑/↓; globali (app) Ctrl+F, Ctrl+H, Esc, Invio.
+  Ctrl+Alt+↑/↓; globali (app) Ctrl+F, Ctrl+H, Ctrl+P, Ctrl+N, Ctrl+O, Ctrl+W,
+  Ctrl+Tab, Ctrl+Shift+Tab, Esc, Invio, ↑/↓ (per il picker).
 
 ### Varie
 - `arboard` senza feature di default (solo testo, niente crate `image`). Su Linux
@@ -292,6 +457,15 @@ iced non permette.
   sintetici `VK_PACKET` (`SendInput`/SendKeys): `text: None`. Il pannello Win+. passa
   dall'IME e funziona (verificato a mano), l'incolla anche.
 - L'IME va richiesto a ogni `RedrawRequested` (come fa il `text_editor` di iced): la richiesta vale per un solo ciclo.
+- **cosmic-text 0.15 sceglie il font per parola**: un pezzo in grassetto a metà parola
+  rende grassetta tutta la parola (il colore invece è per glifo). Per questo
+  highlighting e picker usano solo colori.
+- `Rich` di iced non intercetta i click se non ci sono link: le righe del picker
+  sono `button` con dentro un `rich_text`.
+- I dialoghi asincroni di rfd non disabilitano la finestra parent (vedi sopra).
+- tree-sitter: con `Tree::edit` un nodo che inizia nel punto d'inserimento si
+  sposta dopo il testo inserito (vedi Syntax). Una virgolette isolata in Rust non
+  trasforma il resto del file in stringa: l'errore resta locale (anche da zero).
 
 ## Verificare a mano
 Non ci sono test automatici per la UI. Per provarla `cargo run -p editor -- <file>`;
@@ -309,9 +483,11 @@ dopo `SetForegroundWindow`.
 
 ## TODO e limiti noti
 Da fare quando serve (non sono stub nel codice):
-- **Errori visibili nella UI**: apertura e salvataggio scrivono solo su stderr, che in
-  release non si vede. Serve una barra di stato o un messaggio.
-- **Salva con nome**: un buffer senza percorso non si può salvare (errore su stderr).
+- Errori: apertura e salvataggio dalla UI mostrano un dialogo; gli errori all'avvio
+  (`editor <file>` non leggibile) e degli appunti vanno ancora solo su stderr.
+- Salva con nome esiste solo per i buffer senza file (Ctrl+S); nessun comando per un
+  file che ne ha già uno. Salvare con il nome di un file già aperto in un'altra tab
+  non le unisce.
 - `ReplaceFileW` non accetta percorsi oltre `MAX_PATH` senza prefisso `\\?\`: per
   file con percorsi molto lunghi il salvataggio può fallire (non verificato).
 - **Codice `cfg(unix)` di `save.rs` non verificato**: su questa macchina mancano sia il
@@ -339,6 +515,19 @@ Da fare quando serve (non sono stub nel codice):
 - `find_next` è sincrono: con una query senza risultati su un file molto grande ogni
   tasto nella barra costa una scansione completa (23 ms su 100.000 righe).
 - Testato solo su Windows; macOS e Linux, HiDPI e cambio di DPI non verificati.
+- Highlighting: niente injection (Markdown inline, codice nei blocchi, regex, SQL...),
+  nessun highlighting per i documenti inattivi finché non si torna su di loro; righe
+  enormi (file minificati) costano: l'array dei colori è per byte delle righe visibili.
+- Il parse in background non è annullabile: su un file enorme il thread lavora fino
+  alla fine anche se la tab viene chiusa.
+- Picker: una sola colonna (percorso relativo), al più 15 risultati visibili, nessuno
+  scroll della lista; riscansione completa a ogni apertura; file fuori dalla radice
+  non compaiono.
+- Barra delle tab: nessun riordino, nessun menu; con molte tab si scorre in
+  orizzontale ma la tab attiva non viene portata in vista.
+- Il click centrale chiude una tab solo se lo riceve la tab (non la barra vuota).
+- Dialoghi Sì/No/Annulla invece di Salva/Non salvare/Annulla (manifest comctl v6).
+- Chiudere la finestra mentre un dialogo è aperto non fa niente (va ripetuto dopo).
 - M2 verificato a mano (Windows): Ctrl+Alt+↓, Ctrl+D, digitazione su più cursori,
   undo, Esc; Alt+click (aggiunge e toglie), copia/incolla multipli con gli appunti di
   sistema (una riga per cursore, testo intero se il numero non coincide); barra con
@@ -346,14 +535,24 @@ Da fare quando serve (non sono stub nel codice):
   chiude la barra e ridà il focus all'editor, regex con `${1}`, Sostituisci tutto
   annullato da un solo Ctrl+Z, anche sul file da 100.000 righe (release).
 
+- M3 verificato a mano (Windows): tab (apertura con Ctrl+O, Ctrl+N, Ctrl+Tab,
+  scroll conservato per tab), dialogo alla chiusura di tab e finestra (Annulla non
+  chiude niente, No esce), Salva con nome che attiva il linguaggio, input bloccato
+  durante i dialoghi, barra di ricerca che segue la tab attiva, highlighting e
+  parentesi corrispondente, file da 12.000 righe in release, picker su questa repo e
+  su 50.000 file (recenti, ↑/↓, Invio, click fuori).
+- Nei test manuali SendKeys non produce `"` (e Maiusc+2 dà `@`): per inserire testo
+  con simboli usare gli appunti e Ctrl+V. Nei campi dei dialoghi di sistema incollare
+  i percorsi invece di digitarli (un carattere può andare perso).
+
 ### Agganci per le prossime milestone
-- **M3 tree-sitter**: lavora in byte (conversione dal rope). L'highlighting passerà
-  attributi per span a `TextStyle::shape` (`set_rich_text`); la chiave di `LineCache`
-  dovrà includere gli span, non solo il testo. L'evidenziazione delle occorrenze
-  resta fatta di quad sotto il testo. Più buffer: `App` oggi ha un solo `Document`
-  (e una sola barra di ricerca, che andrà legata al documento attivo).
-- **M4 LSP utf-8**: posizioni = (riga, byte nella riga), da convertire con
-  `line_to_byte`/`byte_to_char`. Le modifiche in arrivo diventano `Transaction`.
+- **M4 LSP utf-8**: le posizioni sono quelle di `ByteEdit`/`byte_edit::position`
+  (riga, byte nella riga); `Document::take_edits` dà già le modifiche incrementali
+  per `didChange` (oggi le consuma `sync_syntax`: con LSP andranno distribuite a
+  entrambi). Le modifiche in arrivo diventano `Transaction`.
+- **M5 temi**: `SyntaxTheme` è già una tabella nome → colore con fallback; caricarla
+  da file. Split: lo stato di vista per documento è nel widget (`views`), ogni
+  pannello avrà il suo widget.
 
 ## Convenzioni
 - Niente `unwrap()` fuori dai test (lint `clippy::unwrap_used`, `allow` solo in
