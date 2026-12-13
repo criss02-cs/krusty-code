@@ -1,10 +1,12 @@
+mod keymap;
 mod widget;
 
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Instant;
 
-use editor_core::Document;
+use editor_core::{Ctx, Document};
 use iced::Element;
 
 struct App {
@@ -12,15 +14,25 @@ struct App {
 }
 
 #[derive(Debug, Clone)]
-enum Message {}
+enum Message {
+    Edit(widget::Edit),
+}
 
 impl App {
     fn update(&mut self, message: Message) {
-        match message {}
+        match message {
+            Message::Edit(edit) => self.doc.execute(
+                edit.command,
+                &Ctx {
+                    page_lines: edit.page_lines,
+                    now: Instant::now(),
+                },
+            ),
+        }
     }
 
     fn view(&self) -> Element<'_, Message> {
-        widget::editor_view(&self.doc).into()
+        widget::editor_view(&self.doc, Message::Edit).into()
     }
 
     fn title(&self) -> String {

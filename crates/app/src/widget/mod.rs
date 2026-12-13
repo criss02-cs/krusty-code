@@ -5,17 +5,18 @@ mod layout;
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use editor_core::Document;
-use editor_core::grapheme::line_text;
+use editor_core::grapheme::{line_start, line_text};
+use editor_core::{Command, Document, Movement};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::layout::{Layout, Limits, Node};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
 use iced::advanced::widget::{Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, mouse};
-use iced::keyboard;
-use iced::{Element, Event, Length, Point, Rectangle, Size, Theme, Vector};
+use iced::{Element, Event, Length, Point, Rectangle, Size, Theme, Vector, keyboard, window};
 
+use crate::keymap;
 use layout::{LineCache, TextStyle, lock_fonts};
 
 type Renderer = iced::Renderer;
@@ -23,16 +24,34 @@ type Renderer = iced::Renderer;
 const FONT_SIZE: f32 = 15.0;
 /// Righe per tacca della rotella.
 const WHEEL_LINES: f32 = 3.0;
+const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+const CURSOR_WIDTH: f32 = 2.0;
+/// Colonne di margine lasciate a destra/sinistra del cursore nello scroll.
+const SCROLL_MARGIN_COLS: f32 = 4.0;
 
-pub struct EditorView<'a> {
+/// Un comando per il documento, con il contesto che solo la vista conosce.
+#[derive(Debug, Clone)]
+pub struct Edit {
+    pub command: Command,
+    pub page_lines: usize,
+}
+
+pub struct EditorView<'a, Message> {
     doc: &'a Document,
+    on_edit: Box<dyn Fn(Edit) -> Message + 'a>,
 }
 
-pub fn editor_view(doc: &Document) -> EditorView<'_> {
-    EditorView { doc }
+pub fn editor_view<'a, Message>(
+    doc: &'a Document,
+    on_edit: impl Fn(Edit) -> Message + 'a,
+) -> EditorView<'a, Message> {
+    EditorView {
+        doc,
+        on_edit: Box::new(on_edit),
+    }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct State {
     /// Initialized in `layout`, the first place with mutable access to the tree.
     style: Option<TextStyle>,
@@ -40,12 +59,39 @@ struct State {
     /// Scroll in pixels (logical).
     scroll: Vector,
     modifiers: keyboard::Modifiers,
+    is_focused: bool,
+    is_window_focused: bool,
+    /// The blink cycle restarts here, so the cursor is solid while typing.
+    blink_start: Instant,
+    now: Instant,
+    /// (revision, primary head) last seen: a change means the cursor moved
+    /// and the view must follow it.
+    last_seen: Option<(u64, usize)>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        let now = Instant::now();
+        Self {
+            style: None,
+            cache: RefCell::default(),
+            scroll: Vector::ZERO,
+            modifiers: keyboard::Modifiers::default(),
+            is_focused: true,
+            is_window_focused: true,
+            blink_start: now,
+            now,
+            last_seen: None,
+        }
+    }
 }
 
 /// Aree del widget: gutter dei numeri di riga e area del testo.
 struct Geometry {
     gutter: Rectangle,
     text: Rectangle,
+    /// X where column 0 of the text starts when not scrolled.
+    origin_x: f32,
 }
 
 impl Geometry {
@@ -61,44 +107,149 @@ impl Geometry {
             width: (bounds.width - gutter.width).max(0.0),
             ..bounds
         };
-        Self { gutter, text }
+        let origin_x = text.x + (style.char_width * 0.5).round();
+        Self {
+            gutter,
+            text,
+            origin_x,
+        }
     }
 }
 
 impl State {
+    fn style(&self) -> Option<&TextStyle> {
+        self.style.as_ref()
+    }
+
     /// Range of lines intersecting the viewport.
-    fn visible_lines(
-        &self,
-        style: &TextStyle,
-        height: f32,
-        line_count: usize,
-    ) -> std::ops::Range<usize> {
+    fn visible_lines(&self, height: f32, line_count: usize) -> std::ops::Range<usize> {
+        let Some(style) = self.style() else {
+            return 0..0;
+        };
         let first = (self.scroll.y / style.line_height).floor().max(0.0) as usize;
         let last = ((self.scroll.y + height) / style.line_height).ceil() as usize + 1;
         first.min(line_count)..last.min(line_count)
     }
 
+    fn page_lines(&self, height: f32) -> usize {
+        self.style().map_or(1, |s| {
+            ((height / s.line_height).floor() as usize)
+                .saturating_sub(1)
+                .max(1)
+        })
+    }
+
+    /// X of the caret at char `pos`, relative to the start of the text.
+    fn caret_x(&self, doc: &Document, pos: usize) -> f32 {
+        let Some(style) = self.style() else {
+            return 0.0;
+        };
+        let rope = doc.rope();
+        let line = rope.char_to_line(pos);
+        let byte = rope.char_to_byte(pos) - rope.line_to_byte(line);
+        let mut fonts = lock_fonts();
+        let layout = self
+            .cache
+            .borrow_mut()
+            .get(fonts.raw(), style, &line_text(rope, line));
+        layout.x_for_byte(byte)
+    }
+
+    /// Char offset under `point` (absolute window coordinates).
+    fn pos_at(&self, doc: &Document, bounds: Rectangle, point: Point) -> usize {
+        let Some(style) = self.style() else {
+            return 0;
+        };
+        let rope = doc.rope();
+        let geo = Geometry::new(bounds, style, rope.len_lines());
+        let y = point.y - bounds.y + self.scroll.y;
+        let line = (y / style.line_height).floor().max(0.0) as usize;
+        if line >= rope.len_lines() {
+            return rope.len_chars();
+        }
+        let text = line_text(rope, line);
+        let x = point.x - geo.origin_x + self.scroll.x;
+        let mut fonts = lock_fonts();
+        let layout = self.cache.borrow_mut().get(fonts.raw(), style, &text);
+        let byte = layout.byte_at_x(x, style.line_height).min(text.len());
+        let chars = text.get(..byte).map_or(0, |s| s.chars().count());
+        line_start(rope, line) + chars
+    }
+
     /// Keeps the scroll inside the content. Horizontally the limit is the
     /// widest visible line: measuring every line of a large file is too costly.
     fn clamp_scroll(&mut self, doc: &Document, bounds: Rectangle) {
-        let Some(style) = &self.style else { return };
+        let Some(style) = self.style() else { return };
         let rope = doc.rope();
         let geo = Geometry::new(bounds, style, rope.len_lines());
         let max_y = (rope.len_lines().saturating_sub(1)) as f32 * style.line_height;
-        self.scroll.y = self.scroll.y.clamp(0.0, max_y);
+        let scroll_y = self.scroll.y.clamp(0.0, max_y);
 
-        let mut fonts = lock_fonts();
-        let mut cache = self.cache.borrow_mut();
-        let widest = self
-            .visible_lines(style, bounds.height, rope.len_lines())
-            .map(|line| cache.get(fonts.raw(), style, &line_text(rope, line)).width)
-            .fold(0.0, f32::max);
-        let max_x = (widest + 4.0 * style.char_width - geo.text.width).max(0.0);
-        self.scroll.x = self.scroll.x.clamp(0.0, max_x);
+        let widest = {
+            let mut fonts = lock_fonts();
+            let mut cache = self.cache.borrow_mut();
+            self.visible_lines(bounds.height, rope.len_lines())
+                .map(|line| cache.get(fonts.raw(), style, &line_text(rope, line)).width)
+                .fold(0.0, f32::max)
+        };
+        let max_x = (widest + SCROLL_MARGIN_COLS * style.char_width - geo.text.width).max(0.0);
+        self.scroll = Vector::new(self.scroll.x.clamp(0.0, max_x), scroll_y);
+    }
+
+    /// Scrolls the minimum needed to show the primary cursor.
+    fn scroll_to_cursor(&mut self, doc: &Document, bounds: Rectangle) {
+        let Some(style) = self.style() else { return };
+        let (lh, cw) = (style.line_height, style.char_width);
+        let head = doc.selection().primary().head;
+        let geo = Geometry::new(bounds, style, doc.rope().len_lines());
+
+        let top = doc.rope().char_to_line(head) as f32 * lh;
+        if top < self.scroll.y {
+            self.scroll.y = top;
+        } else if top + lh > self.scroll.y + bounds.height {
+            self.scroll.y = top + lh - bounds.height;
+        }
+
+        let x = self.caret_x(doc, head);
+        let margin = (SCROLL_MARGIN_COLS * cw).min(geo.text.width / 3.0);
+        if x < self.scroll.x + margin {
+            self.scroll.x = (x - margin).max(0.0);
+        } else if x > self.scroll.x + geo.text.width - margin {
+            self.scroll.x = x - geo.text.width + margin;
+        }
+        self.clamp_scroll(doc, bounds);
+    }
+
+    fn cursor_visible(&self) -> bool {
+        self.is_focused
+            && self.is_window_focused
+            && (self
+                .now
+                .saturating_duration_since(self.blink_start)
+                .as_millis()
+                / BLINK_INTERVAL.as_millis())
+            .is_multiple_of(2)
     }
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_> {
+impl<Message> EditorView<'_, Message> {
+    fn publish(
+        &self,
+        shell: &mut Shell<'_, Message>,
+        state: &mut State,
+        command: Command,
+        height: f32,
+    ) {
+        state.blink_start = Instant::now();
+        shell.publish((self.on_edit)(Edit {
+            command,
+            page_lines: state.page_lines(height),
+        }));
+        shell.capture_event();
+    }
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
     }
@@ -132,16 +283,77 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_> {
     ) {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
-        let Some(style) = &state.style else { return };
+        let Some(style) = state.style() else { return };
+        let (line_height, char_width) = (style.line_height, style.char_width);
 
         match event {
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                state.now = *now;
+                let seen = (self.doc.revision(), self.doc.selection().primary().head);
+                if state.last_seen != Some(seen) {
+                    if state.last_seen.is_some() {
+                        state.scroll_to_cursor(self.doc, bounds);
+                    }
+                    state.last_seen = Some(seen);
+                    state.blink_start = *now;
+                }
+                if state.is_focused && state.is_window_focused {
+                    let elapsed = now.saturating_duration_since(state.blink_start).as_millis();
+                    let interval = BLINK_INTERVAL.as_millis();
+                    let wait = interval - elapsed % interval;
+                    shell.request_redraw_at(*now + Duration::from_millis(wait as u64));
+                }
+            }
+            Event::Window(window::Event::Focused) => {
+                state.is_window_focused = true;
+                state.blink_start = Instant::now();
+                shell.request_redraw();
+            }
+            Event::Window(window::Event::Unfocused) => {
+                state.is_window_focused = false;
+                shell.request_redraw();
+            }
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => state.modifiers = *m,
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+                if state.is_focused =>
+            {
+                let Some(command) = keymap::map(key, *modifiers) else {
+                    return;
+                };
+                // PageUp/PageDown also move the view by a page, like most editors.
+                if let Command::Move {
+                    movement: m @ (Movement::PageUp | Movement::PageDown),
+                    ..
+                } = command
+                {
+                    let delta = state.page_lines(bounds.height) as f32 * line_height;
+                    state.scroll.y += if m == Movement::PageUp { -delta } else { delta };
+                    state.clamp_scroll(self.doc, bounds);
+                }
+                self.publish(shell, state, command, bounds.height);
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                match cursor.position_over(bounds) {
+                    Some(point) => {
+                        state.is_focused = true;
+                        let pos = state.pos_at(self.doc, bounds, point);
+                        let extend = state.modifiers.shift();
+                        self.publish(
+                            shell,
+                            state,
+                            Command::SetCursor { pos, extend },
+                            bounds.height,
+                        );
+                    }
+                    None => state.is_focused = false,
+                }
+                shell.request_redraw();
+            }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
                 let (mut dx, mut dy) = match *delta {
-                    mouse::ScrollDelta::Lines { x, y } => (
-                        x * WHEEL_LINES * style.char_width,
-                        y * WHEEL_LINES * style.line_height,
-                    ),
+                    mouse::ScrollDelta::Lines { x, y } => {
+                        (x * WHEEL_LINES * char_width, y * WHEEL_LINES * line_height)
+                    }
                     mouse::ScrollDelta::Pixels { x, y } => (x, y),
                 };
                 if state.modifiers.shift() && dx == 0.0 {
@@ -156,6 +368,26 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_> {
         }
     }
 
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let state = tree.state.downcast_ref::<State>();
+        let Some(style) = state.style() else {
+            return mouse::Interaction::None;
+        };
+        let geo = Geometry::new(layout.bounds(), style, self.doc.rope().len_lines());
+        if cursor.is_over(geo.text) {
+            mouse::Interaction::Text
+        } else {
+            mouse::Interaction::None
+        }
+    }
+
     fn draw(
         &self,
         tree: &Tree,
@@ -167,7 +399,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_> {
         _viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_ref::<State>();
-        let Some(style) = &state.style else { return };
+        let Some(style) = state.style() else { return };
         let bounds = layout.bounds();
         let rope = self.doc.rope();
         let geo = Geometry::new(bounds, style, rope.len_lines());
@@ -180,10 +412,12 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_> {
         renderer.fill_quad(quad(bounds), palette.background.base.color);
         renderer.fill_quad(quad(geo.gutter), palette.background.weakest.color);
 
-        let cursor_line = rope.char_to_line(self.doc.selection().primary().head);
+        let head = self.doc.selection().primary().head;
+        let cursor_line = rope.char_to_line(head);
         // Whole pixels: fractional positions make glyphs blurry.
         let line_y =
             |line: usize| (bounds.y + line as f32 * style.line_height - state.scroll.y).round();
+        let text_x = (geo.origin_x - state.scroll.x).round();
 
         // Current line highlight.
         renderer.fill_quad(
@@ -195,14 +429,27 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_> {
             palette.background.weakest.color,
         );
 
+        if state.cursor_visible() {
+            let x = (text_x + state.caret_x(self.doc, head)).round();
+            if x >= geo.text.x && x < geo.text.x + geo.text.width {
+                renderer.fill_quad(
+                    quad(Rectangle::new(
+                        Point::new(x, line_y(cursor_line)),
+                        Size::new(CURSOR_WIDTH, style.line_height),
+                    )),
+                    palette.primary.base.color,
+                );
+            }
+        }
+
         let mut fonts = lock_fonts();
         let mut cache = state.cache.borrow_mut();
-        for line in state.visible_lines(style, bounds.height, rope.len_lines()) {
+        for line in state.visible_lines(bounds.height, rope.len_lines()) {
             let y = line_y(line);
             let text = cache.get(fonts.raw(), style, &line_text(rope, line));
             renderer.fill_raw(Raw {
                 buffer: Arc::downgrade(&text.buffer),
-                position: Point::new((geo.text.x - state.scroll.x).round(), y),
+                position: Point::new(text_x, y),
                 color: palette.background.base.text,
                 clip_bounds: geo.text,
             });
@@ -225,8 +472,8 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_> {
     }
 }
 
-impl<'a, Message: 'a> From<EditorView<'a>> for Element<'a, Message, Theme, Renderer> {
-    fn from(view: EditorView<'a>) -> Self {
+impl<'a, Message: 'a> From<EditorView<'a, Message>> for Element<'a, Message, Theme, Renderer> {
+    fn from(view: EditorView<'a, Message>) -> Self {
         Element::new(view)
     }
 }

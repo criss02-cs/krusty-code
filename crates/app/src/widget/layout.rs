@@ -95,6 +95,34 @@ impl LineLayout {
             width,
         }
     }
+
+    /// X offset of the caret placed before byte `byte` of the line.
+    pub fn x_for_byte(&self, byte: usize) -> f32 {
+        let Some(run) = self.buffer.layout_runs().next() else {
+            return 0.0;
+        };
+        for g in run.glyphs {
+            if byte <= g.start {
+                return g.x;
+            }
+            if byte < g.end {
+                // Inside a multi-grapheme cluster (ligature): interpolate.
+                let t = (byte - g.start) as f32 / (g.end - g.start) as f32;
+                return g.x + g.w * t;
+            }
+        }
+        run.line_w
+    }
+
+    /// Byte index of the caret position closest to `x`.
+    pub fn byte_at_x(&self, x: f32, line_height: f32) -> usize {
+        if x <= 0.0 {
+            return 0;
+        }
+        self.buffer
+            .hit(x, line_height / 2.0)
+            .map_or(0, |cursor| cursor.index)
+    }
 }
 
 /// Cache dei layout delle righe, indicizzata per contenuto: sopravvive allo
