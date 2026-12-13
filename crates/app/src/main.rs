@@ -49,6 +49,9 @@ struct App {
     /// Syntax of each document, for the path it was detected from.
     syntaxes: HashMap<DocId, DocSyntax>,
     theme: SyntaxTheme,
+    /// System dialogs open. They are owned by the window but, being async
+    /// (another thread), do not disable it: meanwhile input is ignored here.
+    dialogs: usize,
 }
 
 struct DocSyntax {
@@ -101,8 +104,8 @@ enum Message {
     Confirmed(DocId, dialog::Answer),
     /// A background parse of a document finished.
     Parsed(DocId, ParseResult),
-    /// A dialog with nothing to report back.
-    Nothing,
+    /// A dialog with nothing to report back was closed.
+    DialogClosed,
 }
 
 impl App {
@@ -118,6 +121,36 @@ impl App {
             closing: None,
             syntaxes: HashMap::new(),
             theme: SyntaxTheme::dark(),
+            dialogs: 0,
+        }
+    }
+
+    /// Shows a dialog: user input is ignored until its result arrives.
+    fn dialog<T: Send + 'static>(
+        &mut self,
+        task: Task<T>,
+        on_result: impl Fn(T) -> Message + Send + 'static,
+    ) -> Task<Message> {
+        self.dialogs += 1;
+        task.map(on_result)
+    }
+
+    /// Messages from the user (keys, clicks), as opposed to results of
+    /// background work and dialogs.
+    fn is_user_input(message: &Message) -> bool {
+        match message {
+            Message::Search(msg) => !matches!(msg, search_bar::Msg::Counted { .. }),
+            Message::Picker(msg) => !matches!(msg, picker::Msg::Tick),
+            Message::Edit(_)
+            | Message::ClosePicker
+            | Message::Tab(_)
+            | Message::Global(..)
+            | Message::CloseWindow => true,
+            Message::OpenPicked(_)
+            | Message::SavePicked { .. }
+            | Message::Confirmed(..)
+            | Message::Parsed(..)
+            | Message::DialogClosed => false,
         }
     }
 
@@ -126,6 +159,18 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        if self.dialogs > 0 && Self::is_user_input(&message) {
+            return Task::none();
+        }
+        if matches!(
+            message,
+            Message::OpenPicked(_)
+                | Message::SavePicked { .. }
+                | Message::Confirmed(..)
+                | Message::DialogClosed
+        ) {
+            self.dialogs = self.dialogs.saturating_sub(1);
+        }
         let before = (self.ws.active_id(), self.doc().revision());
         let task = match message {
             Message::Edit(edit) => {
@@ -167,7 +212,7 @@ impl App {
                 }
                 Task::none()
             }
-            Message::Nothing => Task::none(),
+            Message::DialogClosed => Task::none(),
         };
         let parse = self.sync_syntax();
         // Another document or a changed text: the match count must be redone.
@@ -290,7 +335,10 @@ impl App {
                 self.ws.new_untitled();
                 operation::focus(widget::EDITOR_ID)
             }
-            Global::OpenFile => dialog::pick_file(self.ws.root()).map(Message::OpenPicked),
+            Global::OpenFile => {
+                let task = dialog::pick_file(self.ws.root());
+                self.dialog(task, Message::OpenPicked)
+            }
             Global::Picker => {
                 // The active file is not offered: Ctrl+P, Enter goes back to
                 // the previous one.
@@ -325,7 +373,7 @@ impl App {
             Ok(_) => operation::focus(widget::EDITOR_ID),
             Err(e) => {
                 let msg = format!("Impossibile aprire {}:\n{e}", path.display());
-                dialog::error(msg).map(|()| Message::Nothing)
+                self.dialog(dialog::error(msg), |()| Message::DialogClosed)
             }
         }
     }
@@ -415,11 +463,8 @@ impl App {
             return Task::none();
         };
         if doc.buffer().path().is_none() {
-            return dialog::save_file(self.ws.root()).map(move |path| Message::SavePicked {
-                id,
-                path,
-                closing,
-            });
+            let task = dialog::save_file(self.ws.root());
+            return self.dialog(task, move |path| Message::SavePicked { id, path, closing });
         }
         match doc.save() {
             Ok(()) if closing => self.close_next(),
@@ -455,7 +500,8 @@ impl App {
             .get(id)
             .map_or_else(String::new, |d| d.buffer().display_name());
         eprintln!("editor: impossibile salvare {name}: {e}");
-        dialog::error(format!("Impossibile salvare {name}:\n{e}")).map(|()| Message::Nothing)
+        let task = dialog::error(format!("Impossibile salvare {name}:\n{e}"));
+        self.dialog(task, |()| Message::DialogClosed)
     }
 
     /// Closes `ids` in order, asking about unsaved changes; with `exit`,
@@ -492,7 +538,8 @@ impl App {
                 Close::NeedsConfirmation => {
                     self.ws.activate(id);
                     let name = self.ws.active_doc().buffer().display_name();
-                    return dialog::confirm_close(&name).map(move |a| Message::Confirmed(id, a));
+                    let task = dialog::confirm_close(&name);
+                    return self.dialog(task, move |a| Message::Confirmed(id, a));
                 }
             }
         }
