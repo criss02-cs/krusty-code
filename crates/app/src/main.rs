@@ -18,6 +18,7 @@ mod nav;
 mod picker;
 mod popup;
 mod references;
+mod rename;
 mod search_bar;
 mod status_bar;
 mod tabs;
@@ -98,6 +99,12 @@ struct App {
     completion_delay: Option<(u64, DocId)>,
     /// The formatting request waiting for its answer.
     formatting: Option<format::Pending>,
+    /// The rename field (F2), while open.
+    rename: Option<rename::Field>,
+    /// The `prepareRename` waiting for its answer.
+    rename_prepare: Option<goto::Ticket>,
+    /// The rename waiting for its edits.
+    rename_request: Option<rename::Pending>,
 }
 
 /// What the overlay of the picker shows.
@@ -188,6 +195,7 @@ enum Message {
     Lsp(lsp::Msg),
     Status(status_bar::Msg),
     Completion(completion::Msg),
+    Rename(rename::Msg),
     /// The edits of a formatting request (`None`: timed out).
     Formatted(format::Pending, Box<format::FormatResult>),
 }
@@ -220,6 +228,9 @@ impl App {
             completion: None,
             completion_delay: None,
             formatting: None,
+            rename: None,
+            rename_prepare: None,
+            rename_request: None,
         }
     }
 
@@ -259,6 +270,7 @@ impl App {
             Message::Lsp(_) => false,
             Message::Status(_) => true,
             Message::Completion(msg) => matches!(msg, completion::Msg::Click(_)),
+            Message::Rename(msg) => matches!(msg, rename::Msg::Input(_) | rename::Msg::Submit),
         }
     }
 
@@ -296,6 +308,8 @@ impl App {
             Message::Pointer(pointer) => self.pointer(pointer),
             Message::Edit(edit) => {
                 self.page_lines = edit.page_lines;
+                // The editor has the focus again (a click): the field goes.
+                self.rename = None;
                 self.edit(edit.action)
             }
             Message::Search(msg) => self.search_message(msg),
@@ -330,6 +344,7 @@ impl App {
                 Task::none()
             }
             Message::Formatted(pending, result) => self.formatted(pending, *result),
+            Message::Rename(msg) => self.rename_message(msg),
             Message::References(ticket, encoding, result) => {
                 self.references_result(ticket, encoding, *result)
             }
@@ -552,6 +567,7 @@ impl App {
             }
             Global::Complete => self.invoke_completion(),
             Global::Format => self.format(),
+            Global::Escape if self.rename_open() => self.close_rename(),
             // Captured: the search field had the focus (it handles Esc).
             Global::Escape if status == event::Status::Captured => self.close_search(),
             Global::Escape if self.completion_visible() => {
@@ -629,6 +645,7 @@ impl App {
                 self.goto_definition(head)
             }
             Global::References => self.find_references(),
+            Global::Rename => self.start_rename(),
         }
     }
 
@@ -963,10 +980,11 @@ impl App {
                 below: false,
                 content: p.view(),
             });
-        let popups: Vec<widget::Popup<'_, Message>> = [self.completion_popup(), hover]
-            .into_iter()
-            .flatten()
-            .collect();
+        let popups: Vec<widget::Popup<'_, Message>> =
+            [self.rename_popup(), self.completion_popup(), hover]
+                .into_iter()
+                .flatten()
+                .collect();
         let editor = widget::editor_view(self.ws.active_id(), doc, Message::Edit)
             .on_pointer(Message::Pointer)
             .popups(popups)

@@ -17,6 +17,11 @@ pub enum Modal {
         title: String,
         details: String,
     },
+    /// A report with only OK (e.g. the files a rename changed).
+    Info {
+        title: String,
+        details: String,
+    },
 }
 
 /// What the user chose.
@@ -33,7 +38,7 @@ impl Modal {
     pub fn default_choice(&self) -> Choice {
         match self {
             Self::ConfirmClose { .. } => Choice::Save,
-            Self::Error { .. } => Choice::Dismiss,
+            Self::Error { .. } | Self::Info { .. } => Choice::Dismiss,
         }
     }
 
@@ -51,7 +56,7 @@ impl Modal {
                 .spacing(8)
                 .into(),
             ),
-            Self::Error { title, details } => (
+            Self::Error { title, details } | Self::Info { title, details } => (
                 title,
                 details.clone(),
                 row![
