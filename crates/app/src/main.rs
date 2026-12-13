@@ -42,7 +42,7 @@ impl App {
                 Action::Paste => {
                     let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
                     if let Some(text) = text.filter(|t| !t.is_empty()) {
-                        self.execute(Command::InsertText(text), page_lines);
+                        self.execute(Command::Paste(text), page_lines);
                     }
                 }
             },
@@ -59,10 +59,9 @@ impl App {
 
     /// Copies the selection; returns false if there was nothing to copy.
     fn copy(&mut self) -> bool {
-        let text = self.doc.selected_text();
-        if text.is_empty() {
+        let Some(text) = self.doc.copy_text() else {
             return false;
-        }
+        };
         let Some(clipboard) = self.clipboard.as_mut() else {
             return false;
         };

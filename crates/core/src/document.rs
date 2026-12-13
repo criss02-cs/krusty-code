@@ -88,16 +88,24 @@ impl Document {
         self.history.state_id() != self.saved_state
     }
 
-    /// Selected text; multiple ranges are joined with `\n`.
-    pub fn selected_text(&self) -> String {
+    /// Text of every range (empty for cursors), in document order.
+    pub fn selected_texts(&self) -> Vec<String> {
         let rope = self.rope();
         self.selection
             .ranges()
             .iter()
-            .filter(|r| !r.is_empty())
             .map(|r| rope.slice(r.from()..r.to()).to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
+            .collect()
+    }
+
+    /// Text for the clipboard: one line per range, or `None` if nothing is
+    /// selected. Pasting it with as many cursors puts one line on each.
+    pub fn copy_text(&self) -> Option<String> {
+        let texts = self.selected_texts();
+        texts
+            .iter()
+            .any(|t| !t.is_empty())
+            .then(|| texts.join("\n"))
     }
 
     pub fn execute(&mut self, cmd: Command, ctx: &Ctx) {
@@ -106,13 +114,24 @@ impl Document {
                 self.move_selection(movement, extend, ctx.page_lines)
             }
             Command::SetCursor { pos, extend } => self.set_cursor(pos, extend),
+            Command::AddCursor { pos } => self.add_cursor(pos),
+            Command::AddCursorVertical { down } => self.add_cursor_vertical(down),
+            Command::CollapseToPrimary => {
+                self.history.break_group();
+                self.selection = Selection::single(self.selection.primary());
+            }
+            Command::SetSelection(sel) => {
+                self.history.break_group();
+                self.selection = sel.clamp(self.rope().len_chars());
+            }
             Command::InsertText(text) => self.insert(&normalize_input(&text), ctx.now),
+            Command::Paste(text) => self.paste(&normalize_input(&text), ctx.now),
             Command::InsertNewline => self.insert("\n", ctx.now),
             Command::InsertTab => self.insert(TAB_TEXT, ctx.now),
             Command::DeleteBackward => self.delete(false, ctx.now),
             Command::DeleteForward => self.delete(true, ctx.now),
             Command::DeleteSelection => {
-                self.edit(EditKind::Other, ctx.now, |_, r| {
+                self.edit(EditKind::Other, ctx.now, |_, _, r| {
                     (!r.is_empty()).then(|| (r.from(), r.to(), String::new()))
                 });
             }
@@ -167,6 +186,66 @@ impl Document {
         self.selection = Selection::single(Range::new(anchor, pos));
     }
 
+    fn add_cursor(&mut self, pos: usize) {
+        self.history.break_group();
+        let pos = snap_to_grapheme(self.rope(), pos);
+        let ranges = self.selection.ranges();
+        // Alt+click on an existing cursor/selection removes it (not the last one).
+        if ranges.len() > 1
+            && let Some(i) = ranges.iter().position(|r| r.from() <= pos && pos <= r.to())
+        {
+            let mut rest = ranges.to_vec();
+            rest.remove(i);
+            let primary = rest.len() - 1;
+            self.selection = Selection::new(rest, primary);
+            return;
+        }
+        self.selection = self.selection.with_primary(Range::point(pos));
+    }
+
+    fn add_cursor_vertical(&mut self, down: bool) {
+        self.history.break_group();
+        let rope = self.buffer.rope();
+        let ranges = self.selection.ranges();
+        // Ranges are sorted: the first is the topmost, the last the bottommost.
+        let edge = if down { ranges.last() } else { ranges.first() };
+        let Some(&edge) = edge else { return };
+        let line = rope.char_to_line(edge.head);
+        if (!down && line == 0) || (down && line + 1 >= rope.len_lines()) {
+            return;
+        }
+        let m = if down { Movement::Down } else { Movement::Up };
+        let (head, horiz) = movement::move_head(rope, edge.head, edge.horiz, m, 1);
+        // The new cursor keeps the desired column: further steps stay aligned.
+        self.selection = self.selection.with_primary(Range {
+            anchor: head,
+            head,
+            horiz,
+        });
+    }
+
+    fn paste(&mut self, text: &str, now: Instant) {
+        if text.is_empty() {
+            return;
+        }
+        let n = self.selection.ranges().len();
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        // Text copied from N lines may end with a newline: N + 1 pieces.
+        if lines.len() == n + 1 && lines.last() == Some(&"") {
+            lines.pop();
+        }
+        self.history.break_group();
+        if n > 1 && lines.len() == n {
+            self.edit(EditKind::Other, now, |_, i, r| {
+                Some((r.from(), r.to(), lines[i].to_owned()))
+            });
+        } else {
+            self.edit(EditKind::Other, now, |_, _, r| {
+                Some((r.from(), r.to(), text.to_owned()))
+            });
+        }
+    }
+
     fn insert(&mut self, text: &str, now: Instant) {
         if text.is_empty() {
             return;
@@ -175,7 +254,7 @@ impl Document {
         if self.selection.ranges().iter().any(|r| !r.is_empty()) {
             self.history.break_group();
         }
-        self.edit(EditKind::Insert, now, |_, r| {
+        self.edit(EditKind::Insert, now, |_, _, r| {
             Some((r.from(), r.to(), text.to_owned()))
         });
         // Spaces and newlines close the current typing group.
@@ -190,7 +269,7 @@ impl Document {
         } else {
             EditKind::Delete
         };
-        self.edit(kind, now, |rope, r| {
+        self.edit(kind, now, |rope, _, r| {
             let (from, to) = if !r.is_empty() {
                 (r.from(), r.to())
             } else if forward {
@@ -202,20 +281,22 @@ impl Document {
         });
     }
 
-    /// Replaces each range as decided by `f`, records the transaction and puts
-    /// a cursor after each replacement.
+    /// Replaces each range as decided by `f(rope, index, range)`, all in one
+    /// transaction built on the text *before* the edit, then maps every cursor
+    /// through it (never adjusting offsets by hand) and puts one after each
+    /// replacement.
     fn edit(
         &mut self,
         kind: EditKind,
         now: Instant,
-        f: impl Fn(&Rope, &Range) -> Option<(usize, usize, String)>,
+        f: impl Fn(&Rope, usize, &Range) -> Option<(usize, usize, String)>,
     ) {
         let before = self.selection.clone();
         let rope = self.buffer.rope();
         let mut edits = Vec::new();
         let mut cursor_src = Vec::new();
-        for r in before.ranges() {
-            match f(rope, r) {
+        for (i, r) in before.ranges().iter().enumerate() {
+            match f(rope, i, r) {
                 Some(e) => {
                     cursor_src.push(e.1);
                     edits.push(e);
@@ -352,7 +433,7 @@ mod tests {
     fn typing_replaces_selection() {
         let mut t = T::new("hello world");
         t.mv(Movement::WordRight, true);
-        assert_eq!(t.doc.selected_text(), "hello");
+        assert_eq!(t.doc.copy_text().unwrap_or_default(), "hello");
         t.typ("bye");
         assert_eq!(t.text(), "bye world");
         t.run(Command::Undo);
@@ -456,7 +537,7 @@ mod tests {
     fn delete_selection_and_selected_text() {
         let mut t = T::new("one two");
         t.mv(Movement::DocEnd, false).mv(Movement::WordLeft, true);
-        assert_eq!(t.doc.selected_text(), "two");
+        assert_eq!(t.doc.copy_text().unwrap_or_default(), "two");
         t.run(Command::DeleteSelection);
         assert_eq!(t.text(), "one ");
         t.run(Command::DeleteSelection);
@@ -551,5 +632,86 @@ mod tests {
         t.run(Command::Redo);
         assert_eq!(t.text(), "XY\ntXYwo\nXY");
         assert_eq!(t.doc.selection().ranges().len(), 3);
+    }
+
+    fn ranges(t: &T) -> Vec<Range> {
+        t.doc.selection().ranges().to_vec()
+    }
+
+    #[test]
+    fn add_cursor_and_remove_it() {
+        let mut t = T::new("abc\ndef");
+        t.run(Command::AddCursor { pos: 5 });
+        assert_eq!(ranges(&t), [Range::point(0), Range::point(5)]);
+        assert_eq!(t.head(), 5);
+        t.typ("X");
+        assert_eq!(t.text(), "Xabc\ndXef");
+        // Alt+click on an existing cursor removes it.
+        t.run(Command::AddCursor { pos: 1 });
+        assert_eq!(ranges(&t), [Range::point(7)]);
+        // ...but never the last one.
+        t.run(Command::AddCursor { pos: 7 });
+        assert_eq!(ranges(&t), [Range::point(7)]);
+    }
+
+    #[test]
+    fn add_cursor_vertical_keeps_column() {
+        let mut t = T::new("abcdef\nab\nabcdef\nxyz");
+        t.mv(Movement::Right, false).mv(Movement::Right, false);
+        t.mv(Movement::Right, false).mv(Movement::Right, false);
+        t.run(Command::AddCursorVertical { down: true });
+        t.run(Command::AddCursorVertical { down: true });
+        // Column 4 on the short line clamps to its end, then comes back.
+        let heads: Vec<usize> = ranges(&t).iter().map(|r| r.head).collect();
+        assert_eq!(heads, [4, 9, 14]);
+        assert_eq!(t.head(), 14);
+        t.run(Command::AddCursorVertical { down: true });
+        t.run(Command::AddCursorVertical { down: true });
+        assert_eq!(ranges(&t).len(), 4);
+        t.typ("|");
+        assert_eq!(t.text(), "abcd|ef\nab|\nabcd|ef\nxyz|");
+        t.run(Command::CollapseToPrimary);
+        assert_eq!(ranges(&t), [Range::point(24)]);
+        // On the first line there is nothing above.
+        t.mv(Movement::DocStart, false)
+            .run(Command::AddCursorVertical { down: false });
+        assert_eq!(ranges(&t).len(), 1);
+    }
+
+    #[test]
+    fn copy_one_line_per_range() {
+        let mut t = T::new("one two\nthree");
+        set_sel(
+            &mut t,
+            vec![Range::new(0, 3), Range::point(5), Range::new(8, 13)],
+            0,
+        );
+        assert_eq!(t.doc.copy_text().as_deref(), Some("one\n\nthree"));
+        set_sel(&mut t, vec![Range::point(0), Range::point(5)], 0);
+        assert_eq!(t.doc.copy_text(), None);
+    }
+
+    #[test]
+    fn paste_distributes_lines() {
+        let mut t = T::new("a\nb\nc");
+        set_sel(
+            &mut t,
+            vec![Range::point(1), Range::point(3), Range::point(5)],
+            0,
+        );
+        t.run(Command::Paste("1\r\n2\r\n3".to_owned()));
+        assert_eq!(t.text(), "a1\nb2\nc3");
+        // A trailing newline (lines copied whole) still matches.
+        t.run(Command::Paste("x\ny\nz\n".to_owned()));
+        assert_eq!(t.text(), "a1x\nb2y\nc3z");
+        // A different count: the whole text on every cursor, one undo.
+        t.run(Command::Paste("p\nq".to_owned()));
+        assert_eq!(t.text(), "a1xp\nq\nb2yp\nq\nc3zp\nq");
+        t.run(Command::Undo);
+        assert_eq!(t.text(), "a1x\nb2y\nc3z");
+        // A single cursor always gets the whole text.
+        let mut t = T::new("");
+        t.run(Command::Paste("x\ny".to_owned()));
+        assert_eq!(t.text(), "x\ny");
     }
 }

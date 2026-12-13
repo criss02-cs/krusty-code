@@ -131,6 +131,14 @@ impl Selection {
         self.primary
     }
 
+    /// Adds `range` and makes it the primary one.
+    pub fn with_primary(&self, range: Range) -> Self {
+        let mut ranges = self.ranges.clone();
+        ranges.push(range);
+        let primary = ranges.len() - 1;
+        Self::new(ranges, primary)
+    }
+
     /// Applies `f` to every range and re-normalizes.
     pub fn transform(&self, mut f: impl FnMut(Range) -> Range) -> Self {
         Self::new(self.ranges.iter().map(|r| f(*r)).collect(), self.primary)

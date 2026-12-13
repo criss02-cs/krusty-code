@@ -1,4 +1,5 @@
 use crate::movement::Movement;
+use crate::selection::Selection;
 
 /// Operazioni sul documento. La UI traduce gli input in comandi; tutta la
 /// logica di editing sta in [`crate::Document::execute`].
@@ -13,8 +14,23 @@ pub enum Command {
         pos: usize,
         extend: bool,
     },
-    /// Testo digitato o incollato (anche più char: emoji ZWJ, IME, incolla).
+    /// Alt+click: aggiunge un cursore (o toglie quello che c'è già lì).
+    AddCursor {
+        pos: usize,
+    },
+    /// Ctrl+Alt+↑/↓: un cursore sulla riga sopra il più alto / sotto il più basso.
+    AddCursorVertical {
+        down: bool,
+    },
+    /// Esc: resta solo il range primario.
+    CollapseToPrimary,
+    /// Sostituisce l'intera selezione (es. occorrenza trovata dalla ricerca).
+    SetSelection(Selection),
+    /// Testo digitato (anche più char: emoji ZWJ, IME).
     InsertText(String),
+    /// Incolla: se il testo ha tante righe quanti sono i cursori (più di uno),
+    /// una riga per cursore; altrimenti il testo intero su ognuno.
+    Paste(String),
     InsertNewline,
     InsertTab,
     DeleteBackward,
