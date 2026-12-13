@@ -2,7 +2,7 @@
 //! modificatore primario (Ctrl, o Cmd su macOS).
 
 use editor_core::{Command, Movement};
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::{Key, Modifiers, key::Named, key::Physical};
 
 /// Ctrl su Windows/Linux, Cmd su macOS.
 pub fn primary(m: Modifiers) -> bool {
@@ -21,7 +21,15 @@ fn macos_line_jump(m: Modifiers) -> bool {
 
 /// Maps a key press to an editor command. `text` is the text the key
 /// would produce, as reported by the platform.
-pub fn map(key: &Key, modifiers: Modifiers, text: Option<&str>) -> Option<Command> {
+pub fn map(
+    key: &Key,
+    physical: Physical,
+    modifiers: Modifiers,
+    text: Option<&str>,
+) -> Option<Command> {
+    if let Some(command) = shortcut(key, physical, modifiers) {
+        return Some(command);
+    }
     if let Key::Named(named) = key {
         let command = match named {
             Named::Enter => Some(Command::InsertNewline),
@@ -38,6 +46,20 @@ pub fn map(key: &Key, modifiers: Modifiers, text: Option<&str>) -> Option<Comman
         }
     }
     insert_text(modifiers, text)
+}
+
+/// Ctrl/Cmd shortcuts. `to_latin` keeps them on the same keys with non-Latin
+/// layouts (e.g. Cyrillic).
+fn shortcut(key: &Key, physical: Physical, m: Modifiers) -> Option<Command> {
+    if !primary(m) {
+        return None;
+    }
+    match key.to_latin(physical)?.to_ascii_lowercase() {
+        'z' if m.shift() => Some(Command::Redo),
+        'z' => Some(Command::Undo),
+        'y' => Some(Command::Redo),
+        _ => None,
+    }
 }
 
 fn insert_text(m: Modifiers, text: Option<&str>) -> Option<Command> {
@@ -75,50 +97,65 @@ fn movement(key: Named, m: Modifiers) -> Option<Movement> {
 
 #[cfg(test)]
 mod tests {
+    use iced::keyboard::key::{Code, NativeCode};
+
     use super::*;
+
+    const NONE: Modifiers = Modifiers::empty();
+    const NO_CODE: Physical = Physical::Unidentified(NativeCode::Unidentified);
 
     fn ch(c: &str) -> Key {
         Key::Character(c.into())
     }
 
+    fn named(n: Named) -> Key {
+        Key::Named(n)
+    }
+
     #[test]
     fn typing_and_shortcuts() {
-        let none = Modifiers::empty();
-        assert_eq!(
-            map(&ch("a"), none, Some("a")),
-            Some(Command::InsertText("a".into()))
-        );
-        assert_eq!(map(&ch("a"), Modifiers::CTRL, Some("\u{1}")), None);
+        let text = |s: &str| Some(Command::InsertText(s.into()));
+        assert_eq!(map(&ch("a"), NO_CODE, NONE, Some("a")), text("a"));
+        assert_eq!(map(&ch("a"), NO_CODE, Modifiers::CTRL, Some("\u{1}")), None);
         // AltGr on Windows = Ctrl+Alt: still text.
+        let altgr = Modifiers::CTRL | Modifiers::ALT;
+        assert_eq!(map(&ch("["), NO_CODE, altgr, Some("[")), text("["));
         assert_eq!(
-            map(&ch("["), Modifiers::CTRL | Modifiers::ALT, Some("[")),
-            Some(Command::InsertText("[".into()))
-        );
-        assert_eq!(
-            map(&Key::Named(Named::Space), none, Some(" ")),
-            Some(Command::InsertText(" ".into()))
+            map(&named(Named::Space), NO_CODE, NONE, Some(" ")),
+            text(" ")
         );
     }
 
     #[test]
     fn named_keys() {
-        let none = Modifiers::empty();
-        let named = |n| Key::Named(n);
+        let enter = map(&named(Named::Enter), NO_CODE, NONE, Some("\r"));
+        assert_eq!(enter, Some(Command::InsertNewline));
+        let tab = map(&named(Named::Tab), NO_CODE, NONE, Some("\t"));
+        assert_eq!(tab, Some(Command::InsertTab));
         assert_eq!(
-            map(&named(Named::Enter), none, Some("\r")),
-            Some(Command::InsertNewline)
+            map(&named(Named::Tab), NO_CODE, Modifiers::SHIFT, Some("\t")),
+            None
         );
         assert_eq!(
-            map(&named(Named::Tab), none, Some("\t")),
-            Some(Command::InsertTab)
-        );
-        assert_eq!(map(&named(Named::Tab), Modifiers::SHIFT, Some("\t")), None);
-        assert_eq!(
-            map(&named(Named::ArrowLeft), Modifiers::SHIFT, None),
+            map(&named(Named::ArrowLeft), NO_CODE, Modifiers::SHIFT, None),
             Some(Command::Move {
                 movement: Movement::Left,
                 extend: true
             })
         );
+    }
+
+    #[test]
+    fn undo_redo() {
+        let primary = Modifiers::COMMAND;
+        let z = Physical::Code(Code::KeyZ);
+        assert_eq!(map(&ch("z"), z, primary, None), Some(Command::Undo));
+        assert_eq!(
+            map(&ch("Z"), z, primary | Modifiers::SHIFT, None),
+            Some(Command::Redo)
+        );
+        assert_eq!(map(&ch("y"), NO_CODE, primary, None), Some(Command::Redo));
+        // Non-Latin layout: the physical key decides.
+        assert_eq!(map(&ch("я"), z, primary, None), Some(Command::Undo));
     }
 }

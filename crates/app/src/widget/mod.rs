@@ -369,11 +369,13 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => state.modifiers = *m,
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
+                physical_key,
                 modifiers,
                 text,
                 ..
             }) if state.is_focused => {
-                let Some(command) = keymap::map(key, *modifiers, text.as_deref()) else {
+                let Some(command) = keymap::map(key, *physical_key, *modifiers, text.as_deref())
+                else {
                     return;
                 };
                 // PageUp/PageDown also move the view by a page, like most editors.
