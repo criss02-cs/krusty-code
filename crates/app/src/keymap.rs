@@ -75,6 +75,8 @@ pub enum Global {
     },
     /// F12: go to the definition of the symbol at the cursor.
     Definition,
+    /// Shift+F12: references to the symbol at the cursor.
+    References,
     /// Ctrl+I: second key of Ctrl+K Ctrl+I (hover at the cursor).
     Info,
     /// Back or forward in the history of positions.
@@ -126,6 +128,7 @@ pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
             forward: !m.shift(),
         }),
         Key::Named(Named::F12) if m.is_empty() => Some(Global::Definition),
+        Key::Named(Named::F12) if m == Modifiers::SHIFT => Some(Global::References),
         // Ctrl also on macOS, as in VS Code.
         Key::Named(Named::Space) if m == Modifiers::CTRL => Some(Global::Complete),
         // Ctrl+Tab on every platform (Cmd+Tab belongs to macOS).
@@ -404,6 +407,10 @@ mod tests {
             Some(Global::Complete)
         );
         assert_eq!(map(&space, NO_CODE, Modifiers::CTRL, Some(" ")), None);
+        assert_eq!(
+            global(&named(Named::F12), NO_CODE, Modifiers::SHIFT),
+            Some(Global::References)
+        );
         let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
         assert_eq!(global(&ch("F"), NO_CODE, shift_alt), Some(Global::Format));
         assert_eq!(map(&ch("F"), NO_CODE, shift_alt, Some("F")), None);

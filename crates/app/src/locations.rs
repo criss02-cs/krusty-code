@@ -1,4 +1,4 @@
-//! Elenco di posizioni (più risultati di go-to-definition) nell'overlay del
+//! Elenco di posizioni (definizioni multiple, riferimenti) nell'overlay del
 //! picker: pochi elementi fissi, filtrati con il matcher di nucleo.
 
 use iced::widget::text::Span;

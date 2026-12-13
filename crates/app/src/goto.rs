@@ -203,7 +203,7 @@ impl App {
     }
 
     /// `path` relative to the workspace root (with `/`), or in full.
-    fn label(&self, path: &Path) -> String {
+    pub(crate) fn label(&self, path: &Path) -> String {
         match path.strip_prefix(self.ws.root()) {
             Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
             Err(_) => path.display().to_string(),
@@ -211,7 +211,7 @@ impl App {
     }
 
     /// Line `line` of `path`: from its document if open, else from disk.
-    fn line_preview(&self, path: &Path, line: usize) -> String {
+    pub(crate) fn line_preview(&self, path: &Path, line: usize) -> String {
         let text = match self.ws.find_path(path).and_then(|id| self.ws.get(id)) {
             Some(doc) => {
                 let rope = doc.rope();

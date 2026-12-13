@@ -17,6 +17,7 @@ mod modal;
 mod nav;
 mod picker;
 mod popup;
+mod references;
 mod search_bar;
 mod status_bar;
 mod tabs;
@@ -155,6 +156,12 @@ enum Message {
         editor_lsp::Encoding,
         Box<goto::DefinitionResult>,
     ),
+    /// The answer to a references request.
+    References(
+        goto::Ticket,
+        editor_lsp::Encoding,
+        Box<references::ReferencesResult>,
+    ),
     /// A click outside the picker.
     ClosePicker,
     Menu(menu::Msg),
@@ -247,7 +254,8 @@ impl App {
             | Message::Definition(..)
             | Message::Hover(..)
             | Message::Parsed(..)
-            | Message::Formatted(..) => false,
+            | Message::Formatted(..)
+            | Message::References(..) => false,
             Message::Lsp(_) => false,
             Message::Status(_) => true,
             Message::Completion(msg) => matches!(msg, completion::Msg::Click(_)),
@@ -322,6 +330,9 @@ impl App {
                 Task::none()
             }
             Message::Formatted(pending, result) => self.formatted(pending, *result),
+            Message::References(ticket, encoding, result) => {
+                self.references_result(ticket, encoding, *result)
+            }
             Message::Definition(ticket, encoding, result) => {
                 self.definition_result(ticket, encoding, *result)
             }
@@ -617,6 +628,7 @@ impl App {
                 let head = self.doc().selection().primary().head;
                 self.goto_definition(head)
             }
+            Global::References => self.find_references(),
         }
     }
 
