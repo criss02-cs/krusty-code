@@ -12,6 +12,8 @@ pub struct Info<'a> {
     pub line: usize,
     pub column: usize,
     pub server: Option<ServerStatus>,
+    /// Errors and warnings in the workspace.
+    pub counts: (usize, usize),
     /// The last message of a server (`window/showMessage`).
     pub message: Option<&'a str>,
 }
@@ -50,6 +52,8 @@ pub fn view(info: Info<'_>) -> Element<'_, Msg> {
             );
         }
     }
+    let (errors, warnings) = info.counts;
+    items = items.push(label(format!("✖ {errors}  ⚠ {warnings}")));
     items = items.push(label(format!("Riga {}, Col {}", info.line, info.column)));
     if let Some(language) = info.language {
         items = items.push(label(language));

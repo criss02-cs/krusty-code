@@ -22,6 +22,7 @@ use iced::{
     Color, Element, Event, Length, Point, Rectangle, Size, Theme, Vector, keyboard, window,
 };
 
+use crate::diagnostics::{Diagnostic, Severity};
 use crate::keymap::{self, Action};
 use crate::theme::SyntaxTheme;
 use layout::{LineCache, LineLayout, TextStyle, lock_fonts};
@@ -57,6 +58,8 @@ pub struct EditorView<'a, Message> {
     search: Option<&'a Searcher>,
     /// Syntax highlighting, if the document has a language.
     syntax: Option<(&'a Syntax, &'a SyntaxTheme)>,
+    /// Diagnostics of the document, sorted by start.
+    diagnostics: &'a [Diagnostic],
 }
 
 impl<'a, Message> EditorView<'a, Message> {
@@ -67,6 +70,11 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn syntax(mut self, syntax: Option<&'a Syntax>, theme: &'a SyntaxTheme) -> Self {
         self.syntax = syntax.map(|s| (s, theme));
+        self
+    }
+
+    pub fn diagnostics(mut self, diagnostics: &'a [Diagnostic]) -> Self {
+        self.diagnostics = diagnostics;
         self
     }
 }
@@ -82,6 +90,7 @@ pub fn editor_view<'a, Message>(
         on_edit: Box::new(on_edit),
         search: None,
         syntax: None,
+        diagnostics: &[],
     }
 }
 
@@ -757,6 +766,16 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             }
         }
 
+        self.draw_diagnostics(
+            renderer,
+            state,
+            &geo,
+            visible.clone(),
+            text_x,
+            &line_y,
+            theme,
+        );
+
         if state.cursor_visible() {
             for r in ranges {
                 let line = rope.char_to_line(r.head);
@@ -802,6 +821,113 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             });
         }
         cache.end_frame();
+    }
+}
+
+impl<Message> EditorView<'_, Message> {
+    /// Wavy underlines under the diagnostics of the visible lines (hints
+    /// only in the tooltip) and, in the gutter, a dot for the most severe
+    /// diagnostic starting on each line.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_diagnostics(
+        &self,
+        renderer: &mut Renderer,
+        state: &State,
+        geo: &Geometry,
+        visible: std::ops::Range<usize>,
+        text_x: f32,
+        line_y: &dyn Fn(usize) -> f32,
+        theme: &Theme,
+    ) {
+        let (Some(style), Some(last)) = (state.style(), visible.end.checked_sub(1)) else {
+            return;
+        };
+        let rope = self.doc.rope();
+        let (first_char, last_char) = (line_start(rope, visible.start), line_end(rope, last));
+        // Sorted by start: everything past the view is skipped at once.
+        let end = self.diagnostics.partition_point(|d| d.start <= last_char);
+        let shown = self.diagnostics[..end]
+            .iter()
+            .filter(|d| d.end >= first_char);
+        let mut gutter: Vec<(usize, Severity)> = Vec::new();
+        let mut fonts = lock_fonts();
+        let mut cache = state.cache.borrow_mut();
+        for d in shown {
+            let color = severity_color(theme, d.severity);
+            let first_line = rope.char_to_line(d.start);
+            if visible.contains(&first_line) {
+                match gutter.iter_mut().find(|(l, _)| *l == first_line) {
+                    Some((_, s)) => *s = (*s).min(d.severity),
+                    None => gutter.push((first_line, d.severity)),
+                }
+            }
+            if d.severity == Severity::Hint {
+                continue;
+            }
+            let lines = first_line.max(visible.start)..=rope.char_to_line(d.end).min(last);
+            for line in lines {
+                let (start, end) = (line_start(rope, line), line_end(rope, line));
+                let (from, to) = (d.start.max(start), d.end.min(end));
+                let layout = cache.get(fonts.raw(), style, &line_text(rope, line));
+                let line_byte = rope.line_to_byte(line);
+                let x1 = layout.x_for_byte(rope.char_to_byte(from) - line_byte);
+                let mut x2 = layout.x_for_byte(rope.char_to_byte(to) - line_byte);
+                // An empty range (or at the end of a line) still shows.
+                if x2 - x1 < style.char_width {
+                    x2 = x1 + style.char_width;
+                }
+                let y = line_y(line) + style.line_height - 3.0;
+                squiggle(renderer, text_x + x1, text_x + x2, y, color, geo.text);
+            }
+        }
+        for (line, severity) in gutter {
+            let size = (style.char_width * 0.8).round();
+            let y = line_y(line) + ((style.line_height - size) / 2.0).round();
+            renderer.fill_quad(
+                Quad {
+                    bounds: Rectangle::new(
+                        Point::new(geo.gutter.x + (style.char_width * 0.6).round(), y),
+                        Size::new(size, size),
+                    ),
+                    border: iced::Border {
+                        radius: (size / 2.0).into(),
+                        ..iced::Border::default()
+                    },
+                    ..Quad::default()
+                },
+                severity_color(theme, severity),
+            );
+        }
+    }
+}
+
+pub fn severity_color(theme: &Theme, severity: Severity) -> Color {
+    let palette = theme.extended_palette();
+    match severity {
+        Severity::Error => palette.danger.base.color,
+        Severity::Warning => palette.warning.base.color,
+        Severity::Info => palette.primary.base.color,
+        Severity::Hint => palette.background.strong.color,
+    }
+}
+
+/// A triangle wave from `x1` to `x2` (2 px high, 4 px period) made of 1 px
+/// quads: iced has no paths in custom widgets without `canvas`.
+fn squiggle(renderer: &mut Renderer, x1: f32, x2: f32, y: f32, color: Color, clip: Rectangle) {
+    const OFFSETS: [f32; 4] = [0.0, 1.0, 2.0, 1.0];
+    let (x1, x2) = (x1.round().max(clip.x), x2.round().min(clip.x + clip.width));
+    let mut x = x1;
+    let mut i = 0;
+    while x < x2 {
+        renderer.fill_quad(
+            Quad {
+                bounds: Rectangle::new(Point::new(x, y + OFFSETS[i % 4]), Size::new(1.0, 1.0)),
+                ..Quad::default()
+            },
+            color,
+        );
+        x += 1.0;
+        i += 1;
     }
 }
 

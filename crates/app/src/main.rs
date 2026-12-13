@@ -1,6 +1,8 @@
 // In release, no console window on Windows. Debug builds keep it for stderr.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 
+mod diagnostics;
 mod dialog;
 mod keymap;
 mod lsp;
@@ -63,6 +65,7 @@ struct App {
     /// Ctrl+K was pressed: the next key completes the chord.
     chord: bool,
     lsp: lsp::Lsp,
+    diagnostics: diagnostics::Diagnostics,
 }
 
 struct DocSyntax {
@@ -138,6 +141,7 @@ impl App {
             modal: None,
             chord: false,
             lsp: lsp::Lsp::new(),
+            diagnostics: diagnostics::Diagnostics::default(),
         }
     }
 
@@ -287,6 +291,7 @@ impl App {
             {
                 syntax.edit(&editor_core::byte_edit::byte_edits(&changes));
             }
+            self.diagnostics.map(id, &changes);
             self.lsp_changed(id, &changes);
         }
         let lsp = self.sync_lsp();
@@ -669,6 +674,7 @@ impl App {
             .and_then(|s| s.syntax.as_ref());
         let editor = widget::editor_view(self.ws.active_id(), doc, Message::Edit)
             .search(searcher)
+            .diagnostics(self.diagnostics.of(self.ws.active_id()))
             .syntax(syntax, &self.theme);
         // Always the same children: the editor keeps its state (scroll) when
         // the bar opens or closes.
@@ -718,6 +724,7 @@ impl App {
             line: line + 1,
             column,
             server: self.lsp.status(self.ws.active_id()),
+            counts: self.diagnostics.counts(),
             message: self.lsp.message.as_deref(),
         }
     }

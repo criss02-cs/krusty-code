@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use editor_core::{AppliedTxn, DocId};
-use editor_lsp::lsp_types::InitializeResult;
+use editor_lsp::lsp_types::{InitializeResult, PublishDiagnosticsParams};
 use editor_lsp::manager::Start;
+use editor_lsp::uri;
 use editor_lsp::{Event, Manager, ServerEvent, ServerId, Status};
 use editor_syntax::language;
 use iced::futures::Stream;
@@ -19,7 +20,7 @@ use iced::{Subscription, Task};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::{App, Message};
+use crate::{App, Message, diagnostics};
 
 /// The receiver of the servers' events, handed once to the subscription.
 #[derive(Clone)]
@@ -209,6 +210,8 @@ impl App {
                 _ => manager.close(id),
             }
         }
+        self.diagnostics
+            .retain_docs(|id| ws.get(id).is_some() && manager.server_of(id).is_some());
         Task::batch(tasks)
     }
 
@@ -233,6 +236,7 @@ impl App {
                 Event::Closed { expected, status } => {
                     manager.closed(server, expected, status);
                     self.lsp.progress.remove(&server);
+                    self.diagnostics.server_closed(server);
                 }
                 Event::Notification { method, params } => match method.as_str() {
                     "window/showMessage" => {
@@ -244,6 +248,30 @@ impl App {
                         }
                     }
                     "$/progress" => self.lsp.progress(server, &params),
+                    "textDocument/publishDiagnostics" => {
+                        let Ok(params) = serde_json::from_value::<PublishDiagnosticsParams>(params)
+                        else {
+                            return Task::none();
+                        };
+                        let Some(path) = uri::to_path(&params.uri) else {
+                            return Task::none();
+                        };
+                        let target = manager.doc_at(server, &path).and_then(|doc| {
+                            let (versions, encoding) = manager.versions(doc)?;
+                            Some(diagnostics::Target {
+                                doc,
+                                versions,
+                                encoding,
+                            })
+                        });
+                        self.diagnostics.publish(
+                            server,
+                            path,
+                            target,
+                            params.version,
+                            params.diagnostics,
+                        );
+                    }
                     _ => {}
                 },
             },
