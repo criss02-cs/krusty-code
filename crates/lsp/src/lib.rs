@@ -7,6 +7,7 @@ pub mod client;
 pub mod jsonrpc;
 pub mod log;
 pub mod position;
+pub mod sync;
 pub mod transport;
 pub mod uri;
 
