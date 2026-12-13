@@ -50,9 +50,34 @@ crates/app   (editor, bin)  iced: widget editor, keymap, event loop
 - **cosmic-text NON è una dipendenza diretta**: usare il re-export
   `iced::advanced::graphics::text::cosmic_text` (iced 0.14 → cosmic-text 0.15).
   Una versione diversa avrebbe tipi incompatibili.
-- Il widget non contiene logica di editing: traduce input in `Command` e li pubblica
-  come messaggi; `App::update` chiama `Document::execute`.
-- Il modificatore primario (Ctrl / Cmd su macOS) si decide solo in `keymap::primary`.
+- Il widget non contiene logica di editing: traduce input in `keymap::Action`
+  (`Edit(Command)`, `Save`, `Copy`, `Cut`, `Paste`) e le pubblica come
+  `widget::Edit { action, page_lines }`; `App::update` chiama `Document::execute` o
+  gestisce file e appunti (`arboard`, senza feature di default).
+- Il modificatore primario (Ctrl / Cmd su macOS) si decide solo in `keymap::primary`;
+  le scorciatoie usano `Key::to_latin` per funzionare con layout non latini. AltGr
+  (= Ctrl+Alt su Windows) produce testo, non scorciatoie.
+- `widget/layout.rs`: `TextStyle` (font monospace preferito installato, metriche) e
+  `LineCache`, cache dei layout per **contenuto** della riga, svuotata dalle voci non
+  usate a ogni frame. Il renderer tiene solo `Weak`, quindi ciò che è disegnato in un
+  frame deve restare vivo fino al successivo.
+- Stato del widget (`tree::State`): scroll, focus, lampeggio, trascinamento, preedit IME.
+  Lo scroll segue il cursore quando `(revision, head)` cambia, al `RedrawRequested`.
+- Lo scroll orizzontale è limitato dalla riga visibile più larga (misurare tutte le
+  righe di un file grande costerebbe troppo).
+
+## Verificare a mano (Windows)
+Nessun test automatico per la UI. Per provarla:
+`cargo run -p editor -- <file>` oppure `cargo build --release -p editor` per i file
+grandi (le dipendenze sono già ottimizzate anche in dev, `opt-level = 2`).
+
+## Limiti noti (M1)
+- Emoji inviate come tasti sintetici (`SendInput`/SendKeys con coppie di surrogati,
+  `VK_PACKET`): winit le scarta (`text: None`). Incollate dagli appunti funzionano.
+- La colonna desiderata usa unicode-width (emoji = 2 celle), ma il font può disegnarle
+  più strette: su/giù attraverso emoji può sembrare spostato di poco.
+- Gli errori di apertura e salvataggio vanno su stderr; un buffer senza nome non si
+  può salvare (manca "Salva con nome").
 
 ## Convenzioni
 - Niente `unwrap()` fuori dai test (lint `clippy::unwrap_used`); nessun `unwrap` sui
