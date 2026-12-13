@@ -4,6 +4,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod buffer;
+pub mod byte_edit;
 pub mod command;
 pub mod document;
 pub mod grapheme;
@@ -17,6 +18,7 @@ pub mod transaction;
 pub mod workspace;
 
 pub use buffer::Buffer;
+pub use byte_edit::{ByteEdit, Point};
 pub use command::Command;
 pub use document::{Ctx, Document};
 pub use line_ending::LineEnding;

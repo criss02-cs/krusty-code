@@ -86,9 +86,15 @@ impl History {
 
     /// Reverts the last entry; returns the selection to restore.
     pub fn undo(&mut self, rope: &mut Rope) -> Option<Selection> {
+        self.undo_with(|txn| txn.apply(rope))
+    }
+
+    /// Like [`Self::undo`], with `apply` called on each transaction to apply
+    /// (the inverses, in reverse order).
+    pub fn undo_with(&mut self, mut apply: impl FnMut(&Transaction)) -> Option<Selection> {
         let entry = self.undo.pop()?;
         for txn in entry.txns.iter().rev() {
-            txn.invert().apply(rope);
+            apply(&txn.invert());
         }
         let sel = entry.sel_before.clone();
         self.redo.push(entry);
@@ -98,9 +104,14 @@ impl History {
 
     /// Re-applies the last undone entry; returns the selection to restore.
     pub fn redo(&mut self, rope: &mut Rope) -> Option<Selection> {
+        self.redo_with(|txn| txn.apply(rope))
+    }
+
+    /// Like [`Self::redo`], with `apply` called on each transaction to apply.
+    pub fn redo_with(&mut self, mut apply: impl FnMut(&Transaction)) -> Option<Selection> {
         let entry = self.redo.pop()?;
         for txn in &entry.txns {
-            txn.apply(rope);
+            apply(txn);
         }
         let sel = entry.sel_after.clone();
         self.undo.push(entry);

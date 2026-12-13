@@ -5,6 +5,7 @@ use std::time::Instant;
 use ropey::Rope;
 
 use crate::buffer::Buffer;
+use crate::byte_edit::ByteEdit;
 use crate::command::Command;
 use crate::grapheme::{next_grapheme_boundary, prev_grapheme_boundary};
 use crate::history::{EditKind, History};
@@ -34,6 +35,9 @@ pub struct Document {
     saved_state: u64,
     /// Incrementata a ogni modifica del testo (per le cache della UI).
     revision: u64,
+    /// Modifiche in byte non ancora lette con `take_edits`; `None` se
+    /// nessuno le segue (vedi `track_edits`).
+    edits: Option<Vec<ByteEdit>>,
 }
 
 impl Default for Document {
@@ -50,6 +54,7 @@ impl Document {
             history: History::default(),
             saved_state: 0,
             revision: 0,
+            edits: None,
         }
     }
 
@@ -95,6 +100,17 @@ impl Document {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// From now on every change of the text (edits, undo, redo) is recorded
+    /// as [`ByteEdit`]s, in the order they apply, for [`Self::take_edits`].
+    pub fn track_edits(&mut self) {
+        self.edits.get_or_insert_with(Vec::new);
+    }
+
+    /// The edits recorded since the last call (empty unless tracking).
+    pub fn take_edits(&mut self) -> Vec<ByteEdit> {
+        self.edits.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     pub fn is_modified(&self) -> bool {
@@ -158,12 +174,14 @@ impl Document {
                 });
             }
             Command::Undo => {
-                if let Some(sel) = self.history.undo(self.buffer.rope_mut()) {
+                let (buffer, edits) = (&mut self.buffer, &mut self.edits);
+                if let Some(sel) = self.history.undo_with(|t| apply(buffer, edits, t)) {
                     self.after_history(sel);
                 }
             }
             Command::Redo => {
-                if let Some(sel) = self.history.redo(self.buffer.rope_mut()) {
+                let (buffer, edits) = (&mut self.buffer, &mut self.edits);
+                if let Some(sel) = self.history.redo_with(|t| apply(buffer, edits, t)) {
                     self.after_history(sel);
                 }
             }
@@ -327,7 +345,7 @@ impl Document {
         if txn.is_empty() {
             return;
         }
-        txn.apply(self.buffer.rope_mut());
+        apply(&mut self.buffer, &mut self.edits, &txn);
         self.selection = before.map(&txn);
         self.history.break_group();
         self.history
@@ -423,11 +441,20 @@ impl Document {
             .into_iter()
             .map(|p| Range::point(txn.map_pos(p, Assoc::After)))
             .collect();
-        txn.apply(self.buffer.rope_mut());
+        apply(&mut self.buffer, &mut self.edits, &txn);
         self.selection = Selection::new(ranges, before.primary_index());
         self.history
             .record(txn, before, self.selection.clone(), kind, now);
         self.revision += 1;
+    }
+}
+
+/// The only place where the text changes: applies `txn`, recording its
+/// edits if someone tracks them.
+fn apply(buffer: &mut Buffer, edits: &mut Option<Vec<ByteEdit>>, txn: &Transaction) {
+    match edits {
+        Some(edits) => edits.extend(txn.apply_with_edits(buffer.rope_mut())),
+        None => txn.apply(buffer.rope_mut()),
     }
 }
 
@@ -924,5 +951,37 @@ mod tests {
         assert_eq!(t.text(), "aa YYY bb YYY cc");
         assert_eq!(ranges(&t), [Range::new(0, 2), Range::new(14, 16)]);
         assert_eq!(t.doc.selection().primary(), Range::new(14, 16));
+    }
+
+    #[test]
+    fn tracked_edits_follow_edits_undo_and_redo() {
+        let mut t = T::new("aé\n😀b\n");
+        t.doc.track_edits();
+        set_sel(&mut t, vec![Range::point(1), Range::point(4)], 1);
+        // One transaction per step (the pause keeps undo entries apart), so
+        // the replay can find each inserted text in the final one.
+        let steps = [
+            Command::InsertText("ü👍".into()),
+            Command::InsertNewline,
+            Command::DeleteBackward,
+            Command::DeleteBackward,
+            Command::Undo,
+            Command::Undo,
+            Command::Redo,
+            Command::Paste("x\ny".into()),
+            Command::Undo,
+            Command::Undo,
+            Command::Undo,
+            Command::Undo,
+        ];
+        for cmd in steps {
+            let before = t.text();
+            t.wait(2000).run(cmd);
+            let edits = t.doc.take_edits();
+            assert!(!edits.is_empty());
+            crate::byte_edit::tests::replay(&before, &t.text(), &edits);
+        }
+        assert_eq!(t.text(), "aé\n😀b\n");
+        assert!(t.doc.take_edits().is_empty());
     }
 }
