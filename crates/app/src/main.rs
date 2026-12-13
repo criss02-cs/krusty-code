@@ -20,6 +20,7 @@ mod popup;
 mod references;
 mod rename;
 mod search_bar;
+mod signature;
 mod status_bar;
 mod tabs;
 mod theme;
@@ -105,6 +106,8 @@ struct App {
     rename_prepare: Option<goto::Ticket>,
     /// The rename waiting for its edits.
     rename_request: Option<rename::Pending>,
+    /// The signature help popup, while the cursor is in a call.
+    signature: Option<signature::Session>,
 }
 
 /// What the overlay of the picker shows.
@@ -196,6 +199,7 @@ enum Message {
     Status(status_bar::Msg),
     Completion(completion::Msg),
     Rename(rename::Msg),
+    Signature(signature::Msg),
     /// The edits of a formatting request (`None`: timed out).
     Formatted(format::Pending, Box<format::FormatResult>),
 }
@@ -231,6 +235,7 @@ impl App {
             rename: None,
             rename_prepare: None,
             rename_request: None,
+            signature: None,
         }
     }
 
@@ -271,6 +276,7 @@ impl App {
             Message::Status(_) => true,
             Message::Completion(msg) => matches!(msg, completion::Msg::Click(_)),
             Message::Rename(msg) => matches!(msg, rename::Msg::Input(_) | rename::Msg::Submit),
+            Message::Signature(_) => false,
         }
     }
 
@@ -404,9 +410,11 @@ impl App {
                 Task::none()
             }
             Message::Completion(msg) => self.completion_message(msg),
+            Message::Signature(msg) => self.signature_message(msg),
         };
         let parse = self.sync_docs();
         let completion = self.sync_completion();
+        let signature = self.sync_signature();
         // Another document or a changed text: the match count must be redone.
         let recount = match &mut self.search {
             Some(bar) if (self.ws.active_id(), self.ws.active_doc().revision()) != before => {
@@ -414,7 +422,7 @@ impl App {
             }
             _ => Task::none(),
         };
-        Task::batch([task, recount, parse, completion])
+        Task::batch([task, recount, parse, completion, signature])
     }
 
     /// After every message: hands the changes of every document to its
@@ -441,6 +449,7 @@ impl App {
             self.diagnostics.map(id, &changes);
             self.nav.map(id, &changes);
             self.completion_map(id, &changes);
+            self.signature_map(id, &changes);
             self.lsp_changed(id, &changes);
         }
         let lsp = self.sync_lsp();
@@ -527,6 +536,7 @@ impl App {
                 | Global::Enter { .. }
                 | Global::Escape
                 | Global::Complete
+                | Global::SignatureHelp
                 | Global::ChordK
         ) {
             self.close_completion();
@@ -572,6 +582,10 @@ impl App {
             Global::Escape if status == event::Status::Captured => self.close_search(),
             Global::Escape if self.completion_visible() => {
                 self.close_completion();
+                Task::none()
+            }
+            Global::Escape if self.signature_visible() => {
+                self.close_signature();
                 Task::none()
             }
             Global::Escape if self.doc().in_snippet() => {
@@ -646,6 +660,7 @@ impl App {
             }
             Global::References => self.find_references(),
             Global::Rename => self.start_rename(),
+            Global::SignatureHelp => self.invoke_signature(),
         }
     }
 
@@ -771,7 +786,8 @@ impl App {
                 };
                 self.execute(command);
                 if let Some(text) = typed {
-                    return self.completion_typed(&text);
+                    let completion = self.completion_typed(&text);
+                    return Task::batch([completion, self.signature_typed(&text)]);
                 }
             }
             Action::Save => return self.save(self.ws.active_id(), false),
@@ -980,11 +996,15 @@ impl App {
                 below: false,
                 content: p.view(),
             });
-        let popups: Vec<widget::Popup<'_, Message>> =
-            [self.rename_popup(), self.completion_popup(), hover]
-                .into_iter()
-                .flatten()
-                .collect();
+        let popups: Vec<widget::Popup<'_, Message>> = [
+            self.rename_popup(),
+            self.completion_popup(),
+            self.signature_popup(),
+            hover,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let editor = widget::editor_view(self.ws.active_id(), doc, Message::Edit)
             .on_pointer(Message::Pointer)
             .popups(popups)

@@ -87,6 +87,8 @@ pub enum Global {
     },
     /// Ctrl+Space: completion at the cursor.
     Complete,
+    /// Ctrl+Shift+Space: signature help.
+    SignatureHelp,
     /// Shift+Alt+F: format the document.
     Format,
 }
@@ -134,6 +136,9 @@ pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
         Key::Named(Named::F2) if m.is_empty() => Some(Global::Rename),
         // Ctrl also on macOS, as in VS Code.
         Key::Named(Named::Space) if m == Modifiers::CTRL => Some(Global::Complete),
+        Key::Named(Named::Space) if m == Modifiers::CTRL | Modifiers::SHIFT => {
+            Some(Global::SignatureHelp)
+        }
         // Ctrl+Tab on every platform (Cmd+Tab belongs to macOS).
         Key::Named(Named::Tab) if m.control() && !m.alt() => Some(Global::CycleTab {
             forward: !m.shift(),
@@ -410,6 +415,12 @@ mod tests {
             Some(Global::Complete)
         );
         assert_eq!(map(&space, NO_CODE, Modifiers::CTRL, Some(" ")), None);
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        assert_eq!(
+            global(&space, NO_CODE, ctrl_shift),
+            Some(Global::SignatureHelp)
+        );
+        assert_eq!(map(&space, NO_CODE, ctrl_shift, Some(" ")), None);
         assert_eq!(
             global(&named(Named::F12), NO_CODE, Modifiers::SHIFT),
             Some(Global::References)

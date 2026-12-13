@@ -17,8 +17,7 @@ use editor_lsp::ServerId;
 use editor_lsp::lsp_types::request::{Completion as CompletionRequest, ResolveCompletionItem};
 use editor_lsp::lsp_types::{
     self as lsp, CompletionContext, CompletionItem, CompletionItemKind, CompletionParams,
-    CompletionResponse, CompletionTextEdit, CompletionTriggerKind, Documentation, InsertTextFormat,
-    MarkupKind,
+    CompletionResponse, CompletionTextEdit, CompletionTriggerKind, InsertTextFormat,
 };
 use editor_lsp::position::from_lsp;
 use iced::font::Font;
@@ -375,13 +374,8 @@ fn docs(item: &CompletionItem, theme: &SyntaxTheme) -> Vec<Block> {
     if let Some(detail) = item.detail.as_deref().filter(|d| !d.is_empty()) {
         blocks.extend(markdown::parse(&format!("```\n{detail}\n```"), theme));
     }
-    match &item.documentation {
-        Some(Documentation::String(s)) => blocks.extend(markdown::plain(s)),
-        Some(Documentation::MarkupContent(m)) => blocks.extend(match m.kind {
-            MarkupKind::Markdown => markdown::parse(&m.value, theme),
-            MarkupKind::PlainText => markdown::plain(&m.value),
-        }),
-        None => {}
+    if let Some(doc) = &item.documentation {
+        blocks.extend(markdown::documentation(doc, theme));
     }
     blocks
 }
@@ -829,13 +823,15 @@ impl App {
             extra,
         }));
         if signature {
-            self.completion_wants_signature();
+            return self.completion_wants_signature();
         }
         Task::none()
     }
 
     /// The accepted item asks for the parameter hints (a function call).
-    fn completion_wants_signature(&mut self) {}
+    fn completion_wants_signature(&mut self) -> Task<Message> {
+        self.request_signature(crate::signature::Trigger::Invoked)
+    }
 }
 
 #[cfg(test)]

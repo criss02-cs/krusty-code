@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use editor_core::ropey::Rope;
+use editor_lsp::lsp_types::{Documentation, MarkupKind};
 use editor_syntax::{Syntax, language};
 use iced::Color;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
@@ -32,6 +33,17 @@ pub enum Block {
 }
 
 /// Plain text (`MarkupKind::PlainText`): one paragraph per block of lines.
+/// The documentation of a completion item, a signature or a parameter.
+pub fn documentation(doc: &Documentation, theme: &SyntaxTheme) -> Vec<Block> {
+    match doc {
+        Documentation::String(s) => plain(s),
+        Documentation::MarkupContent(m) => match m.kind {
+            MarkupKind::Markdown => parse(&m.value, theme),
+            MarkupKind::PlainText => plain(&m.value),
+        },
+    }
+}
+
 pub fn plain(text: &str) -> Vec<Block> {
     text.split("\n\n")
         .map(str::trim)
