@@ -8,12 +8,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use editor_core::grapheme::{line_end, line_start, line_text};
-use editor_core::{Command, Document, Movement, Range};
+use editor_core::{Command, Document, Movement, Range, Searcher};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{Layout, Limits, Node};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
-use iced::advanced::widget::{Tree, Widget, tree};
+use iced::advanced::widget::operation::Focusable;
+use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, mouse};
 use iced::{
     Color, Element, Event, Length, Point, Rectangle, Size, Theme, Vector, keyboard, window,
@@ -32,6 +33,9 @@ const CURSOR_WIDTH: f32 = 2.0;
 /// Colonne di margine lasciate a destra/sinistra del cursore nello scroll.
 const SCROLL_MARGIN_COLS: f32 = 4.0;
 
+/// Per dare il focus all'editor con `widget::operation::focus`.
+pub const EDITOR_ID: Id = Id::new("editor");
+
 /// Un'azione richiesta dall'utente, con il contesto che solo la vista conosce.
 #[derive(Debug, Clone)]
 pub struct Edit {
@@ -42,6 +46,15 @@ pub struct Edit {
 pub struct EditorView<'a, Message> {
     doc: &'a Document,
     on_edit: Box<dyn Fn(Edit) -> Message + 'a>,
+    /// Matches of this search are highlighted (only on the visible lines).
+    search: Option<&'a Searcher>,
+}
+
+impl<'a, Message> EditorView<'a, Message> {
+    pub fn search(mut self, searcher: Option<&'a Searcher>) -> Self {
+        self.search = searcher;
+        self
+    }
 }
 
 pub fn editor_view<'a, Message>(
@@ -51,6 +64,7 @@ pub fn editor_view<'a, Message>(
     EditorView {
         doc,
         on_edit: Box::new(on_edit),
+        search: None,
     }
 }
 
@@ -122,6 +136,22 @@ impl Geometry {
             text,
             origin_x,
         }
+    }
+}
+
+impl Focusable for State {
+    fn is_focused(&self) -> bool {
+        self.is_focused
+    }
+
+    fn focus(&mut self) {
+        self.is_focused = true;
+        self.blink_start = Instant::now();
+    }
+
+    fn unfocus(&mut self) {
+        self.is_focused = false;
+        self.is_dragging = false;
     }
 }
 
@@ -297,6 +327,17 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             state.style = Some(TextStyle::new(lock_fonts().raw(), FONT_SIZE));
         }
         Node::new(limits.max())
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let state = tree.state.downcast_mut::<State>();
+        operation.focusable(Some(&EDITOR_ID), layout.bounds(), state);
     }
 
     fn update(
@@ -516,22 +557,40 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             );
         }
 
-        // Selections (quads are drawn below the text).
+        // Search matches, then selections (quads are drawn below the text).
         {
-            let color = Color {
+            let match_color = Color {
+                a: 0.4,
+                ..palette.warning.base.color
+            };
+            let selection_color = Color {
                 a: 0.35,
                 ..palette.primary.base.color
             };
+            let matches = self
+                .search
+                .map(|s| s.find_in_lines(rope, visible.clone()))
+                .unwrap_or_default();
+            let spans: Vec<(usize, usize, Color)> = matches
+                .iter()
+                .map(|&(from, to)| (from, to, match_color))
+                .chain(
+                    ranges
+                        .iter()
+                        .filter(|r| !r.is_empty())
+                        .map(|r| (r.from(), r.to(), selection_color)),
+                )
+                .collect();
             let mut fonts = lock_fonts();
             let mut cache = state.cache.borrow_mut();
             for line in visible.clone() {
                 let (start, end) = (line_start(rope, line), line_end(rope, line));
                 let line_byte = rope.line_to_byte(line);
                 let mut layout = None;
-                for r in ranges {
-                    let (from, to) = (r.from().max(start), r.to().min(end));
-                    let covers_newline = r.to() > end && r.from() <= end;
-                    if r.is_empty() || from > to || (from == to && !covers_newline) {
+                for &(span_from, span_to, color) in &spans {
+                    let (from, to) = (span_from.max(start), span_to.min(end));
+                    let covers_newline = span_to > end && span_from <= end;
+                    if from > to || (from == to && !covers_newline) {
                         continue;
                     }
                     let layout = layout.get_or_insert_with(|| {

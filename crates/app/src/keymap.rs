@@ -41,6 +41,31 @@ impl From<Command> for Action {
     }
 }
 
+/// Tasti gestiti dall'app, ovunque sia il focus (editor o barra di ricerca).
+/// L'editor non li cattura, così arrivano alla subscription dell'app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Global {
+    Find,
+    FindReplace,
+    Escape,
+    Enter { shift: bool },
+}
+
+pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
+    match key {
+        Key::Named(Named::Escape) => Some(Global::Escape),
+        Key::Named(Named::Enter) if !primary(m) => Some(Global::Enter { shift: m.shift() }),
+        _ if primary(m) && !(m.control() && m.alt()) => {
+            match key.to_latin(physical)?.to_ascii_lowercase() {
+                'f' => Some(Global::Find),
+                'h' => Some(Global::FindReplace),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Maps a key press to an action. `text` is the text the key would
 /// produce, as reported by the platform.
 pub fn map(
@@ -63,7 +88,6 @@ fn edit_command(key: &Key, modifiers: Modifiers, text: Option<&str>) -> Option<C
                     down: *named == Named::ArrowDown,
                 })
             }
-            Named::Escape => Some(Command::CollapseToPrimary),
             Named::Enter => Some(Command::InsertNewline),
             Named::Backspace => Some(Command::DeleteBackward),
             Named::Delete => Some(Command::DeleteForward),
@@ -230,9 +254,20 @@ mod tests {
             ),
             Some(Action::Edit(Command::AddCursorVertical { down: true }))
         );
+        // Esc and Ctrl+F are left to the app.
+        assert_eq!(map(&named(Named::Escape), NO_CODE, NONE, None), None);
+        assert_eq!(map(&ch("f"), NO_CODE, primary, Some("\u{6}")), None);
         assert_eq!(
-            map(&named(Named::Escape), NO_CODE, NONE, None),
-            Some(Action::Edit(Command::CollapseToPrimary))
+            global(&named(Named::Escape), NO_CODE, NONE),
+            Some(Global::Escape)
+        );
+        assert_eq!(
+            global(&ch("h"), NO_CODE, primary),
+            Some(Global::FindReplace)
+        );
+        assert_eq!(
+            global(&named(Named::Enter), NO_CODE, Modifiers::SHIFT),
+            Some(Global::Enter { shift: true })
         );
         // AltGr+E = € on Italian layouts: text, not a shortcut.
         let altgr = Modifiers::CTRL | Modifiers::ALT;
