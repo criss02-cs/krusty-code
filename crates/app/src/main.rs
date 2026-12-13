@@ -3,9 +3,11 @@
 
 mod dialog;
 mod keymap;
+mod lsp;
 mod modal;
 mod picker;
 mod search_bar;
+mod status_bar;
 mod tabs;
 mod theme;
 mod widget;
@@ -17,6 +19,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use editor_core::grapheme::next_grapheme_boundary;
 use editor_core::workspace::find_root;
 use editor_core::{Close, Command, Ctx, DocId, Document, Workspace};
 use editor_syntax::{Parsed, Syntax, language};
@@ -59,6 +62,7 @@ struct App {
     modal: Option<Modal>,
     /// Ctrl+K was pressed: the next key completes the chord.
     chord: bool,
+    lsp: lsp::Lsp,
 }
 
 struct DocSyntax {
@@ -113,6 +117,8 @@ enum Message {
     Modal(Choice),
     /// A background parse of a document finished.
     Parsed(DocId, ParseResult),
+    Lsp(lsp::Msg),
+    Status(status_bar::Msg),
 }
 
 impl App {
@@ -131,6 +137,7 @@ impl App {
             dialogs: 0,
             modal: None,
             chord: false,
+            lsp: lsp::Lsp::new(),
         }
     }
 
@@ -160,6 +167,8 @@ impl App {
             | Message::SavePicked { .. }
             | Message::Modal(_)
             | Message::Parsed(..) => false,
+            Message::Lsp(_) => false,
+            Message::Status(_) => true,
         }
     }
 
@@ -237,8 +246,16 @@ impl App {
                 }
                 Task::none()
             }
+            Message::Lsp(msg) => self.lsp_message(msg),
+            Message::Status(status_bar::Msg::Restart(id)) => {
+                self.lsp_message(lsp::Msg::Restart(id))
+            }
+            Message::Status(status_bar::Msg::DismissMessage) => {
+                self.lsp.message = None;
+                Task::none()
+            }
         };
-        let parse = self.sync_syntax();
+        let parse = self.sync_docs();
         // Another document or a changed text: the match count must be redone.
         let recount = match &mut self.search {
             Some(bar) if (self.ws.active_id(), self.ws.active_doc().revision()) != before => {
@@ -249,37 +266,57 @@ impl App {
         Task::batch([task, recount, parse])
     }
 
-    /// Brings the active document's syntax up to date: language detection
-    /// (also after "save as"), pending edits, then a parse within
-    /// `PARSE_BUDGET` or, past it, on another thread.
-    fn sync_syntax(&mut self) -> Task<Message> {
+    /// After every message: hands the changes of every document to its
+    /// syntax and its language server, then brings the active document's
+    /// syntax up to date.
+    fn sync_docs(&mut self) -> Task<Message> {
         self.syntaxes.retain(|id, _| self.ws.get(*id).is_some());
+        let ids: Vec<DocId> = self.ws.ids().collect();
+        for id in ids {
+            let Some(doc) = self.ws.get_mut(id) else {
+                continue;
+            };
+            doc.track_changes();
+            let changes = doc.take_changes();
+            if changes.is_empty() {
+                continue;
+            }
+            if let Some(entry) = self.syntaxes.get_mut(&id)
+                && entry.path.as_deref() == doc.buffer().path()
+                && let Some(syntax) = &mut entry.syntax
+            {
+                syntax.edit(&editor_core::byte_edit::byte_edits(&changes));
+            }
+            self.lsp_changed(id, &changes);
+        }
+        let lsp = self.sync_lsp();
+        Task::batch([lsp, self.sync_syntax()])
+    }
+
+    /// The active document's syntax: language detection (also after "save
+    /// as"), then a parse within `PARSE_BUDGET` or, past it, on another
+    /// thread.
+    fn sync_syntax(&mut self) -> Task<Message> {
         let id = self.ws.active_id();
         let doc = self.ws.active_doc_mut();
         let path = doc.buffer().path().map(Path::to_path_buf);
         let entry = match self.syntaxes.get_mut(&id) {
             Some(entry) if entry.path == path => entry,
             _ => {
+                // Edits made before this syntax existed are in its first parse.
                 let syntax = path
                     .as_deref()
                     .and_then(language::for_path)
                     .and_then(Syntax::new);
-                if syntax.is_some() {
-                    doc.track_changes();
-                }
-                // Edits made before this syntax existed are in its first parse.
-                doc.take_changes();
                 self.syntaxes
                     .entry(id)
                     .insert_entry(DocSyntax { path, syntax })
                     .into_mut()
             }
         };
-        let edits = editor_core::byte_edit::byte_edits(&doc.take_changes());
         let Some(syntax) = &mut entry.syntax else {
             return Task::none();
         };
-        syntax.edit(&edits);
         if !syntax.needs_parse() || syntax.parse(doc.rope(), Some(PARSE_BUDGET)) {
             return Task::none();
         }
@@ -503,7 +540,11 @@ impl App {
             let task = dialog::save_file(self.ws.root());
             return self.dialog(task, move |path| Message::SavePicked { id, path, closing });
         }
-        match doc.save() {
+        let saved = doc.save();
+        if saved.is_ok() {
+            self.lsp_saved(id);
+        }
+        match saved {
             Ok(()) if closing => self.close_next(),
             Ok(()) => Task::none(),
             Err(e) => self.save_failed(id, &e),
@@ -586,7 +627,7 @@ impl App {
         let exit = closing.exit;
         self.closing = None;
         if exit {
-            iced::exit()
+            self.quit()
         } else {
             operation::focus(widget::EDITOR_ID)
         }
@@ -635,7 +676,8 @@ impl App {
             Some(bar) => bar.view(doc).map(Message::Search),
             None => space().height(0).into(),
         };
-        let main = column![tabs::view(&self.ws).map(Message::Tab), bar, editor];
+        let status = status_bar::view(self.status_info()).map(Message::Status);
+        let main = column![tabs::view(&self.ws).map(Message::Tab), bar, editor, status];
         // Always two layers: the editor keeps its state when the picker opens.
         let overlay: Element<'_, Message> = match &self.picker {
             Some(picker) => {
@@ -655,8 +697,33 @@ impl App {
         stack![main, overlay, modal].into()
     }
 
+    fn status_info(&self) -> status_bar::Info<'_> {
+        let doc = self.doc();
+        let rope = doc.rope();
+        let head = doc.selection().primary().head;
+        let line = rope.char_to_line(head);
+        // Graphemes from the start of the line.
+        let mut column = 1;
+        let mut pos = rope.line_to_char(line);
+        while pos < head {
+            pos = next_grapheme_boundary(rope.slice(..), pos);
+            column += 1;
+        }
+        status_bar::Info {
+            language: doc
+                .buffer()
+                .path()
+                .and_then(language::for_path)
+                .map(|c| c.name),
+            line: line + 1,
+            column,
+            server: self.lsp.status(self.ws.active_id()),
+            message: self.lsp.message.as_deref(),
+        }
+    }
+
     fn subscription(&self) -> Subscription<Message> {
-        event::listen_with(global_event)
+        Subscription::batch([event::listen_with(global_event), self.lsp.subscription()])
     }
 
     fn title(&self) -> String {
@@ -715,7 +782,7 @@ fn main() -> ExitCode {
         move || {
             let mut app = App::new(ws.take().unwrap_or_else(|| Workspace::new(".")));
             // The file given on the command line starts parsing right away.
-            let task = app.sync_syntax();
+            let task = app.sync_docs();
             (app, task)
         },
         App::update,

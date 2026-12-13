@@ -1,0 +1,261 @@
+//! L'app e i server LSP: documenti aperti e modificati, eventi, uscita.
+//!
+//! Il [`Manager`] gira sul suo runtime tokio; qui si usa senza mai attendere.
+//! Gli eventi dei server arrivano da una `Subscription`, le risposte da
+//! attendere (`initialize`, richieste) diventano `Task::perform`.
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use editor_core::{AppliedTxn, DocId};
+use editor_lsp::lsp_types::InitializeResult;
+use editor_lsp::manager::Start;
+use editor_lsp::{Event, Manager, ServerEvent, ServerId, Status};
+use editor_syntax::language;
+use iced::futures::Stream;
+use iced::{Subscription, Task};
+use serde_json::Value;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::{App, Message};
+
+/// The receiver of the servers' events, handed once to the subscription.
+#[derive(Clone)]
+pub struct Events(Arc<Mutex<Option<UnboundedReceiver<ServerEvent>>>>);
+
+impl Hash for Events {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // One subscription for the whole life of the app.
+        "lsp-events".hash(state);
+    }
+}
+
+pub struct Lsp {
+    /// None if the runtime could not start: the editor works without LSP.
+    manager: Option<Manager>,
+    events: Events,
+    /// The path each document was attached with (to see "save as").
+    paths: HashMap<DocId, Option<PathBuf>>,
+    /// The last `window/showMessage` of a server.
+    pub message: Option<String>,
+    /// Work in progress (`$/progress`) of each server, oldest first.
+    progress: HashMap<ServerId, Vec<(String, Progress)>>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Progress {
+    title: String,
+    message: Option<String>,
+    percentage: Option<u64>,
+}
+
+impl Progress {
+    fn text(&self) -> String {
+        let mut out = self.title.clone();
+        if let Some(m) = &self.message {
+            out = format!("{out} {m}");
+        }
+        if let Some(p) = self.percentage {
+            out = format!("{out} {p}%");
+        }
+        out
+    }
+}
+
+/// What the status bar shows about the active document's server.
+pub struct ServerStatus {
+    pub text: String,
+    /// The server stopped on its own: the bar offers to restart it.
+    pub restart: Option<ServerId>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    Event(ServerEvent),
+    /// Boxed: `InitializeResult` is large.
+    Started(ServerId, Box<Result<InitializeResult, editor_lsp::Error>>),
+    Restart(ServerId),
+}
+
+impl Lsp {
+    pub fn new() -> Self {
+        let mut manager = Manager::new()
+            .inspect_err(|e| eprintln!("editor: LSP non disponibile: {e}"))
+            .ok();
+        let receiver = manager.as_mut().and_then(Manager::take_events);
+        Self {
+            manager,
+            events: Events(Arc::new(Mutex::new(receiver))),
+            paths: HashMap::new(),
+            message: None,
+            progress: HashMap::new(),
+        }
+    }
+
+    /// The state of `doc`'s server, if it has one.
+    pub fn status(&self, doc: DocId) -> Option<ServerStatus> {
+        let server = self.manager.as_ref()?.server_of(doc)?;
+        let name = server.config.name;
+        let (text, restart) = match &server.status {
+            Status::Starting => (format!("{name}: avvio…"), None),
+            Status::Running => match self.progress.get(&server.id).and_then(|p| p.last()) {
+                Some((_, p)) => (format!("{name}: {}", p.text()), None),
+                None => (name.to_owned(), None),
+            },
+            Status::NotFound => (
+                format!("{name} non trovato ({} nel PATH)", server.config.command),
+                None,
+            ),
+            Status::Failed(why) => (format!("{name} si è fermato: {why}"), Some(server.id)),
+            Status::Stopped => (format!("{name}: fermo"), Some(server.id)),
+        };
+        Some(ServerStatus { text, restart })
+    }
+
+    fn progress(&mut self, server: ServerId, params: &Value) {
+        let token = match &params["token"] {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let value = &params["value"];
+        let list = self.progress.entry(server).or_default();
+        let text = |key: &str| value[key].as_str().map(str::to_owned);
+        match value["kind"].as_str() {
+            Some("begin") => {
+                list.retain(|(t, _)| *t != token);
+                list.push((
+                    token,
+                    Progress {
+                        title: text("title").unwrap_or_default(),
+                        message: text("message"),
+                        percentage: value["percentage"].as_u64(),
+                    },
+                ));
+            }
+            Some("report") => {
+                if let Some((_, p)) = list.iter_mut().find(|(t, _)| *t == token) {
+                    if let Some(m) = text("message") {
+                        p.message = Some(m);
+                    }
+                    if let Some(pct) = value["percentage"].as_u64() {
+                        p.percentage = Some(pct);
+                    }
+                }
+            }
+            Some("end") => list.retain(|(t, _)| *t != token),
+            _ => {}
+        }
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        Subscription::run_with(self.events.clone(), stream)
+    }
+}
+
+fn stream(events: &Events) -> impl Stream<Item = Message> + use<> {
+    let receiver = events.0.lock().ok().and_then(|mut r| r.take());
+    iced::futures::stream::unfold(receiver, |receiver| async move {
+        let mut receiver = receiver?;
+        let event = receiver.recv().await?;
+        Some((Message::Lsp(Msg::Event(event)), Some(receiver)))
+    })
+}
+
+fn started(start: Start) -> Task<Message> {
+    let server = start.server;
+    Task::perform(start.init, move |result| {
+        Message::Lsp(Msg::Started(server, Box::new(result)))
+    })
+}
+
+impl App {
+    pub(crate) fn lsp_changed(&mut self, id: DocId, changes: &[AppliedTxn]) {
+        if let Some(manager) = &mut self.lsp.manager {
+            manager.changed(id, changes);
+        }
+    }
+
+    /// Attaches documents with a (new) file to their server, detaches the
+    /// closed ones.
+    pub(crate) fn sync_lsp(&mut self) -> Task<Message> {
+        let Some(manager) = &mut self.lsp.manager else {
+            return Task::none();
+        };
+        let ws = &self.ws;
+        self.lsp.paths.retain(|id, _| {
+            let open = ws.get(*id).is_some();
+            if !open {
+                manager.close(*id);
+            }
+            open
+        });
+        let mut tasks = Vec::new();
+        for id in ws.ids() {
+            let Some(doc) = ws.get(id) else { continue };
+            let path = doc.buffer().path();
+            if self.lsp.paths.get(&id).map(Option::as_deref) == Some(path) {
+                continue;
+            }
+            self.lsp.paths.insert(id, path.map(Path::to_path_buf));
+            let language = path.and_then(language::for_path).map(|c| c.name);
+            match (path, language) {
+                (Some(path), Some(language)) => {
+                    if let Some(start) = manager.open(id, path, language, doc.rope(), ws.root()) {
+                        tasks.push(started(start));
+                    }
+                }
+                _ => manager.close(id),
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    pub(crate) fn lsp_saved(&mut self, id: DocId) {
+        if let Some(manager) = &mut self.lsp.manager {
+            manager.saved(id);
+        }
+    }
+
+    pub(crate) fn lsp_message(&mut self, msg: Msg) -> Task<Message> {
+        let Some(manager) = &mut self.lsp.manager else {
+            return Task::none();
+        };
+        match msg {
+            Msg::Started(server, result) => manager.initialized(server, *result),
+            Msg::Restart(server) => {
+                if let Some(start) = manager.restart(server) {
+                    return started(start);
+                }
+            }
+            Msg::Event(ServerEvent { server, event }) => match event {
+                Event::Closed { expected, status } => {
+                    manager.closed(server, expected, status);
+                    self.lsp.progress.remove(&server);
+                }
+                Event::Notification { method, params } => match method.as_str() {
+                    "window/showMessage" => {
+                        // Only errors and warnings (type 1, 2): the rest is chatter.
+                        let important = params["type"].as_u64().is_some_and(|t| t <= 2);
+                        if let (true, Some(text)) = (important, params["message"].as_str()) {
+                            let name = manager.server(server).map_or("", |s| s.config.name);
+                            self.lsp.message = Some(format!("{name}: {text}"));
+                        }
+                    }
+                    "$/progress" => self.lsp.progress(server, &params),
+                    _ => {}
+                },
+            },
+        }
+        Task::none()
+    }
+
+    /// Shuts the servers down, then quits.
+    pub(crate) fn quit(&mut self) -> Task<Message> {
+        match &mut self.lsp.manager {
+            Some(manager) => Task::future(manager.shutdown_all()).then(|()| iced::exit()),
+            None => iced::exit(),
+        }
+    }
+}

@@ -81,6 +81,8 @@ pub struct ServerEvent {
 
 pub type EventSender = mpsc::UnboundedSender<ServerEvent>;
 
+type LastLine = Arc<Mutex<Option<String>>>;
+
 type Pending = HashMap<i64, oneshot::Sender<Result<Value, Error>>>;
 
 struct Inner {
@@ -136,18 +138,25 @@ impl Client {
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(io::Error::other("stdio del server non disponibile"));
         };
+        let last_err = Arc::new(Mutex::new(None));
         if let Some(stderr) = child.stderr.take() {
             let (log, name) = (opts.log.clone(), opts.name.clone());
+            let last_err = last_err.clone();
             opts.rt.spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     if let Some(log) = &log {
                         log.write(&name, "err", &line);
                     }
+                    if !line.trim().is_empty()
+                        && let Ok(mut last) = last_err.lock()
+                    {
+                        *last = Some(line);
+                    }
                 }
             });
         }
-        Ok(Self::start(stdout, stdin, Some(child), opts))
+        Ok(Self::start(stdout, stdin, Some((child, last_err)), opts))
     }
 
     /// Connects to a server over any byte streams (tests use in-memory pipes).
@@ -159,7 +168,14 @@ impl Client {
         Self::start(reader, writer, None, opts)
     }
 
-    fn start<R, W>(reader: R, mut writer: W, child: Option<Child>, opts: Options) -> Self
+    /// `child`: the process and the last line of its stderr, for the
+    /// message when it exits.
+    fn start<R, W>(
+        reader: R,
+        mut writer: W,
+        child: Option<(Child, LastLine)>,
+        opts: Options,
+    ) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
@@ -260,7 +276,16 @@ impl Client {
                 None => true,
             };
             let status = match child {
-                Some(child) => Some(wait(child).await),
+                Some((child, last_err)) => {
+                    let status = wait(child).await;
+                    // Give the stderr task a moment to read the last lines.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let last = last_err.lock().ok().and_then(|l| l.clone());
+                    Some(match last {
+                        Some(line) => format!("{status}: {line}"),
+                        None => status,
+                    })
+                }
                 None => None,
             };
             if let Some(log) = &log {

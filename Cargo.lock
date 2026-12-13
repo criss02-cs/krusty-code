@@ -733,11 +733,14 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "editor-core",
+ "editor-lsp",
  "editor-syntax",
  "iced",
  "ignore",
  "nucleo",
  "rfd",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
