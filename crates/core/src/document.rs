@@ -89,6 +89,12 @@ impl Document {
         self.history.state_id() != self.saved_state
     }
 
+    /// An empty buffer without a file that was never edited: opening a file
+    /// can take its place.
+    pub fn is_pristine(&self) -> bool {
+        self.buffer.path().is_none() && self.rope().len_chars() == 0 && !self.history.can_undo()
+    }
+
     /// Text of every range (empty for cursors), in document order.
     pub fn selected_texts(&self) -> Vec<String> {
         let rope = self.rope();

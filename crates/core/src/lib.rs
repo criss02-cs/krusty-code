@@ -14,6 +14,7 @@ pub mod save;
 pub mod search;
 pub mod selection;
 pub mod transaction;
+pub mod workspace;
 
 pub use buffer::Buffer;
 pub use command::Command;
@@ -24,3 +25,4 @@ pub use ropey;
 pub use search::{SearchQuery, Searcher};
 pub use selection::{Range, Selection};
 pub use transaction::Transaction;
+pub use workspace::{Close, DocId, Workspace};
