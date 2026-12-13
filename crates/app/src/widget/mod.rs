@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use editor_core::grapheme::{line_start, line_text};
 use editor_core::{Command, Document, Movement};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
+use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{Layout, Limits, Node};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
 use iced::advanced::widget::{Tree, Widget, tree};
@@ -67,6 +68,8 @@ struct State {
     /// (revision, primary head) last seen: a change means the cursor moved
     /// and the view must follow it.
     last_seen: Option<(u64, usize)>,
+    /// Testo in composizione dell'IME (disegnato da iced sopra al cursore).
+    preedit: Option<input_method::Preedit>,
 }
 
 impl Default for State {
@@ -82,6 +85,7 @@ impl Default for State {
             blink_start: now,
             now,
             last_seen: None,
+            preedit: None,
         }
     }
 }
@@ -220,6 +224,26 @@ impl State {
         self.clamp_scroll(doc, bounds);
     }
 
+    /// Where the platform IME should open: on the primary cursor.
+    fn input_method(&self, doc: &Document, bounds: Rectangle) -> InputMethod<&str> {
+        let Some(style) = self.style() else {
+            return InputMethod::Disabled;
+        };
+        if !(self.is_focused && self.is_window_focused) {
+            return InputMethod::Disabled;
+        }
+        let geo = Geometry::new(bounds, style, doc.rope().len_lines());
+        let head = doc.selection().primary().head;
+        let line = doc.rope().char_to_line(head);
+        let x = geo.origin_x - self.scroll.x + self.caret_x(doc, head);
+        let y = bounds.y + line as f32 * style.line_height - self.scroll.y;
+        InputMethod::Enabled {
+            cursor: Rectangle::new(Point::new(x, y), Size::new(CURSOR_WIDTH, style.line_height)),
+            purpose: input_method::Purpose::Normal,
+            preedit: self.preedit.as_ref().map(input_method::Preedit::as_ref),
+        }
+    }
+
     fn cursor_visible(&self) -> bool {
         self.is_focused
             && self.is_window_focused
@@ -303,7 +327,31 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     let wait = interval - elapsed % interval;
                     shell.request_redraw_at(*now + Duration::from_millis(wait as u64));
                 }
+                shell.request_input_method(&state.input_method(self.doc, bounds));
             }
+            Event::InputMethod(event) if state.is_focused => match event {
+                input_method::Event::Opened | input_method::Event::Closed => {
+                    state.preedit = None;
+                    shell.request_redraw();
+                }
+                input_method::Event::Preedit(content, selection) => {
+                    state.preedit = Some(input_method::Preedit {
+                        content: content.clone(),
+                        selection: selection.clone(),
+                        text_size: Some(FONT_SIZE.into()),
+                    });
+                    shell.request_redraw();
+                }
+                input_method::Event::Commit(text) => {
+                    state.preedit = None;
+                    self.publish(
+                        shell,
+                        state,
+                        Command::InsertText(text.clone()),
+                        bounds.height,
+                    );
+                }
+            },
             Event::Window(window::Event::Focused) => {
                 state.is_window_focused = true;
                 state.blink_start = Instant::now();
@@ -314,10 +362,13 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 shell.request_redraw();
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => state.modifiers = *m,
-            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
-                if state.is_focused =>
-            {
-                let Some(command) = keymap::map(key, *modifiers) else {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                text,
+                ..
+            }) if state.is_focused => {
+                let Some(command) = keymap::map(key, *modifiers, text.as_deref()) else {
                     return;
                 };
                 // PageUp/PageDown also move the view by a page, like most editors.
