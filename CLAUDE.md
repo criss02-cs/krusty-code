@@ -11,8 +11,12 @@ piccolo Zed/Lapce). Si lavora per milestone.
 - **M3 (fatto):** workspace con più documenti e tab, dialoghi di sistema (`rfd`),
   syntax highlighting con tree-sitter (parse incrementale, anche in background),
   parentesi corrispondente, fuzzy file picker (Ctrl+P, `ignore` + `nucleo`).
-- M4: client LSP (`positionEncoding: utf-8`) · M5: split, albero dei file, terminale
-  integrato, git gutter, temi.
+- **M4a (fatto):** client LSP generico (rust-analyzer, pyright, typescript-language-server),
+  barra di stato, diagnostiche (squiggle, gutter, tooltip, F8), go-to-definition (F12,
+  Ctrl+click), cronologia delle posizioni (Alt+←/→), hover con Markdown.
+- M4b: completamento, formattazione, rename, riferimenti, code action, signature help,
+  semantic tokens, inlay hint · M5: split, albero dei file, terminale integrato, git
+  gutter, temi.
 
 ## Comandi
 
@@ -24,6 +28,7 @@ cargo build --release -p editor         # target\release\editor.exe (niente cons
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
+$env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # traffico JSON-RPC su file
 ```
 
 - `cargo test`/`cargo clippy` **non** aggiornano `target\debug\editor.exe`: prima di
@@ -47,7 +52,7 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
   line_ending.rs  rilevamento LF/CRLF, normalizzazione
   grapheme.rs     confini di grafema su Rope, righe, colonne visive
   selection.rs    Range { anchor, head, horiz }, Selection
-  transaction.rs  Change, Transaction (apply, invert, map_pos), Assoc
+  transaction.rs  Change, Transaction (apply, invert, map_pos), Assoc, AppliedTxn
   history.rs      undo/redo con raggruppamento, EditKind, state_id
   movement.rs     Movement e move_head (grafemi, parole, righe, pagine), word_at
   search.rs       SearchQuery, Searcher: ricerca riga per riga sul rope (regex)
@@ -62,6 +67,19 @@ crates/syntax (editor-syntax) tree-sitter 0.27 + grammatiche
                   bracket_pair
   tests.rs        incrementale = parse da zero dopo ogni tipo di modifica
   examples/timings.rs  misure su ~12.000 righe di Rust
+crates/lsp   (editor-lsp) lsp-types 0.97, serde_json, tokio (runtime proprio)
+  transport.rs    framing Content-Length: FrameReader, write_frame
+  jsonrpc.rs      Incoming (richiesta, risposta, notifica), builder dei messaggi
+  position.rs     Encoding (utf-8/utf-16), to_lsp/from_lsp/advance sul Rope
+  uri.rs          percorso ↔ URI file:// (lettere di unità, UNC, percent-encoding)
+  log.rs          log del traffico (EDITOR_LSP_LOG)
+  client.rs       Client: processo o stream, richieste con ID, risposte al server,
+                  cancel, initialize, shutdown
+  sync.rs         SyncOptions, content_changes (didChange), Versions (risposte vecchie)
+  servers.rs      registro SERVERS (comando, linguaggi → languageId), find_program
+  manager.rs      Manager: un server per linguaggio e radice, documenti aperti, stato
+  bin/fake-lsp.rs server finto per i test (e per provare l'app a mano)
+  tests/process.rs  test con il server finto come processo
 crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
                   picker, chiusure, dialoghi), Message, update/view, subscription
@@ -74,6 +92,15 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   search_bar.rs   barra cerca/sostituisci (widget iced normali), conteggio asincrono
   widget/mod.rs   EditorView: widget custom (disegno, input, scroll, IME)
   widget/layout.rs TextStyle (font, metriche, shaping colorato), LineLayout, LineCache
+  lsp.rs          Lsp: Manager, eventi dei server, progress, messaggi; sync_lsp
+  status_bar.rs   barra di stato (linguaggio, riga:col, server, conteggi, messaggio)
+  diagnostics.rs  Diagnostics: salvate in char per documento, mappate a ogni modifica
+  popup.rs        popup dell'editor: diagnostiche e hover
+  hover.rs        richiesta hover, annullamento, contenuti → Markdown
+  markdown.rs     Markdown semplice (pulldown-cmark) → blocchi per rich_text
+  goto.rs         go-to-definition, Ticket, salto centrato, cronologia
+  locations.rs    elenco filtrabile di posizioni (nell'overlay del picker)
+  nav.rs          cronologia delle posizioni (Alt+←/→)
 ```
 
 ## Core
@@ -182,9 +209,12 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
 - `apply_with_edits`: oltre `MAX_FINE_EDITS = 64` modifiche (sostituisci tutto) una
   sola modifica che le copre tutte; la fine nuova è `map_pos(fine_vecchia, After)` sul
   rope dopo l'applicazione.
-- `Document::track_edits()` attiva la registrazione; **tutte** le modifiche del testo
+- `Document::track_changes()` attiva la registrazione; **tutte** le modifiche del testo
   passano dalla funzione `apply` di `document.rs` (edit, replace, undo e redo tramite
-  `History::undo_with`/`redo_with`); `take_edits()` le consegna in ordine.
+  `History::undo_with`/`redo_with`); `take_changes()` le consegna in ordine come
+  `AppliedTxn { before, after, txn }` (rope prima e dopo: cloni O(1)). Da qui
+  `byte_edits(&changes)` per tree-sitter, `didChange` per LSP, la mappatura di
+  diagnostiche e cronologia: **un solo consumatore** (`App::sync_docs`) le distribuisce.
 
 ### Ricerca (`search.rs`)
 - Una sola `regex::Regex` per tutte le modalità: testo normale con `regex::escape`,
@@ -300,8 +330,10 @@ iced non permette.
 5. `view` è sempre `stack![column![tab, barra o space(0), editor], picker o space,
    modale o space]`: con figli fissi l'editor conserva il suo stato quando barra,
    picker e modale si aprono.
-6. Dopo ogni messaggio `App::sync_syntax`: sincronizza la `Syntax` del documento
-   attivo (vedi sotto). Se `(documento attivo, revision)` è cambiato, la barra di
+6. Dopo ogni messaggio `App::sync_docs`: per ogni documento prende le
+   `AppliedTxn` e le passa a syntax, diagnostiche, cronologia e LSP (`didChange`);
+   poi `sync_lsp` (apre/chiude i documenti sui server) e `sync_syntax` (documento
+   attivo, vedi sotto). Se `(documento attivo, revision)` è cambiato, la barra di
    ricerca ricalcola il conteggio.
 - Focus: `EditorView::operate` registra lo stato come `Focusable` con `EDITOR_ID`, così
   `widget::operation::focus(id)` sposta il focus tra editor e campi della barra
@@ -345,7 +377,7 @@ iced non permette.
 ### Highlighting nell'app
 - `App::syntaxes: HashMap<DocId, DocSyntax { path, syntax }>`. `sync_syntax` dopo
   ogni messaggio: se il percorso è cambiato (Salva con nome) ricrea la `Syntax`
-  dall'estensione e attiva `track_edits`; passa le `ByteEdit` all'albero; se serve,
+  dall'estensione; passa le `ByteEdit` all'albero; se serve,
   parse con `PARSE_BUDGET = 3 ms` sul thread della UI, oltre il quale (o all'apertura
   di un file grande) un `ParseJob` in un thread → `Message::Parsed` (il risultato in
   `Arc<Mutex<Option<_>>>` perché `Message` è `Clone`). Solo il documento attivo viene
@@ -442,9 +474,105 @@ iced non permette.
   tastiera italiana): è scorciatoia solo Ctrl **senza** Alt, o Cmd.
 - Ctrl+Alt non è mai una scorciatoia con lettere (AltGr+E = € deve scrivere); fanno
   eccezione Ctrl+Alt+↑/↓, che non producono testo.
+- Alt+←/→ (Windows/Linux) sono la cronologia delle posizioni: `edit_command` le
+  esclude dai movimenti. Su macOS Alt+frecce saltano le parole, quindi la cronologia
+  è Ctrl+- / Ctrl+Shift+-.
 - Scorciatoie: Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, Ctrl+S, Ctrl+C/X/V, Ctrl+D, Ctrl+Shift+L,
-  Ctrl+Alt+↑/↓; globali (app) Ctrl+F, Ctrl+H, Ctrl+P, Ctrl+N, Ctrl+O, Ctrl+K Ctrl+O, Ctrl+W,
-  Ctrl+Tab, Ctrl+Shift+Tab, Esc, Invio, ↑/↓ (per il picker).
+  Ctrl+Alt+↑/↓, Ctrl+click; globali (app) Ctrl+F, Ctrl+H, Ctrl+P, Ctrl+N, Ctrl+O,
+  Ctrl+K Ctrl+O, Ctrl+K Ctrl+I, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, F8, Shift+F8, F12,
+  Alt+←/→, Esc, Invio, ↑/↓ (per il picker).
+
+## LSP (`crates/lsp`)
+
+### Modello asincrono
+- iced usa il suo executor (`thread-pool`, non tokio): il crate ha un **runtime tokio
+  proprio** (multi-thread, 2 worker "lsp") dentro `Manager`. La UI non aspetta mai:
+  le scritture passano da un canale `unbounded`, le risposte sono future su `oneshot`
+  da dare a `Task::perform`. Gli eventi dei server (notifiche, chiusure) arrivano
+  all'app con `Subscription::run_with` su un `UnboundedReceiver` (preso una volta:
+  `Arc<Mutex<Option<_>>>` con `Hash` costante).
+- Edition 2024: un `impl Future` restituito da un metodo cattura `&self`; i metodi del
+  client dichiarano `+ use<>` (future indipendenti dal client).
+- `Client`: task di scrittura (canale → `write_frame`), task di lettura
+  (`FrameReader` → risposte alle richieste in attesa per ID, notifiche come `Event`,
+  richieste del server con risposta immediata), task che legge stderr (log; l'ultima
+  riga va nel messaggio di crash). `connect` funziona su qualsiasi stream (i test usano
+  `tokio::io::duplex`).
+- Richieste del server: `workspace/configuration` → `null` per ogni voce,
+  `workDoneProgress/create`, `client/(un)registerCapability`, `showMessageRequest` →
+  `null` (il messaggio è mostrato), `workspaceFolders`, `applyEdit` → `applied:
+  false`, il resto `MethodNotFound`.
+- Si dichiarano **solo** le capability implementate (sincronizzazione con didSave,
+  publishDiagnostics, definition con linkSupport, hover markdown/plaintext,
+  workDoneProgress, showMessage, configuration, workspaceFolders) e
+  `positionEncodings: ["utf-8", "utf-16"]`: si usa quella scelta dal server (assente
+  = utf-16).
+- Spegnimento: `shutdown` (timeout 2 s) poi `exit`; il processo ha `kill_on_drop`.
+  Chiudendo la finestra l'app aspetta `shutdown_all` e poi esce.
+
+### Posizioni e sincronizzazione
+- `position.rs`: `to_lsp(rope, char, enc)` e `from_lsp(rope, Position, enc)`; utf-16
+  conta le unità (emoji fuori dal BMP = 2), utf-8 i byte. Una posizione a metà di un
+  carattere o oltre la riga viene agganciata. `advance(start, testo, enc)` calcola la
+  fine di un testo senza rileggere il rope.
+- `didChange` (`sync::content_changes`): dall'ultima `Change` alla prima di ogni
+  transazione (stessa regola di `byte_edits`): inizio con `to_lsp(before, at)`, fine
+  con `advance(inizio, deleted)`. Oltre 64 modifiche, o con un server a sync `Full`,
+  il testo intero.
+- **Versioni**: `Versions` tiene le ultime 64 versioni inviate (testo a quella versione
+  e transazioni successive). Una posizione del server con versione `v` si converte con
+  il testo di `v` e si sposta con `map_pos` attraverso le transazioni dopo (inizio
+  `After`, fine `Before`); versione sconosciuta o dimenticata → risposta **scartata**.
+  Le diagnostiche senza versione valgono per quella corrente.
+- Le richieste (definition, hover) non hanno versione: l'app le scarta se il documento
+  attivo o la sua `revision` sono cambiati (`goto::Ticket`) o se ne è partita una più
+  recente; un hover superato viene annullato con `$/cancelRequest`.
+
+### Server
+- `SERVERS` (`servers.rs`): `rust-analyzer` (Rust), `pyright-langserver --stdio`
+  (Python), `typescript-language-server --stdio` (TypeScript, TSX → `typescriptreact`,
+  JavaScript, `.jsx` → `javascriptreact`). Aggiungere un server = una voce con il nome
+  del linguaggio di `editor-syntax` e il `languageId`.
+- Un server per (configurazione, radice del workspace), avviato al primo documento del
+  linguaggio. `find_program` cerca nel PATH con PATHEXT (gli shim `.cmd` di npm); su
+  Windows i server partono con `CREATE_NO_WINDOW`.
+- Programma mancante → stato `NotFound` (nessun nuovo tentativo, l'editor funziona);
+  crash → `Failed(messaggio)` con "Riavvia" nella barra di stato, che riapre tutti i
+  documenti di quel server.
+- `EDITOR_LSP_LOG=<file>`: tutto il traffico (`-->` inviato, `<--` ricevuto, `err`
+  stderr, `!!` errori) con l'ora UTC.
+- Test: `fake-lsp` è un `[[bin]]` del crate (`test = false`), usato da
+  `tests/process.rs` tramite `CARGO_BIN_EXE_fake-lsp`: pubblica come diagnostica il
+  testo che ha ricostruito dai `didChange` (così i test verificano la
+  sincronizzazione), risponde a hover e definition, `--utf8` sceglie utf-8.
+  Per provare l'app senza rust-analyzer: copiarlo come `rust-analyzer.exe` in una
+  cartella messa in testa al PATH.
+
+### Nell'app
+- Barra di stato: messaggio (`window/showMessage` errori e avvisi, chiudibile),
+  stato del server o `$/progress` (titolo, messaggio, %), errori e avvisi del
+  documento, riga e colonna (in grafemi, da 1), linguaggio.
+- Diagnostiche: convertite in **char** all'arrivo (con la versione) e poi mappate a
+  ogni modifica, così restano al loro posto mentre si scrive. Squiggle = quad di 1 px
+  a onda triangolare, colorati per severità (gli hint non si disegnano); un punto nel
+  gutter per riga (la più grave). F8/Shift+F8: successiva/precedente con wrap, hint
+  esclusi.
+- Popup (`popup.rs`): overlay di `EditorView` (`Widget::overlay`), sopra la riga se
+  c'è spazio, altrimenti sotto; al più 640×360, contenuto tagliato (niente scroll).
+  Si apre dopo 500 ms di mouse fermo sul testo (`Pointer::Rest`) o con Ctrl+K Ctrl+I
+  (al cursore); sparisce muovendo il mouse oltre 4 px, a ogni tasto o click.
+- Go-to-definition: F12 o Ctrl+click (il click sposta prima il cursore). Un risultato:
+  apre o attiva il file, cursore sulla posizione (`targetSelectionRange` per i link),
+  vista centrata (`EditorView::center(n)`: il widget centra quando `n` cambia). Più
+  risultati: `locations::List` nell'overlay del picker (`Overlay::Locations`),
+  filtrabile, con la riga di anteprima (dal documento aperto o dal disco).
+- Cronologia (`nav.rs`): ogni salto salva la posizione di partenza; le posizioni
+  seguono le modifiche (`map_pos`), un documento chiuso viene riaperto dal percorso,
+  quelli irraggiungibili (senza file) vengono saltati. Al più 100 posizioni.
+- Hover: `markdown.rs` con `pulldown-cmark` → paragrafi, titoli (grassetto), elenchi,
+  codice in linea (monospace colorato), blocchi di codice colorati con `editor-syntax`
+  se il linguaggio è noto (nome o estensione), grassetto, corsivo. Link e HTML
+  restano testo.
 
 ### Varie
 - `arboard` senza feature di default (solo testo, niente crate `image`). Su Linux
@@ -499,6 +627,13 @@ dopo `SetForegroundWindow`.
 
 ## TODO e limiti noti
 Da fare quando serve (non sono stub nel codice):
+- LSP: nessuna risposta a `workspace/configuration` (null: impostazioni di default
+  del server); `applyEdit` rifiutato; documenti fuori dalla radice usano comunque il
+  server della radice; nessun file watcher (`didChangeWatchedFiles`); il popup
+  dell'hover non scorre (contenuto lungo tagliato); diagnostiche dei file non aperti
+  ignorate; un server che non risponde a `shutdown` viene ucciso dopo 2 s.
+- La conversione utf-16 di `from_lsp` legge la riga dal rope: costa O(lunghezza della
+  riga) (righe enormi).
 - Errori: apertura e salvataggio dalla UI mostrano un dialogo; gli errori all'avvio
   (`editor <file>` non leggibile) e degli appunti vanno ancora solo su stderr.
 - Salva con nome esiste solo per i buffer senza file (Ctrl+S); nessun comando per un
@@ -563,10 +698,11 @@ Da fare quando serve (non sono stub nel codice):
   i percorsi invece di digitarli (un carattere può andare perso).
 
 ### Agganci per le prossime milestone
-- **M4 LSP utf-8**: le posizioni sono quelle di `ByteEdit`/`byte_edit::position`
-  (riga, byte nella riga); `Document::take_edits` dà già le modifiche incrementali
-  per `didChange` (oggi le consuma `sync_syntax`: con LSP andranno distribuite a
-  entrambi). Le modifiche in arrivo diventano `Transaction`.
+- **M4b**: le modifiche in arrivo dal server (formattazione, rename, code action,
+  `workspace/applyEdit`, oggi rifiutato) diventano `Transaction` (convertite con
+  `Versions::map_range` se hanno una versione). Le richieste si aggiungono come
+  definition/hover: capability dichiarata in `initialize_params`, `Ticket` per
+  scartare le risposte superate.
 - **M5 temi**: `SyntaxTheme` è già una tabella nome → colore con fallback; caricarla
   da file. Split: lo stato di vista per documento è nel widget (`views`), ogni
   pannello avrà il suo widget.
