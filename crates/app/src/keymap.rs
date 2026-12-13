@@ -25,6 +25,9 @@ fn macos_line_jump(m: Modifiers) -> bool {
 pub enum Action {
     Edit(Command),
     Save,
+    Copy,
+    Cut,
+    Paste,
 }
 
 impl From<Command> for Action {
@@ -77,6 +80,9 @@ fn shortcut(key: &Key, physical: Physical, m: Modifiers) -> Option<Action> {
         'z' => Action::Edit(Command::Undo),
         'y' => Action::Edit(Command::Redo),
         's' => Action::Save,
+        'c' => Action::Copy,
+        'x' => Action::Cut,
+        'v' => Action::Paste,
         _ => return None,
     })
 }
@@ -186,5 +192,6 @@ mod tests {
             Some(Action::Edit(Command::Undo))
         );
         assert_eq!(map(&ch("s"), NO_CODE, primary, None), Some(Action::Save));
+        assert_eq!(map(&ch("v"), NO_CODE, primary, None), Some(Action::Paste));
     }
 }

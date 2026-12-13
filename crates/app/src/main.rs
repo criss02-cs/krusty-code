@@ -6,13 +6,15 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use editor_core::{Ctx, Document};
+use editor_core::{Command, Ctx, Document};
 use iced::Element;
 use keymap::Action;
 use widget::Edit;
 
 struct App {
     doc: Document,
+    /// None if the system clipboard is unavailable (copy/paste become no-ops).
+    clipboard: Option<arboard::Clipboard>,
 }
 
 #[derive(Debug, Clone)]
@@ -24,15 +26,49 @@ impl App {
     fn update(&mut self, message: Message) {
         match message {
             Message::Edit(Edit { action, page_lines }) => match action {
-                Action::Edit(command) => self.doc.execute(
-                    command,
-                    &Ctx {
-                        page_lines,
-                        now: Instant::now(),
-                    },
-                ),
+                Action::Edit(command) => self.execute(command, page_lines),
                 Action::Save => self.save(),
+                Action::Copy => {
+                    self.copy();
+                }
+                Action::Cut => {
+                    if self.copy() {
+                        self.execute(Command::DeleteSelection, page_lines);
+                    }
+                }
+                Action::Paste => {
+                    let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
+                    if let Some(text) = text.filter(|t| !t.is_empty()) {
+                        self.execute(Command::InsertText(text), page_lines);
+                    }
+                }
             },
+        }
+    }
+
+    fn execute(&mut self, command: Command, page_lines: usize) {
+        let ctx = Ctx {
+            page_lines,
+            now: Instant::now(),
+        };
+        self.doc.execute(command, &ctx);
+    }
+
+    /// Copies the selection; returns false if there was nothing to copy.
+    fn copy(&mut self) -> bool {
+        let text = self.doc.selected_text();
+        if text.is_empty() {
+            return false;
+        }
+        let Some(clipboard) = self.clipboard.as_mut() else {
+            return false;
+        };
+        match clipboard.set_text(text) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("editor: appunti non disponibili: {e}");
+                false
+            }
         }
     }
 
@@ -71,6 +107,9 @@ fn main() -> ExitCode {
     let result = iced::application(
         move || App {
             doc: doc.take().unwrap_or_default(),
+            clipboard: arboard::Clipboard::new()
+                .inspect_err(|e| eprintln!("editor: appunti non disponibili: {e}"))
+                .ok(),
         },
         App::update,
         App::view,
