@@ -5,12 +5,13 @@ use std::time::Instant;
 use ropey::Rope;
 
 use crate::buffer::Buffer;
-use crate::command::Command;
+use crate::command::{Command, Completion};
 use crate::grapheme::{next_grapheme_boundary, prev_grapheme_boundary};
 use crate::history::{EditKind, History};
 use crate::movement::{self, Movement};
 use crate::search::{SearchQuery, Searcher};
 use crate::selection::{Range, Selection};
+use crate::snippet::Snippet;
 use crate::transaction::{AppliedTxn, Assoc, Transaction};
 
 /// Testo inserito da Tab (configurabile in futuro).
@@ -37,6 +38,44 @@ pub struct Document {
     /// Transazioni applicate non ancora lette con `take_changes`; `None`
     /// se nessuno le segue (vedi `track_changes`).
     changes: Option<Vec<AppliedTxn>>,
+    /// I tab stop dello snippet inserito per ultimo, finché ci si lavora.
+    tab_stops: Option<TabStops>,
+}
+
+/// The tab stops of an inserted snippet, kept in step with every edit.
+#[derive(Debug, Clone)]
+struct TabStops {
+    /// In tab order, each with its ranges at every cursor and the index of
+    /// the primary's; the last is where the cursors end (`$0`).
+    stops: Vec<(Vec<(usize, usize)>, usize)>,
+    current: usize,
+    /// The text inserted at each cursor: the snippet ends when the primary
+    /// leaves it.
+    extents: Vec<(usize, usize)>,
+}
+
+impl TabStops {
+    fn map(&mut self, txn: &Transaction) {
+        let map = |(s, e): (usize, usize)| {
+            let s = txn.map_pos(s, Assoc::Before);
+            (s, txn.map_pos(e, Assoc::After).max(s))
+        };
+        for (ranges, _) in &mut self.stops {
+            for r in ranges.iter_mut() {
+                *r = map(*r);
+            }
+        }
+        for r in &mut self.extents {
+            *r = map(*r);
+        }
+    }
+
+    /// The selection of stop `i` (each range selected, the primary's primary).
+    fn selection(&self, i: usize) -> Option<Selection> {
+        let (ranges, primary) = self.stops.get(i)?;
+        let ranges = ranges.iter().map(|&(s, e)| Range::new(s, e)).collect();
+        Some(Selection::new(ranges, *primary))
+    }
 }
 
 impl Default for Document {
@@ -54,6 +93,7 @@ impl Document {
             saved_state: 0,
             revision: 0,
             changes: None,
+            tab_stops: None,
         }
     }
 
@@ -150,7 +190,42 @@ impl Document {
             .then(|| texts.join("\n"))
     }
 
+    /// Inside a snippet: Tab goes to its next tab stop.
+    pub fn in_snippet(&self) -> bool {
+        self.tab_stops.is_some()
+    }
+
     pub fn execute(&mut self, cmd: Command, ctx: &Ctx) {
+        let keeps_snippet = matches!(
+            cmd,
+            Command::InsertTab | Command::PrevTabStop | Command::Complete(_)
+        ) || self.tab_stops.is_some()
+            && matches!(
+                cmd,
+                Command::InsertText(_)
+                    | Command::Paste(_)
+                    | Command::DeleteBackward
+                    | Command::DeleteForward
+                    | Command::Move { .. }
+                    | Command::SetCursor { .. }
+                    | Command::InsertNewline
+                    | Command::DeleteSelection
+                    | Command::ReplaceRanges(_)
+            );
+        if !keeps_snippet {
+            self.tab_stops = None;
+        }
+        self.run(cmd, ctx);
+        // Leaving the inserted text ends the snippet.
+        if let Some(t) = &self.tab_stops {
+            let head = self.selection.primary().head;
+            if !t.extents.iter().any(|&(s, e)| s <= head && head <= e) {
+                self.tab_stops = None;
+            }
+        }
+    }
+
+    fn run(&mut self, cmd: Command, ctx: &Ctx) {
         match cmd {
             Command::Move { movement, extend } => {
                 self.move_selection(movement, extend, ctx.page_lines)
@@ -172,7 +247,11 @@ impl Document {
             Command::InsertText(text) => self.insert(&normalize_input(&text), ctx.now),
             Command::Paste(text) => self.paste(&normalize_input(&text), ctx.now),
             Command::InsertNewline => self.insert("\n", ctx.now),
+            Command::InsertTab if self.tab_stops.is_some() => self.tab_stop(true),
             Command::InsertTab => self.insert(TAB_TEXT, ctx.now),
+            Command::PrevTabStop => self.tab_stop(false),
+            Command::LeaveSnippet => self.tab_stops = None,
+            Command::Complete(c) => self.complete(c, ctx.now),
             Command::DeleteBackward => self.delete(false, ctx.now),
             Command::DeleteForward => self.delete(true, ctx.now),
             Command::DeleteSelection => {
@@ -182,13 +261,19 @@ impl Document {
             }
             Command::Undo => {
                 let (buffer, changes) = (&mut self.buffer, &mut self.changes);
-                if let Some(sel) = self.history.undo_with(|t| apply(buffer, changes, t)) {
+                if let Some(sel) = self
+                    .history
+                    .undo_with(|t| apply(buffer, changes, &mut None, t))
+                {
                     self.after_history(sel);
                 }
             }
             Command::Redo => {
                 let (buffer, changes) = (&mut self.buffer, &mut self.changes);
-                if let Some(sel) = self.history.redo_with(|t| apply(buffer, changes, t)) {
+                if let Some(sel) = self
+                    .history
+                    .redo_with(|t| apply(buffer, changes, &mut None, t))
+                {
                     self.after_history(sel);
                 }
             }
@@ -352,7 +437,12 @@ impl Document {
         if txn.is_empty() {
             return;
         }
-        apply(&mut self.buffer, &mut self.changes, &txn);
+        apply(
+            &mut self.buffer,
+            &mut self.changes,
+            &mut self.tab_stops,
+            &txn,
+        );
         self.selection = before.map(&txn);
         self.history.break_group();
         self.history
@@ -417,6 +507,145 @@ impl Document {
         });
     }
 
+    /// Inserts a completion at every range: one transaction with the extra
+    /// edits, the cursors on the snippet's first tab stop (or its end).
+    fn complete(&mut self, c: Completion, now: Instant) {
+        self.history.break_group();
+        let before = self.selection.clone();
+        let rope = self.buffer.rope();
+        let len = rope.len_chars();
+        let pi = before.primary_index();
+        let p = before.primary();
+        let pre_start = p.from().saturating_sub(c.before);
+        let suf_end = (p.to() + c.after).min(len);
+        let prefix = rope.slice(pre_start..p.from());
+        let suffix = rope.slice(p.to()..suf_end);
+        let (nb, na) = (p.from() - pre_start, suf_end - p.to());
+        // (from, to, snippet, cursor index or None for an extra edit)
+        let mut edits: Vec<(usize, usize, Snippet, Option<usize>)> = Vec::new();
+        for (i, r) in before.ranges().iter().enumerate() {
+            let b = r.from() >= nb && rope.slice(r.from() - nb..r.from()) == prefix;
+            let a = r.to() + na <= len && rope.slice(r.to()..r.to() + na) == suffix;
+            let from = if i == pi || b {
+                r.from() - nb
+            } else {
+                r.from()
+            };
+            let to = if i == pi || a { r.to() + na } else { r.to() };
+            let line = rope.char_to_line(from);
+            let indent: String = rope
+                .line(line)
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect();
+            edits.push((from, to, c.snippet.indented(&indent, TAB_TEXT), Some(i)));
+        }
+        for (from, to, text) in c.extra {
+            let (from, to) = (from.min(len), to.min(len));
+            let touches = edits
+                .iter()
+                .any(|e| e.3.is_some() && from <= e.1 && e.0 <= to);
+            if !touches && from <= to {
+                edits.push((from, to, Snippet::plain(text), None));
+            }
+        }
+        edits.sort_by_key(|e| (e.0, e.1, e.3.is_some()));
+        // Widened ranges of nearby cursors may overlap: clip them here, so
+        // that every edit is one change of the transaction.
+        let mut min = 0;
+        for e in &mut edits {
+            e.0 = e.0.max(min);
+            e.1 = e.1.max(e.0);
+            min = e.1;
+        }
+        edits.retain(|e| e.0 < e.1 || !e.2.text.is_empty());
+        let txn = Transaction::replace(rope, edits.iter().map(|e| (e.0, e.1, e.2.text.clone())));
+        if txn.is_empty() || txn.changes().len() != edits.len() {
+            return;
+        }
+        let inserted = txn.inserted_ranges();
+        // Per cursor (in order): where its snippet starts, and the snippet.
+        let mut at: Vec<(usize, &Snippet, bool)> = Vec::new();
+        for (e, &(start, _)) in edits.iter().zip(&inserted) {
+            if let Some(i) = e.3 {
+                at.push((start, &e.2, i == pi));
+            }
+        }
+        let primary = at.iter().position(|a| a.2).unwrap_or(0);
+        let shift = |start: usize, ranges: &[(usize, usize)]| -> Vec<(usize, usize)> {
+            ranges
+                .iter()
+                .map(|&(s, e)| (start + s, start + e))
+                .collect()
+        };
+        let n_stops = c.snippet.stops.len();
+        let mut stops: Vec<(Vec<(usize, usize)>, usize)> = Vec::new();
+        for k in 0..=n_stops {
+            let mut ranges = Vec::new();
+            let mut primary_range = 0;
+            for (j, (start, snippet, _)) in at.iter().enumerate() {
+                if j == primary {
+                    primary_range = ranges.len();
+                }
+                match snippet.stops.get(k) {
+                    Some(r) => ranges.extend(shift(*start, r)),
+                    None => ranges.push((start + snippet.end(), start + snippet.end())),
+                }
+            }
+            stops.push((ranges, primary_range));
+        }
+        let extents = at
+            .iter()
+            .map(|(start, s, _)| (*start, start + s.text.chars().count()))
+            .collect();
+        let tab_stops = TabStops {
+            stops,
+            current: 0,
+            extents,
+        };
+        let Some(selection) = tab_stops.selection(0) else {
+            return;
+        };
+        if n_stops > 0 {
+            apply(&mut self.buffer, &mut self.changes, &mut None, &txn);
+            self.tab_stops = Some(tab_stops);
+        } else {
+            // Completing inside a snippet's placeholder keeps that snippet.
+            apply(
+                &mut self.buffer,
+                &mut self.changes,
+                &mut self.tab_stops,
+                &txn,
+            );
+        }
+        self.selection = selection;
+        self.history
+            .record(txn, before, self.selection.clone(), EditKind::Other, now);
+        self.history.break_group();
+        self.revision += 1;
+    }
+
+    /// Tab / Shift+Tab in a snippet: the next (previous) tab stop. The last
+    /// one ends the snippet.
+    fn tab_stop(&mut self, forward: bool) {
+        self.history.break_group();
+        let Some(t) = &mut self.tab_stops else {
+            return;
+        };
+        t.current = if forward {
+            t.current + 1
+        } else {
+            t.current.saturating_sub(1)
+        };
+        let last = t.current + 1 >= t.stops.len();
+        if let Some(sel) = t.selection(t.current) {
+            self.selection = sel.clamp(self.buffer.rope().len_chars());
+        }
+        if last {
+            self.tab_stops = None;
+        }
+    }
+
     /// Replaces each range as decided by `f(rope, index, range)`, all in one
     /// transaction built on the text *before* the edit, then maps every cursor
     /// through it (never adjusting offsets by hand) and puts one after each
@@ -448,7 +677,12 @@ impl Document {
             .into_iter()
             .map(|p| Range::point(txn.map_pos(p, Assoc::After)))
             .collect();
-        apply(&mut self.buffer, &mut self.changes, &txn);
+        apply(
+            &mut self.buffer,
+            &mut self.changes,
+            &mut self.tab_stops,
+            &txn,
+        );
         self.selection = Selection::new(ranges, before.primary_index());
         self.history
             .record(txn, before, self.selection.clone(), kind, now);
@@ -457,8 +691,16 @@ impl Document {
 }
 
 /// The only place where the text changes: applies `txn`, recording it if
-/// someone tracks the changes.
-fn apply(buffer: &mut Buffer, changes: &mut Option<Vec<AppliedTxn>>, txn: &Transaction) {
+/// someone tracks the changes and moving the snippet's tab stops.
+fn apply(
+    buffer: &mut Buffer,
+    changes: &mut Option<Vec<AppliedTxn>>,
+    tab_stops: &mut Option<TabStops>,
+    txn: &Transaction,
+) {
+    if let Some(t) = tab_stops {
+        t.map(txn);
+    }
     let Some(changes) = changes else {
         txn.apply(buffer.rope_mut());
         return;
@@ -997,5 +1239,142 @@ mod tests {
         }
         assert_eq!(t.text(), "aé\n😀b\n");
         assert!(t.doc.take_changes().is_empty());
+    }
+
+    fn completion(before: usize, after: usize, snippet: &str) -> Command {
+        Command::Complete(Completion {
+            before,
+            after,
+            snippet: Snippet::parse(snippet),
+            extra: Vec::new(),
+        })
+    }
+
+    fn sel(t: &T) -> Vec<(usize, usize)> {
+        t.doc
+            .selection()
+            .ranges()
+            .iter()
+            .map(|r| (r.anchor, r.head))
+            .collect()
+    }
+
+    #[test]
+    fn completion_with_extra_edits_is_one_undo() {
+        let mut t = T::new("fn f() {\n    es\n}\n");
+        t.run(Command::SetCursor {
+            pos: 15,
+            extend: false,
+        });
+        t.run(Command::Complete(Completion {
+            before: 2,
+            after: 0,
+            snippet: Snippet::plain("esempio"),
+            extra: vec![(0, 0, "use x::esempio;\n".into())],
+        }));
+        assert_eq!(
+            t.doc.rope().to_string(),
+            "use x::esempio;\nfn f() {\n    esempio\n}\n"
+        );
+        assert_eq!(sel(&t), [(36, 36)]);
+        assert!(!t.doc.in_snippet());
+        t.run(Command::Undo);
+        assert_eq!(t.doc.rope().to_string(), "fn f() {\n    es\n}\n");
+        assert_eq!(sel(&t), [(15, 15)]);
+    }
+
+    #[test]
+    fn completion_at_every_cursor_like_vs_code() {
+        // Cursors after "x", "es" and "es" (primary): the one after "x" has
+        // another prefix, so nothing is deleted there.
+        let mut t = T::new("es\nes\nx\n");
+        t.run(Command::SetCursor {
+            pos: 7,
+            extend: false,
+        });
+        t.run(Command::AddCursor { pos: 2 });
+        t.run(Command::AddCursor { pos: 5 });
+        t.run(completion(2, 0, "esempio(${1:a})$0"));
+        assert_eq!(
+            t.doc.rope().to_string(),
+            "esempio(a)\nesempio(a)\nxesempio(a)\n"
+        );
+        // Every `a` selected; the primary is the primary cursor's.
+        assert_eq!(sel(&t), [(8, 9), (19, 20), (31, 32)]);
+        assert_eq!(t.doc.selection().primary_index(), 1);
+        assert!(t.doc.in_snippet());
+        // Typing replaces all placeholders, Tab goes to $0 and ends.
+        t.run(Command::InsertText("bb".into()));
+        t.run(Command::InsertTab);
+        assert_eq!(
+            t.doc.rope().to_string(),
+            "esempio(bb)\nesempio(bb)\nxesempio(bb)\n"
+        );
+        assert_eq!(sel(&t), [(11, 11), (23, 23), (36, 36)]);
+        assert!(!t.doc.in_snippet());
+        t.run(Command::InsertTab);
+        assert!(t.doc.rope().to_string().starts_with("esempio(bb)    \n"));
+    }
+
+    #[test]
+    fn tab_stops_back_and_forth_and_leaving() {
+        let mut t = T::new("    \n");
+        t.run(Command::SetCursor {
+            pos: 4,
+            extend: false,
+        });
+        t.run(completion(0, 0, "f(${1:x}, ${2:y}) {\n\t$0\n}"));
+        assert_eq!(t.doc.rope().to_string(), "    f(x, y) {\n        \n    }\n");
+        assert_eq!(sel(&t), [(6, 7)]);
+        t.run(Command::InsertTab);
+        assert_eq!(sel(&t), [(9, 10)]);
+        t.run(Command::PrevTabStop);
+        assert_eq!(sel(&t), [(6, 7)]);
+        // An empty placeholder grows while typing.
+        t.run(Command::DeleteBackward);
+        t.run(Command::InsertText("abc".into()));
+        t.run(Command::InsertTab);
+        t.run(Command::PrevTabStop);
+        assert_eq!(sel(&t), [(6, 9)]);
+        // A completion without tab stops inside the snippet keeps it.
+        t.run(Command::Move {
+            movement: Movement::Right,
+            extend: false,
+        });
+        t.run(completion(3, 0, "abcdef"));
+        assert!(t.doc.in_snippet());
+        t.run(Command::InsertTab);
+        assert_eq!(sel(&t), [(14, 15)]);
+        t.run(Command::InsertTab);
+        assert_eq!(sel(&t), [(27, 27)]);
+        assert!(!t.doc.in_snippet());
+
+        // Moving out of the inserted text ends it; so does Esc.
+        let mut t = T::new("\n");
+        t.run(completion(0, 0, "g(${1:x})"));
+        assert!(t.doc.in_snippet());
+        t.mv(Movement::DocEnd, false);
+        assert!(!t.doc.in_snippet());
+        t.run(Command::SetCursor {
+            pos: 0,
+            extend: false,
+        });
+        t.run(completion(0, 0, "h(${1:x})"));
+        t.run(Command::LeaveSnippet);
+        assert!(!t.doc.in_snippet());
+        assert_eq!(sel(&t), [(2, 3)]);
+    }
+
+    #[test]
+    fn completion_replaces_after_the_cursor_too() {
+        // InsertReplaceEdit "replace": the rest of the word goes.
+        let mut t = T::new("enumxx.");
+        t.run(Command::SetCursor {
+            pos: 4,
+            extend: false,
+        });
+        t.run(completion(4, 2, "enumerato"));
+        assert_eq!(t.doc.rope().to_string(), "enumerato.");
+        assert_eq!(sel(&t), [(9, 9)]);
     }
 }

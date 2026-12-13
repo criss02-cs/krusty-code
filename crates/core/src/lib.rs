@@ -6,6 +6,7 @@
 pub mod buffer;
 pub mod byte_edit;
 pub mod command;
+pub mod diff;
 pub mod document;
 pub mod grapheme;
 pub mod history;
@@ -14,17 +15,19 @@ pub mod movement;
 pub mod save;
 pub mod search;
 pub mod selection;
+pub mod snippet;
 pub mod transaction;
 pub mod workspace;
 
 pub use buffer::Buffer;
 pub use byte_edit::{ByteEdit, Point};
-pub use command::Command;
+pub use command::{Command, Completion};
 pub use document::{Ctx, Document};
 pub use line_ending::LineEnding;
 pub use movement::Movement;
 pub use ropey;
 pub use search::{SearchQuery, Searcher};
 pub use selection::{Range, Selection};
+pub use snippet::Snippet;
 pub use transaction::{AppliedTxn, Transaction};
 pub use workspace::{Close, DocId, Workspace};

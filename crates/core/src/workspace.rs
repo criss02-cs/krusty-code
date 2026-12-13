@@ -93,6 +93,23 @@ impl Workspace {
         Ok(id)
     }
 
+    /// Opens `path` in a new last tab without activating it (edits to files
+    /// that are not open, such as a rename). An open file keeps its tab.
+    pub fn open_background(&mut self, path: impl AsRef<Path>) -> io::Result<DocId> {
+        let path = absolute(path.as_ref());
+        if let Some(id) = self.find_path(&path) {
+            return Ok(id);
+        }
+        let doc = Document::open(&path)?;
+        let id = self.alloc_id();
+        self.entries.push(Entry {
+            id,
+            doc,
+            untitled: 0,
+        });
+        Ok(id)
+    }
+
     /// Opens a new empty buffer after the active tab and activates it.
     pub fn new_untitled(&mut self) -> DocId {
         let id = self.push_after_active(Document::default());
@@ -485,6 +502,26 @@ mod tests {
         assert_eq!(find_root(&dir.join("repo/src")), dir.join("repo"));
         assert_eq!(find_root(&dir.join("plain/x.txt")), dir.join("plain"));
         assert_eq!(find_root(&dir.join("plain")), dir.join("plain"));
+        fs::remove_dir_all(&dir)
+    }
+
+    #[test]
+    fn open_in_background_keeps_the_active_tab() -> io::Result<()> {
+        let dir = temp_dir("background");
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("a.rs"), "a")?;
+        fs::write(dir.join("b.rs"), "b")?;
+        let mut ws = Workspace::new(&dir);
+        let pristine = ws.active_id();
+        let b = ws.open_background(dir.join("b.rs"))?;
+        // The empty buffer is not replaced, nothing is activated or recent.
+        assert_eq!(ws.active_id(), pristine);
+        assert_eq!(ws.len(), 2);
+        assert!(ws.recent().is_empty());
+        let a = ws.open(dir.join("a.rs"))?;
+        assert_eq!(ws.open_background(dir.join("b.rs"))?, b);
+        assert_eq!(ws.active_id(), a);
+        assert_eq!(ws.ids().last(), Some(b));
         fs::remove_dir_all(&dir)
     }
 }

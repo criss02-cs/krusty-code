@@ -103,6 +103,20 @@ impl Transaction {
         Self { changes }
     }
 
+    /// Where the text inserted by each change is after the transaction, in
+    /// the order of the changes.
+    pub fn inserted_ranges(&self) -> Vec<(usize, usize)> {
+        let mut delta: isize = 0;
+        self.changes
+            .iter()
+            .map(|c| {
+                let start = c.at.saturating_add_signed(delta);
+                delta += c.inserted_len() as isize - c.deleted_len() as isize;
+                (start, start + c.inserted_len())
+            })
+            .collect()
+    }
+
     /// Maps a position from before the transaction to after it.
     ///
     /// Several changes may start at `pos` (pure insertions, possibly followed
@@ -198,6 +212,7 @@ mod tests {
         assert_eq!(txn.map_pos(7, Assoc::Before), 8);
         assert_eq!(txn.map_pos(7, Assoc::After), 9);
         assert_eq!(txn.map_pos(9, Assoc::After), 11);
+        assert_eq!(txn.inserted_ranges(), vec![(2, 5), (8, 9)]);
     }
 
     #[test]
