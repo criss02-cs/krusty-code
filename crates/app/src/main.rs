@@ -538,6 +538,10 @@ impl App {
                 self.close_completion();
                 Task::none()
             }
+            Global::Escape if self.doc().in_snippet() => {
+                self.execute(Command::LeaveSnippet);
+                Task::none()
+            }
             Global::Escape if self.doc().selection().ranges().len() > 1 => {
                 self.execute(Command::CollapseToPrimary);
                 Task::none()

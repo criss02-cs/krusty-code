@@ -175,6 +175,8 @@ fn edit_command(key: &Key, modifiers: Modifiers, text: Option<&str>) -> Option<C
             Named::Tab if !modifiers.shift() && !primary(modifiers) && !modifiers.control() => {
                 Some(Command::InsertTab)
             }
+            // Shift+Tab: previous snippet placeholder (nothing outside a snippet).
+            Named::Tab if modifiers == Modifiers::SHIFT => Some(Command::PrevTabStop),
             _ => movement(*named, modifiers).map(|movement| Command::Move {
                 movement,
                 extend: modifiers.shift(),
@@ -297,7 +299,7 @@ mod tests {
         assert_eq!(tab, Some(Action::Edit(Command::InsertTab)));
         assert_eq!(
             map(&named(Named::Tab), NO_CODE, Modifiers::SHIFT, Some("\t")),
-            None
+            Some(Action::Edit(Command::PrevTabStop))
         );
         assert_eq!(
             map(&named(Named::ArrowLeft), NO_CODE, Modifiers::SHIFT, None),
