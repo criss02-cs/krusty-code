@@ -11,3 +11,6 @@ unicode-width = "0.2.3"
 
 [lints]
 workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }

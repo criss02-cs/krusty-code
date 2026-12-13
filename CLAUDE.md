@@ -35,6 +35,7 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, unicode-segmentation
                            unicode-width
   buffer.rs       Buffer: Rope + path + LineEnding; open, serializzazione
   save.rs         salvataggio sicuro: symlink, permessi, fallback sul posto
+  save/windows.rs ReplaceFileW (unico codice unsafe del progetto)
   line_ending.rs  rilevamento LF/CRLF, normalizzazione
   grapheme.rs     confini di grafema su Rope, righe, colonne visive
   selection.rs    Range { anchor, head, horiz }, Selection
@@ -70,15 +71,19 @@ crates/app   (editor, bin) iced 0.14, arboard
   File non UTF-8 o illeggibile → l'app esce con errore (non lo apre: salvarlo lo
   distruggerebbe).
 - Salvataggio (`save.rs`): `.<nome>.<pid>.tmp` nella stessa cartella → `sync_all` →
-  `rename` sopra l'originale (su Windows sostituisce il file esistente); il tmp viene
-  rimosso se qualcosa fallisce. Prima del rename:
+  sostituzione dell'originale; il tmp viene rimosso se qualcosa fallisce. La
+  sostituzione è `rename` su Unix e per i file nuovi; su Windows, se il file esiste,
+  è `ReplaceFileW` (`save/windows.rs`), che conserva ACL esplicite, attributi
+  (nascosto, sistema...), alternate data streams e data di creazione. Sui file system
+  che non lo supportano (`ERROR_INVALID_FUNCTION`/`ERROR_NOT_SUPPORTED`: FAT, alcune
+  condivisioni di rete) si ripiega sul `rename`. Prima della sostituzione:
   - i **symlink** sono risolti (anche relativi, catene e link pendenti, max 40 livelli):
     si salva sul file reale e il link resta un link;
   - si verifica che il file sia scrivibile aprendolo in scrittura senza troncarlo:
     file in sola lettura o ACL che negano la scrittura → `PermissionDenied`, file intatto
     (su Unix il rename riuscirebbe comunque, perché conta solo la cartella);
-  - i permessi dell'originale sono copiati sul tmp (Unix: modo completo, più
-    proprietario e gruppo con `chown`; Windows: solo l'attributo di sola lettura).
+  - su Unix permessi (modo completo), proprietario e gruppo dell'originale sono
+    copiati sul tmp con `chown` + `set_permissions`.
   - **Fallback sul posto** (troncare e riscrivere il file, non atomico) quando il rename
     romperebbe qualcosa: hard link su Unix (`nlink > 1`), oppure proprietario/gruppo
     che non possiamo ripristinare (file di un altro utente in una cartella scrivibile).
@@ -216,11 +221,8 @@ Da fare quando serve (non sono stub nel codice):
 - **Errori visibili nella UI**: apertura e salvataggio scrivono solo su stderr, che in
   release non si vede. Serve una barra di stato o un messaggio.
 - **Salva con nome**: un buffer senza percorso non si può salvare (errore su stderr).
-- **Salvataggio su Windows e metadati**: il rename crea un file nuovo, quindi si
-  perdono le ACL esplicite dell'originale (il file eredita quelle della cartella), gli
-  attributi nascosto/sistema, gli alternate data streams e la data di creazione.
-  La soluzione è `ReplaceFileW`, che però richiede FFI `unsafe` (oggi vietato da
-  `unsafe_code = "forbid"`) o una dipendenza che lo incapsuli: da decidere.
+- `ReplaceFileW` non accetta percorsi oltre `MAX_PATH` senza prefisso `\\?\`: per
+  file con percorsi molto lunghi il salvataggio può fallire (non verificato).
 - **Codice `cfg(unix)` di `save.rs` non verificato**: su questa macchina mancano sia il
   target Linux (`rustup target add x86_64-unknown-linux-gnu`) sia Rust in WSL, quindi
   `copy_metadata`/`needs_in_place` Unix e i test `unix_mode_is_preserved` e
@@ -251,7 +253,11 @@ Da fare quando serve (non sono stub nel codice):
 
 ## Convenzioni
 - Niente `unwrap()` fuori dai test (lint `clippy::unwrap_used`, `allow` solo in
-  `cfg(test)`); nessun `unwrap` sui percorsi di I/O. `unsafe_code = "forbid"`.
+  `cfg(test)`); nessun `unwrap` sui percorsi di I/O.
+- `unsafe_code = "deny"` (non `forbid`, che non si può sbloccare localmente). Unica
+  eccezione, decisa con l'utente: `crates/core/src/save/windows.rs`, con
+  `#![allow(unsafe_code)]` e un commento `SAFETY` per ogni blocco. Non aggiungere altro
+  `unsafe` senza chiedere.
 - Commenti brevi, solo dove la scelta non è ovvia. Doc e commenti in italiano o
   inglese, codice in inglese.
 - Un commit per passo verificabile; clippy, fmt e test puliti prima di ogni commit.

@@ -4,8 +4,10 @@
 //! l'originale. Un crash non lascia mai un file scritto a metà. In più:
 //! - i **symlink** vengono seguiti: si sovrascrive il file a cui puntano e il link
 //!   resta un link (un `rename` sul link lo sostituirebbe con un file normale);
-//! - i **permessi** dell'originale vengono copiati sul temporaneo (e su Unix anche
-//!   proprietario e gruppo);
+//! - i **metadati** dell'originale passano al nuovo file: su Unix permessi,
+//!   proprietario e gruppo copiati sul temporaneo; su Windows il rename è
+//!   `ReplaceFileW` (vedi `windows.rs`), che conserva ACL, attributi, alternate data
+//!   streams e data di creazione;
 //! - un file non scrivibile dà errore invece di essere sostituito (su Unix il
 //!   `rename` riuscirebbe lo stesso, perché conta solo la cartella);
 //! - se il `rename` romperebbe qualcosa che non sappiamo copiare (hard link su
@@ -16,6 +18,9 @@ use std::ffi::OsString;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+mod windows;
 
 /// Come il kernel Linux (`MAXSYMLINKS`): oltre, è quasi certamente un ciclo.
 const MAX_SYMLINKS: usize = 40;
@@ -52,7 +57,7 @@ pub(crate) fn save(
         None => Ok(true),
     });
     match result {
-        Ok(true) => fs::rename(&tmp, &target).inspect_err(|_| {
+        Ok(true) => replace(&tmp, &target, original.is_some()).inspect_err(|_| {
             let _ = fs::remove_file(&tmp);
         }),
         // The temp file cannot get the original's metadata: write in place.
@@ -65,6 +70,16 @@ pub(crate) fn save(
             Err(e)
         }
     }
+}
+
+/// Moves the finished temp file onto `target`.
+fn replace(tmp: &Path, target: &Path, target_exists: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    if target_exists {
+        return windows::replace_file(target, tmp);
+    }
+    let _ = target_exists;
+    fs::rename(tmp, target)
 }
 
 /// Follows symlinks (relative ones from the link's directory) down to the real
@@ -157,8 +172,8 @@ fn copy_metadata(tmp: &Path, original: &Metadata) -> io::Result<bool> {
 #[cfg(not(unix))]
 /// Returns false if the metadata cannot be reproduced on `tmp`.
 fn copy_metadata(tmp: &Path, original: &Metadata) -> io::Result<bool> {
-    // On Windows this is only the read-only attribute (and read-only files are
-    // already refused above). ACLs: see CLAUDE.md, "TODO".
+    // Only the read-only attribute, already known to be off (read-only files
+    // are refused above). On Windows the rest is carried by `ReplaceFileW`.
     fs::set_permissions(tmp, original.permissions())?;
     Ok(true)
 }
@@ -316,5 +331,72 @@ mod tests {
         fs::hard_link(&a, &b).unwrap();
         save_str(&a, "new").unwrap();
         assert_eq!(fs::read_to_string(&b).unwrap(), "new");
+    }
+
+    #[cfg(windows)]
+    fn icacls(path: &Path, args: &[&str]) -> Option<String> {
+        let out = std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_metadata_survives_save() {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 2;
+
+        let dir = TempDir::new("winmeta");
+        let path = dir.path("meta.txt");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .attributes(FILE_ATTRIBUTE_HIDDEN)
+            .open(&path)
+            .unwrap();
+        // Alternate data stream (NTFS).
+        let stream = dir.path("meta.txt:extra");
+        fs::write(&stream, "stream data").unwrap();
+        // Explicit ACE for BUILTIN\Users, by SID so the output is comparable
+        // whatever the system language.
+        let acl_before = icacls(&path, &["/grant", "*S-1-5-32-545:(R)"])
+            .and_then(|_| icacls(&path, &[]))
+            .expect("icacls");
+        let before = fs::metadata(&path).unwrap();
+
+        save_str(&path, "new content").unwrap();
+
+        let after = fs::metadata(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new content");
+        assert_ne!(
+            after.file_attributes() & FILE_ATTRIBUTE_HIDDEN,
+            0,
+            "hidden lost"
+        );
+        assert_eq!(fs::read_to_string(&stream).unwrap(), "stream data");
+        assert_eq!(before.created().unwrap(), after.created().unwrap());
+        assert_eq!(icacls(&path, &[]).expect("icacls"), acl_before);
+        assert_eq!(dir.entries(), 1, "temp file left behind");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_new_file_inherits_folder_acl() {
+        // No original to replace: plain rename, the file gets the folder's ACL.
+        let dir = TempDir::new("winnew");
+        let path = dir.path("new.txt");
+        save_str(&path, "x").unwrap();
+        let reference = dir.path("ref.txt");
+        fs::write(&reference, "y").unwrap();
+        let strip = |s: String, p: &Path| s.replace(&p.display().to_string(), "");
+        assert_eq!(
+            strip(icacls(&path, &[]).expect("icacls"), &path),
+            strip(icacls(&reference, &[]).expect("icacls"), &reference)
+        );
     }
 }
