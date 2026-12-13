@@ -3,6 +3,7 @@
 
 mod dialog;
 mod keymap;
+mod modal;
 mod picker;
 mod search_bar;
 mod tabs;
@@ -23,6 +24,7 @@ use iced::futures::channel::oneshot;
 use iced::widget::{column, container, mouse_area, opaque, operation, space, stack};
 use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
 use keymap::{Action, Global};
+use modal::{Choice, Modal};
 use picker::Picker;
 use search_bar::SearchBar;
 use theme::SyntaxTheme;
@@ -52,6 +54,9 @@ struct App {
     /// System dialogs open. They are owned by the window but, being async
     /// (another thread), do not disable it: meanwhile input is ignored here.
     dialogs: usize,
+    /// The in-app modal (close confirmation, error), when shown. Meanwhile
+    /// the rest of the window ignores input.
+    modal: Option<Modal>,
 }
 
 struct DocSyntax {
@@ -100,12 +105,10 @@ enum Message {
         path: Option<PathBuf>,
         closing: bool,
     },
-    /// Answer to "save changes?" for the first tab of the close queue.
-    Confirmed(DocId, dialog::Answer),
+    /// A button of the in-app modal.
+    Modal(Choice),
     /// A background parse of a document finished.
     Parsed(DocId, ParseResult),
-    /// A dialog with nothing to report back was closed.
-    DialogClosed,
 }
 
 impl App {
@@ -122,6 +125,7 @@ impl App {
             syntaxes: HashMap::new(),
             theme: SyntaxTheme::dark(),
             dialogs: 0,
+            modal: None,
         }
     }
 
@@ -148,9 +152,8 @@ impl App {
             | Message::CloseWindow => true,
             Message::OpenPicked(_)
             | Message::SavePicked { .. }
-            | Message::Confirmed(..)
-            | Message::Parsed(..)
-            | Message::DialogClosed => false,
+            | Message::Modal(_)
+            | Message::Parsed(..) => false,
         }
     }
 
@@ -162,13 +165,18 @@ impl App {
         if self.dialogs > 0 && Self::is_user_input(&message) {
             return Task::none();
         }
-        if matches!(
-            message,
-            Message::OpenPicked(_)
-                | Message::SavePicked { .. }
-                | Message::Confirmed(..)
-                | Message::DialogClosed
-        ) {
+        // With a modal shown only its keys (Enter, Esc) get through.
+        if let (Some(modal), true) = (&self.modal, Self::is_user_input(&message)) {
+            return match message {
+                Message::Global(Global::Enter { .. }, _) => {
+                    let choice = modal.default_choice();
+                    self.update(Message::Modal(choice))
+                }
+                Message::Global(Global::Escape, _) => self.update(Message::Modal(Choice::Dismiss)),
+                _ => Task::none(),
+            };
+        }
+        if matches!(message, Message::OpenPicked(_) | Message::SavePicked { .. }) {
             self.dialogs = self.dialogs.saturating_sub(1);
         }
         let before = (self.ws.active_id(), self.doc().revision());
@@ -201,7 +209,7 @@ impl App {
                 None => Task::none(),
             },
             Message::SavePicked { id, path, closing } => self.save_picked(id, path, closing),
-            Message::Confirmed(id, answer) => self.confirmed(id, answer),
+            Message::Modal(choice) => self.modal_choice(choice),
             Message::Parsed(id, result) => {
                 let parsed = result.0.lock().ok().and_then(|mut p| p.take());
                 if let (Some(parsed), Some(Some(syntax))) = (
@@ -212,7 +220,6 @@ impl App {
                 }
                 Task::none()
             }
-            Message::DialogClosed => Task::none(),
         };
         let parse = self.sync_syntax();
         // Another document or a changed text: the match count must be redone.
@@ -372,8 +379,11 @@ impl App {
         match self.ws.open(&path) {
             Ok(_) => operation::focus(widget::EDITOR_ID),
             Err(e) => {
-                let msg = format!("Impossibile aprire {}:\n{e}", path.display());
-                self.dialog(dialog::error(msg), |()| Message::DialogClosed)
+                self.modal = Some(Modal::Error {
+                    title: "Impossibile aprire il file".to_owned(),
+                    details: format!("{}\n{e}", path.display()),
+                });
+                Task::none()
             }
         }
     }
@@ -500,8 +510,11 @@ impl App {
             .get(id)
             .map_or_else(String::new, |d| d.buffer().display_name());
         eprintln!("editor: impossibile salvare {name}: {e}");
-        let task = dialog::error(format!("Impossibile salvare {name}:\n{e}"));
-        self.dialog(task, |()| Message::DialogClosed)
+        self.modal = Some(Modal::Error {
+            title: format!("Impossibile salvare {name}"),
+            details: e.to_string(),
+        });
+        Task::none()
     }
 
     /// Closes `ids` in order, asking about unsaved changes; with `exit`,
@@ -538,8 +551,8 @@ impl App {
                 Close::NeedsConfirmation => {
                     self.ws.activate(id);
                     let name = self.ws.active_doc().buffer().display_name();
-                    let task = dialog::confirm_close(&name);
-                    return self.dialog(task, move |a| Message::Confirmed(id, a));
+                    self.modal = Some(Modal::ConfirmClose { id, name });
+                    return Task::none();
                 }
             }
         }
@@ -552,10 +565,16 @@ impl App {
         }
     }
 
-    fn confirmed(&mut self, id: DocId, answer: dialog::Answer) -> Task<Message> {
-        match answer {
-            dialog::Answer::Save => self.save(id, true),
-            dialog::Answer::Discard => {
+    fn modal_choice(&mut self, choice: Choice) -> Task<Message> {
+        let Some(modal) = self.modal.take() else {
+            return Task::none();
+        };
+        let Modal::ConfirmClose { id, .. } = modal else {
+            return operation::focus(widget::EDITOR_ID);
+        };
+        match choice {
+            Choice::Save => self.save(id, true),
+            Choice::Discard => {
                 match &mut self.closing {
                     Some(closing) if closing.exit => {
                         closing.queue.retain(|&queued| queued != id);
@@ -566,9 +585,9 @@ impl App {
                 }
                 self.close_next()
             }
-            dialog::Answer::Cancel => {
+            Choice::Dismiss => {
                 self.closing = None;
-                Task::none()
+                operation::focus(widget::EDITOR_ID)
             }
         }
     }
@@ -602,7 +621,11 @@ impl App {
             }
             None => space().into(),
         };
-        stack![main, overlay].into()
+        let modal: Element<'_, Message> = match &self.modal {
+            Some(modal) => modal.view().map(Message::Modal),
+            None => space().into(),
+        };
+        stack![main, overlay, modal].into()
     }
 
     fn subscription(&self) -> Subscription<Message> {

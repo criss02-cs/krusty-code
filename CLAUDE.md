@@ -67,7 +67,8 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
                   picker, chiusure, dialoghi), Message, update/view, subscription
   keymap.rs       tasti → Action / Global; unico punto per il modificatore primario
   tabs.rs         barra delle tab
-  dialog.rs       dialoghi rfd asincroni con la finestra come parent
+  dialog.rs       dialoghi di file rfd asincroni con la finestra come parent
+  modal.rs        modale disegnato dall'app: conferma di chiusura, errori
   picker.rs       fuzzy file picker: scan con ignore, matching con nucleo
   theme.rs        SyntaxTheme: colori per nome di capture (tema scuro nel codice)
   search_bar.rs   barra cerca/sostituisci (widget iced normali), conteggio asincrono
@@ -293,8 +294,9 @@ iced non permette.
    **Nessuna logica di editing nel widget.**
 4. Al `RedrawRequested` successivo, se `(revision, head primario)` è cambiato, lo
    scroll segue il cursore e il lampeggio riparte.
-5. `view` è sempre `stack![column![tab, barra o space(0), editor], picker o space]`:
-   con figli fissi l'editor conserva il suo stato quando barra e picker si aprono.
+5. `view` è sempre `stack![column![tab, barra o space(0), editor], picker o space,
+   modale o space]`: con figli fissi l'editor conserva il suo stato quando barra,
+   picker e modale si aprono.
 6. Dopo ogni messaggio `App::sync_syntax`: sincronizza la `Syntax` del documento
    attivo (vedi sotto). Se `(documento attivo, revision)` è cambiato, la barra di
    ricerca ricalcola il conteggio.
@@ -320,19 +322,22 @@ iced non permette.
   se il `DocId` è cambiato. Un documento mai visto parte da zero senza seguire il
   cursore.
 - Chiusura: `App::closing = Closing { queue, exit }`. Per le tab si chiudono in ordine
-  quelle senza modifiche e si chiede per la prima modificata: Sì = salva (con Salva
-  con nome se non ha file), No = chiudi, Annulla = ferma tutto. Chiudendo la
+  quelle senza modifiche e si chiede per la prima modificata: Salva (con Salva con
+  nome se non ha file), Non salvare = chiudi, Annulla = ferma tutto. Chiudendo la
   **finestra** (`exit_on_close_request(false)` + `CloseRequested` nella
   subscription) non si chiude niente finché non si è risposto per tutti: Annulla
   lascia aperte tutte le tab. Poi `iced::exit()`.
-- Dialoghi (`dialog.rs`): `AsyncFileDialog`/`AsyncMessageDialog` con
-  `set_parent` della finestra (`window::latest` + `window::run`). Girano in un altro
-  thread e **non disabilitano** la finestra: `App::dialogs` conta quelli aperti e
-  `update` scarta l'input dell'utente (non i risultati asincroni) finché sono aperti.
-- Pulsanti con etichette personalizzate (Salva / Non salvare / Annulla) richiedono la
-  feature `common-controls-v6` di rfd e un manifest dell'applicazione: si usano
-  Sì/No/Annulla di sistema, spiegati nel testo.
-- Errori di apertura (Ctrl+O, picker) e di salvataggio: dialogo di errore.
+- Conferma ed errori (`modal.rs`): `App::modal: Option<Modal>`, disegnato
+  dall'app (tema scuro, sfondo oscurato che assorbe i click). Mentre è aperto
+  `update` lascia passare solo i suoi pulsanti, Invio (pulsante evidenziato: Salva,
+  OK) ed Esc (Annulla). Scelto al posto delle MessageBox di sistema, che con rfd
+  avrebbero Sì/No/Annulla (etichette proprie solo con comctl32 v6 e un manifest) e
+  il tema chiaro.
+- Dialoghi di file (`dialog.rs`): `AsyncFileDialog` di sistema con `set_parent`
+  della finestra (`window::latest` + `window::run`). Girano in un altro thread e
+  **non disabilitano** la finestra: `App::dialogs` conta quelli aperti e `update`
+  scarta l'input dell'utente (non i risultati asincroni) finché sono aperti.
+- Errori di apertura (Ctrl+O, picker) e di salvataggio: modale di errore.
 
 ### Highlighting nell'app
 - `App::syntaxes: HashMap<DocId, DocSyntax { path, syntax }>`. `sync_syntax` dopo
@@ -463,6 +468,8 @@ iced non permette.
 - `Rich` di iced non intercetta i click se non ci sono link: le righe del picker
   sono `button` con dentro un `rich_text`.
 - I dialoghi asincroni di rfd non disabilitano la finestra parent (vedi sopra).
+- Il tema `Dark` di iced ha `button::secondary` grigio chiaro: il modale usa uno
+  stile più scuro (`palette.background.strong`).
 - tree-sitter: con `Tree::edit` un nodo che inizia nel punto d'inserimento si
   sposta dopo il testo inserito (vedi Syntax). Una virgolette isolata in Rust non
   trasforma il resto del file in stringa: l'errore resta locale (anche da zero).
@@ -526,7 +533,8 @@ Da fare quando serve (non sono stub nel codice):
 - Barra delle tab: nessun riordino, nessun menu; con molte tab si scorre in
   orizzontale ma la tab attiva non viene portata in vista.
 - Il click centrale chiude una tab solo se lo riceve la tab (non la barra vuota).
-- Dialoghi Sì/No/Annulla invece di Salva/Non salvare/Annulla (manifest comctl v6).
+- Il modale non ha navigazione da tastiera tra i pulsanti (i `button` di iced non
+  prendono il focus): solo Invio, Esc e il mouse.
 - Chiudere la finestra mentre un dialogo è aperto non fa niente (va ripetuto dopo).
 - M2 verificato a mano (Windows): Ctrl+Alt+↓, Ctrl+D, digitazione su più cursori,
   undo, Esc; Alt+click (aggiunge e toglie), copia/incolla multipli con gli appunti di
@@ -537,7 +545,7 @@ Da fare quando serve (non sono stub nel codice):
 
 - M3 verificato a mano (Windows): tab (apertura con Ctrl+O, Ctrl+N, Ctrl+Tab,
   scroll conservato per tab), dialogo alla chiusura di tab e finestra (Annulla non
-  chiude niente, No esce), Salva con nome che attiva il linguaggio, input bloccato
+  chiude niente, Non salvare esce; modale disegnato dall'app con Invio/Esc), Salva con nome che attiva il linguaggio, input bloccato
   durante i dialoghi, barra di ricerca che segue la tab attiva, highlighting e
   parentesi corrispondente, file da 12.000 righe in release, picker su questa repo e
   su 50.000 file (recenti, ↑/↓, Invio, click fuori).

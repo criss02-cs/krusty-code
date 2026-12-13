@@ -1,0 +1,140 @@
+//! Finestre modali disegnate dall'app (conferma di chiusura, errori), con lo
+//! stesso tema dell'editor. I dialoghi di file restano quelli di sistema.
+
+use editor_core::DocId;
+use iced::widget::{button, column, container, mouse_area, opaque, row, space, text};
+use iced::{Border, Color, Element, Length, Shadow, Theme, Vector};
+
+/// A question or a report waiting for the user.
+#[derive(Debug, Clone)]
+pub enum Modal {
+    /// "Save changes to `name`?" before closing document `id`.
+    ConfirmClose {
+        id: DocId,
+        name: String,
+    },
+    Error {
+        title: String,
+        details: String,
+    },
+}
+
+/// What the user chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Save,
+    Discard,
+    /// Cancel, or OK for an error: closes the modal and nothing else.
+    Dismiss,
+}
+
+impl Modal {
+    /// Enter: the highlighted button.
+    pub fn default_choice(&self) -> Choice {
+        match self {
+            Self::ConfirmClose { .. } => Choice::Save,
+            Self::Error { .. } => Choice::Dismiss,
+        }
+    }
+
+    pub fn view(&self) -> Element<'_, Choice> {
+        let (title, details, buttons): (&str, String, Element<'_, Choice>) = match self {
+            Self::ConfirmClose { name, .. } => (
+                "Modifiche non salvate",
+                format!("Salvare le modifiche a {name} prima di chiudere?"),
+                row![
+                    action("Non salvare", Choice::Discard, secondary),
+                    space::horizontal(),
+                    action("Annulla", Choice::Dismiss, secondary),
+                    action("Salva", Choice::Save, button::primary),
+                ]
+                .spacing(8)
+                .into(),
+            ),
+            Self::Error { title, details } => (
+                title,
+                details.clone(),
+                row![
+                    space::horizontal(),
+                    action("OK", Choice::Dismiss, button::primary)
+                ]
+                .into(),
+            ),
+        };
+        let card = container(
+            column![
+                text(title).size(16),
+                text(details).size(14).style(|theme: &Theme| text::Style {
+                    color: Some(
+                        theme
+                            .extended_palette()
+                            .background
+                            .base
+                            .text
+                            .scale_alpha(0.75)
+                    ),
+                }),
+                buttons,
+            ]
+            .spacing(14),
+        )
+        .width(420)
+        .padding(20)
+        .style(card_style);
+        let centered = container(opaque(card))
+            .center(Length::Fill)
+            .style(|_: &Theme| container::background(Color::BLACK.scale_alpha(0.45)));
+        // The backdrop swallows clicks: nothing behind it reacts.
+        opaque(mouse_area(centered))
+    }
+}
+
+fn action(
+    label: &str,
+    choice: Choice,
+    style: fn(&Theme, button::Status) -> button::Style,
+) -> Element<'_, Choice> {
+    button(text(label).size(14))
+        .padding([6, 14])
+        .style(move |theme, status| {
+            let s = style(theme, status);
+            button::Style {
+                border: s.border.rounded(5),
+                ..s
+            }
+        })
+        .on_press(choice)
+        .into()
+}
+
+/// Like `button::secondary`, darker: the dark theme's one is light grey.
+fn secondary(theme: &Theme, status: button::Status) -> button::Style {
+    let palette = theme.extended_palette();
+    let background = match status {
+        button::Status::Hovered | button::Status::Pressed => palette.background.strongest.color,
+        _ => palette.background.strong.color,
+    };
+    button::Style {
+        background: Some(background.into()),
+        text_color: palette.background.base.text,
+        ..button::secondary(theme, status)
+    }
+}
+
+fn card_style(theme: &Theme) -> container::Style {
+    let palette = theme.extended_palette();
+    container::Style {
+        background: Some(palette.background.weak.color.into()),
+        border: Border {
+            color: palette.background.strong.color,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::BLACK.scale_alpha(0.5),
+            offset: Vector::new(0.0, 6.0),
+            blur_radius: 24.0,
+        },
+        ..container::Style::default()
+    }
+}
