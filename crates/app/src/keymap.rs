@@ -69,6 +69,10 @@ pub enum Global {
     Arrow {
         down: bool,
     },
+    /// F8 / Shift+F8: next or previous diagnostic.
+    Diagnostic {
+        forward: bool,
+    },
 }
 
 pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
@@ -80,6 +84,9 @@ pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
                 down: *arrow == Named::ArrowDown,
             })
         }
+        Key::Named(Named::F8) if !primary(m) && !m.alt() => Some(Global::Diagnostic {
+            forward: !m.shift(),
+        }),
         // Ctrl+Tab on every platform (Cmd+Tab belongs to macOS).
         Key::Named(Named::Tab) if m.control() && !m.alt() => Some(Global::CycleTab {
             forward: !m.shift(),

@@ -8,6 +8,7 @@ mod keymap;
 mod lsp;
 mod modal;
 mod picker;
+mod popup;
 mod search_bar;
 mod status_bar;
 mod tabs;
@@ -66,6 +67,8 @@ struct App {
     chord: bool,
     lsp: lsp::Lsp,
     diagnostics: diagnostics::Diagnostics,
+    /// Diagnostics (and hover) at the mouse or the cursor.
+    popup: Option<popup::Popup>,
 }
 
 struct DocSyntax {
@@ -96,6 +99,8 @@ struct Closing {
 #[derive(Debug, Clone)]
 enum Message {
     Edit(widget::Edit),
+    /// The mouse over the editor's text (rest, movement).
+    Pointer(widget::Pointer),
     Search(search_bar::Msg),
     Picker(picker::Msg),
     /// A click outside the picker.
@@ -142,6 +147,7 @@ impl App {
             chord: false,
             lsp: lsp::Lsp::new(),
             diagnostics: diagnostics::Diagnostics::default(),
+            popup: None,
         }
     }
 
@@ -162,6 +168,7 @@ impl App {
             Message::Search(msg) => !matches!(msg, search_bar::Msg::Counted { .. }),
             Message::Picker(msg) => !matches!(msg, picker::Msg::Tick),
             Message::Edit(_)
+            | Message::Pointer(_)
             | Message::ClosePicker
             | Message::Tab(_)
             | Message::Global(..)
@@ -201,8 +208,13 @@ impl App {
         ) {
             self.dialogs = self.dialogs.saturating_sub(1);
         }
+        // Any key or click hides the popup.
+        if matches!(message, Message::Edit(_) | Message::Global(..)) {
+            self.popup = None;
+        }
         let before = (self.ws.active_id(), self.doc().revision());
         let task = match message {
+            Message::Pointer(pointer) => self.pointer(pointer),
             Message::Edit(edit) => {
                 self.page_lines = edit.page_lines;
                 self.edit(edit.action)
@@ -434,7 +446,53 @@ impl App {
                 ])
             }
             Global::Arrow { .. } => Task::none(),
+            Global::Diagnostic { forward } => {
+                self.goto_diagnostic(forward);
+                Task::none()
+            }
         }
+    }
+
+    fn pointer(&mut self, pointer: widget::Pointer) -> Task<Message> {
+        match pointer {
+            widget::Pointer::Moved => self.popup = None,
+            widget::Pointer::Rest { pos } => {
+                let doc = self.ws.active_id();
+                let diagnostics = self.diagnostics.at(doc, pos);
+                self.popup = (!diagnostics.is_empty()).then_some(popup::Popup {
+                    doc,
+                    anchor: pos,
+                    diagnostics,
+                });
+            }
+        }
+        Task::none()
+    }
+
+    /// F8 / Shift+F8: the cursor on the next (previous) diagnostic, with
+    /// its message.
+    fn goto_diagnostic(&mut self, forward: bool) {
+        let doc = self.ws.active_id();
+        let head = self.doc().selection().primary().head;
+        let Some(start) = self.diagnostics.next(doc, head, forward).map(|d| d.start) else {
+            return;
+        };
+        self.execute(Command::SetCursor {
+            pos: start,
+            extend: false,
+        });
+        let diagnostics: Vec<_> = self
+            .diagnostics
+            .of(doc)
+            .iter()
+            .filter(|d| d.start == start && d.severity != diagnostics::Severity::Hint)
+            .cloned()
+            .collect();
+        self.popup = Some(popup::Popup {
+            doc,
+            anchor: start,
+            diagnostics,
+        });
     }
 
     fn close_picker(&mut self) -> Task<Message> {
@@ -672,7 +730,14 @@ impl App {
             .syntaxes
             .get(&self.ws.active_id())
             .and_then(|s| s.syntax.as_ref());
+        let popup = self
+            .popup
+            .as_ref()
+            .filter(|p| p.doc == self.ws.active_id())
+            .map(|p| (p.anchor, p.view()));
         let editor = widget::editor_view(self.ws.active_id(), doc, Message::Edit)
+            .on_pointer(Message::Pointer)
+            .popup(popup)
             .search(searcher)
             .diagnostics(self.diagnostics.of(self.ws.active_id()))
             .syntax(syntax, &self.theme);

@@ -17,7 +17,7 @@ use iced::advanced::layout::{Layout, Limits, Node};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
 use iced::advanced::widget::operation::Focusable;
 use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
-use iced::advanced::{Clipboard, Shell, mouse};
+use iced::advanced::{Clipboard, Shell, mouse, overlay};
 use iced::{
     Color, Element, Event, Length, Point, Rectangle, Size, Theme, Vector, keyboard, window,
 };
@@ -40,6 +40,13 @@ const SCROLL_MARGIN_COLS: f32 = 4.0;
 /// richiedono una nuova query.
 const HIGHLIGHT_MARGIN_LINES: usize = 30;
 
+/// Mouse fermo per tanto su un simbolo: tooltip delle diagnostiche e hover.
+const HOVER_DELAY: Duration = Duration::from_millis(500);
+/// Pixel di movimento tollerati prima di chiudere il popup.
+const HOVER_SLOP: f32 = 4.0;
+/// Dimensioni massime del popup.
+const POPUP_MAX: Size = Size::new(640.0, 360.0);
+
 /// Per dare il focus all'editor con `widget::operation::focus`.
 pub const EDITOR_ID: Id = Id::new("editor");
 
@@ -50,10 +57,24 @@ pub struct Edit {
     pub page_lines: usize,
 }
 
+/// What the mouse does over the text, beyond editing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pointer {
+    /// Still for [`HOVER_DELAY`] over char `pos` (on the text, not past the
+    /// end of a line).
+    Rest { pos: usize },
+    /// Moved while a popup is shown: it must go.
+    Moved,
+}
+
 pub struct EditorView<'a, Message> {
     id: DocId,
     doc: &'a Document,
     on_edit: Box<dyn Fn(Edit) -> Message + 'a>,
+    on_pointer: Option<Box<dyn Fn(Pointer) -> Message + 'a>>,
+    /// A popup (diagnostics, hover) anchored at a char of the document,
+    /// drawn as an overlay above everything.
+    popup: Option<(usize, Element<'a, Message, Theme, Renderer>)>,
     /// Matches of this search are highlighted (only on the visible lines).
     search: Option<&'a Searcher>,
     /// Syntax highlighting, if the document has a language.
@@ -77,6 +98,16 @@ impl<'a, Message> EditorView<'a, Message> {
         self.diagnostics = diagnostics;
         self
     }
+
+    pub fn on_pointer(mut self, f: impl Fn(Pointer) -> Message + 'a) -> Self {
+        self.on_pointer = Some(Box::new(f));
+        self
+    }
+
+    pub fn popup(mut self, popup: Option<(usize, Element<'a, Message, Theme, Renderer>)>) -> Self {
+        self.popup = popup;
+        self
+    }
 }
 
 pub fn editor_view<'a, Message>(
@@ -88,6 +119,8 @@ pub fn editor_view<'a, Message>(
         id,
         doc,
         on_edit: Box::new(on_edit),
+        on_pointer: None,
+        popup: None,
         search: None,
         syntax: None,
         diagnostics: &[],
@@ -157,6 +190,9 @@ struct State {
     /// Scroll and `last_seen` of the other documents, restored when they
     /// are shown again.
     views: HashMap<DocId, (Vector, Option<(u64, usize)>)>,
+    /// Where the mouse stopped over the text, since when, and whether
+    /// `Pointer::Rest` was already sent for it.
+    hover: Option<(Point, Instant, bool)>,
 }
 
 impl Default for State {
@@ -177,6 +213,7 @@ impl Default for State {
             is_dragging: false,
             doc_id: None,
             views: HashMap::new(),
+            hover: None,
         }
     }
 }
@@ -301,6 +338,44 @@ impl State {
         line_start(rope, line) + chars
     }
 
+    /// The char under `point` if it is on the text of a line (not past its
+    /// end nor below the last line).
+    fn text_at(&self, doc: &Document, bounds: Rectangle, point: Point) -> Option<usize> {
+        let style = self.style()?;
+        let rope = doc.rope();
+        let geo = Geometry::new(bounds, style, rope.len_lines());
+        let line = ((point.y - bounds.y + self.scroll.y) / style.line_height).floor();
+        if line < 0.0 || line as usize >= rope.len_lines() {
+            return None;
+        }
+        let text = line_text(rope, line as usize);
+        let x = point.x - geo.origin_x + self.scroll.x;
+        let width = {
+            let mut fonts = lock_fonts();
+            self.cache.borrow_mut().get(fonts.raw(), style, &text).width
+        };
+        if x < 0.0 || x >= width {
+            return None;
+        }
+        // The char whose cell contains the point (not the nearest boundary).
+        let pos = self.pos_at(doc, bounds, point);
+        let x_pos = self.caret_x(doc, pos);
+        Some(if x_pos > x && pos > 0 { pos - 1 } else { pos })
+    }
+
+    /// Top-left (absolute) of char `pos` and the line height, if its line
+    /// is in view.
+    fn char_point(&self, doc: &Document, bounds: Rectangle, pos: usize) -> Option<Point> {
+        let style = self.style()?;
+        let rope = doc.rope();
+        let geo = Geometry::new(bounds, style, rope.len_lines());
+        let line = rope.char_to_line(pos.min(rope.len_chars()));
+        let y = bounds.y + line as f32 * style.line_height - self.scroll.y;
+        let x = geo.origin_x - self.scroll.x + self.caret_x(doc, pos);
+        (y + style.line_height >= bounds.y && y <= bounds.y + bounds.height)
+            .then(|| Point::new(x.clamp(geo.text.x, geo.text.x + geo.text.width), y))
+    }
+
     /// Keeps the scroll inside the content. Horizontally the limit is the
     /// widest visible line: measuring every line of a large file is too costly.
     fn clamp_scroll(&mut self, doc: &Document, bounds: Rectangle) {
@@ -407,6 +482,38 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         tree::State::new(State::default())
     }
 
+    fn children(&self) -> Vec<Tree> {
+        self.popup
+            .iter()
+            .map(|(_, element)| Tree::new(element))
+            .collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        let popups: Vec<_> = self.popup.iter().map(|(_, e)| e.as_widget()).collect();
+        tree.diff_children(&popups);
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        _renderer: &Renderer,
+        _viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let (anchor, element) = self.popup.as_mut()?;
+        let state = tree.state.downcast_ref::<State>();
+        let line_height = state.style()?.line_height;
+        let at = state.char_point(self.doc, layout.bounds(), *anchor)? + translation;
+        Some(overlay::Element::new(Box::new(Popup {
+            element,
+            tree: tree.children.first_mut()?,
+            at,
+            line_height,
+        })))
+    }
+
     fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, limits: &Limits) -> Node {
         let state = tree.state.downcast_mut::<State>();
         if state.style.is_none() {
@@ -462,6 +569,18 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     shell.request_redraw_at(*now + Duration::from_millis(wait as u64));
                 }
                 shell.request_input_method(&state.input_method(self.doc, bounds));
+                if let (Some((point, since, false)), Some(on_pointer)) =
+                    (state.hover, &self.on_pointer)
+                {
+                    if now.saturating_duration_since(since) >= HOVER_DELAY {
+                        state.hover = Some((point, since, true));
+                        if let Some(pos) = state.text_at(self.doc, bounds, point) {
+                            shell.publish(on_pointer(Pointer::Rest { pos }));
+                        }
+                    } else {
+                        shell.request_redraw_at(since + HOVER_DELAY);
+                    }
+                }
             }
             Event::InputMethod(event) if state.is_focused => match event {
                 input_method::Event::Opened | input_method::Event::Closed => {
@@ -549,6 +668,30 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.is_dragging = false;
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                let moved = state
+                    .hover
+                    .is_none_or(|(p, _, _)| p.distance(*position) > HOVER_SLOP);
+                if !moved {
+                    return;
+                }
+                if let (Some(_), Some(on_pointer)) = (&self.popup, &self.on_pointer) {
+                    shell.publish(on_pointer(Pointer::Moved));
+                }
+                let geo = Geometry::new(bounds, style, self.doc.rope().len_lines());
+                state.hover = cursor
+                    .position_over(geo.text)
+                    .map(|p| (p, Instant::now(), false));
+                if let Some((_, since, _)) = state.hover {
+                    shell.request_redraw_at(since + HOVER_DELAY);
+                }
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                if let (Some(_), Some(on_pointer)) = (&self.popup, &self.on_pointer) {
+                    shell.publish(on_pointer(Pointer::Moved));
+                }
+                state.hover = None;
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
                 let (mut dx, mut dy) = match *delta {
@@ -937,6 +1080,57 @@ fn visible_ranges(ranges: &[Range], start: usize, end: usize) -> &[Range] {
     let lo = ranges.partition_point(|r| r.to() < start);
     let hi = ranges.partition_point(|r| r.from() <= end).max(lo);
     &ranges[lo..hi]
+}
+
+/// The popup of the editor: above the anchor's line if there is room,
+/// otherwise below it, kept inside the window.
+struct Popup<'a, 'b, Message> {
+    element: &'b mut Element<'a, Message, Theme, Renderer>,
+    tree: &'b mut Tree,
+    /// Top-left of the anchor char.
+    at: Point,
+    line_height: f32,
+}
+
+impl<Message> overlay::Overlay<Message, Theme, Renderer> for Popup<'_, '_, Message> {
+    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> Node {
+        let max = Size::new(
+            POPUP_MAX.width.min(bounds.width - 8.0).max(0.0),
+            POPUP_MAX.height.min(bounds.height - 8.0).max(0.0),
+        );
+        let node =
+            self.element
+                .as_widget_mut()
+                .layout(self.tree, renderer, &Limits::new(Size::ZERO, max));
+        let size = node.size();
+        let above = self.at.y - size.height - 2.0;
+        let y = if above >= 0.0 {
+            above
+        } else {
+            (self.at.y + self.line_height + 2.0).min(bounds.height - size.height)
+        };
+        let x = self.at.x.min(bounds.width - size.width - 4.0).max(4.0);
+        node.move_to(Point::new(x, y.max(0.0)))
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        self.element.as_widget().draw(
+            self.tree,
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            &layout.bounds(),
+        );
+    }
 }
 
 impl<'a, Message: 'a> From<EditorView<'a, Message>> for Element<'a, Message, Theme, Renderer> {

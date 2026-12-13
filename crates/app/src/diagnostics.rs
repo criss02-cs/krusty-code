@@ -146,6 +146,36 @@ impl Diagnostics {
         self.docs.get(&doc).map_or(&[], |(_, d)| d.as_slice())
     }
 
+    /// The diagnostics of `doc` under char `pos` (a point diagnostic
+    /// covers the char after it).
+    pub fn at(&self, doc: DocId, pos: usize) -> Vec<Diagnostic> {
+        self.of(doc)
+            .iter()
+            .filter(|d| d.start <= pos && (pos < d.end || pos == d.start))
+            .cloned()
+            .collect()
+    }
+
+    /// The next diagnostic (hints excluded) starting after `pos`, or the
+    /// previous one starting before it; wraps around the document.
+    pub fn next(&self, doc: DocId, pos: usize, forward: bool) -> Option<&Diagnostic> {
+        let mut shown = self.of(doc).iter().filter(|d| d.severity != Severity::Hint);
+        if forward {
+            let all: Vec<_> = shown.collect();
+            all.iter()
+                .find(|d| d.start > pos)
+                .or_else(|| all.first())
+                .copied()
+        } else {
+            let all: Vec<_> = shown.by_ref().collect();
+            all.iter()
+                .rev()
+                .find(|d| d.start < pos)
+                .or_else(|| all.last())
+                .copied()
+        }
+    }
+
     /// Errors and warnings in the workspace.
     pub fn counts(&self) -> (usize, usize) {
         let all = self.published.values().flatten();
@@ -247,6 +277,39 @@ mod tests {
         edit(&mut diags, &mut doc, x + 3, Command::DeleteForward);
         let first = &diags.of(id)[0];
         assert_eq!((first.start, first.end), (x + 3, x + 3));
+    }
+
+    #[test]
+    fn next_and_previous_wrap_around() {
+        let id = Workspace::new(".").active_id();
+        let doc = Document::from_text("aaaa\nbbbb\ncccc\n");
+        let versions = Versions::new(0, doc.rope().clone());
+        let mut diags = Diagnostics::default();
+        let target = Target {
+            doc: id,
+            versions: &versions,
+            encoding: Encoding::Utf8,
+        };
+        diags.publish(
+            1,
+            "a.rs".into(),
+            Some(target),
+            None,
+            vec![
+                lsp_diag(0, 1, 2, DiagnosticSeverity::ERROR),
+                lsp_diag(1, 0, 1, DiagnosticSeverity::HINT),
+                lsp_diag(2, 2, 3, DiagnosticSeverity::WARNING),
+            ],
+        );
+        let start = |d: Option<&Diagnostic>| d.map(|d| d.start);
+        assert_eq!(start(diags.next(id, 0, true)), Some(1));
+        assert_eq!(start(diags.next(id, 1, true)), Some(12));
+        assert_eq!(start(diags.next(id, 12, true)), Some(1));
+        assert_eq!(start(diags.next(id, 12, false)), Some(1));
+        assert_eq!(start(diags.next(id, 1, false)), Some(12));
+        assert_eq!(diags.at(id, 1).len(), 1);
+        assert!(diags.at(id, 2).is_empty());
+        assert_eq!(diags.at(id, 5)[0].severity, Severity::Hint);
     }
 
     #[test]
