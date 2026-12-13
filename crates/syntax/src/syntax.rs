@@ -193,6 +193,45 @@ impl Syntax {
     }
 }
 
+impl Syntax {
+    /// With the caret at byte `at`: the bracket right after it (or else
+    /// right before it) and its partner, as the start bytes of both. The
+    /// partner is the matching bracket among the siblings of the same node.
+    pub fn bracket_pair(&self, at: usize) -> Option<(usize, usize)> {
+        let root = self.tree.as_ref()?.root_node();
+        let after = root.descendant_for_byte_range(at, at + 1);
+        let before = at
+            .checked_sub(1)
+            .and_then(|b| root.descendant_for_byte_range(b, at));
+        [after, before]
+            .into_iter()
+            .flatten()
+            .filter(|n| n.child_count() == 0)
+            .find_map(|node| {
+                let partner = partner(node)?;
+                Some((node.start_byte(), partner.start_byte()))
+            })
+    }
+}
+
+const BRACKETS: [(&str, &str); 3] = [("(", ")"), ("[", "]"), ("{", "}")];
+
+fn partner(node: Node) -> Option<Node> {
+    let kind = node.kind();
+    let parent = node.parent()?;
+    let mut cursor = parent.walk();
+    let mut siblings = parent.children(&mut cursor);
+    if let Some(&(_, close)) = BRACKETS.iter().find(|(open, _)| *open == kind) {
+        siblings
+            .filter(|s| s.kind() == close && s.start_byte() > node.start_byte())
+            .last()
+    } else if let Some(&(open, _)) = BRACKETS.iter().find(|(_, close)| *close == kind) {
+        siblings.find(|s| s.kind() == open && s.start_byte() < node.start_byte())
+    } else {
+        None
+    }
+}
+
 impl ParseJob {
     pub fn run(self) -> Parsed {
         let started = Instant::now();

@@ -3,7 +3,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLockWriteGuard};
 
+use editor_syntax::Span;
 use iced::advanced::graphics::text::{FontSystem, cosmic_text as ct, font_system};
+
+use crate::theme::SyntaxTheme;
 
 /// Font monospace preferiti, nell'ordine; se nessuno è installato si usa la
 /// famiglia monospace generica di fontdb.
@@ -71,13 +74,63 @@ impl TextStyle {
 
     /// Shapes a single line (no wrapping).
     pub fn shape(&self, fonts: &mut ct::FontSystem, text: &str) -> ct::Buffer {
+        self.shape_colored(fonts, text, &[], None)
+    }
+
+    /// Shapes a line colored by `spans` (bytes of `text`). Colors do not
+    /// change the glyph positions.
+    pub fn shape_colored(
+        &self,
+        fonts: &mut ct::FontSystem,
+        text: &str,
+        spans: &[Span],
+        theme: Option<&SyntaxTheme>,
+    ) -> ct::Buffer {
         let mut buffer = ct::Buffer::new(fonts, ct::Metrics::new(self.font_size, self.line_height));
         buffer.set_wrap(fonts, ct::Wrap::None);
         buffer.set_tab_width(fonts, editor_core::grapheme::TAB_WIDTH as u16);
         buffer.set_size(fonts, None, None);
-        buffer.set_text(fonts, text, &self.attrs(), ct::Shaping::Advanced, None);
+        let attrs = self.attrs();
+        match theme {
+            Some(theme) if !spans.is_empty() => {
+                let pieces = colored_pieces(text, spans, theme, &attrs);
+                buffer.set_rich_text(fonts, pieces, &attrs, ct::Shaping::Advanced, None);
+            }
+            _ => buffer.set_text(fonts, text, &attrs, ct::Shaping::Advanced, None),
+        }
         buffer
     }
+}
+
+/// `text` cut at the span edges, each piece with its color. Spans are sorted
+/// and disjoint; an edge that is not a char boundary is skipped.
+fn colored_pieces<'t, 'a>(
+    text: &'t str,
+    spans: &[Span],
+    theme: &SyntaxTheme,
+    attrs: &ct::Attrs<'a>,
+) -> Vec<(&'t str, ct::Attrs<'a>)> {
+    let mut pieces = Vec::with_capacity(spans.len() * 2 + 1);
+    let mut at = 0;
+    for span in spans {
+        let (start, end) = (span.start.max(at), span.end.min(text.len()));
+        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            continue;
+        }
+        if at < start {
+            pieces.push((&text[at..start], attrs.clone()));
+        }
+        let piece_attrs = match theme.color(span.highlight) {
+            Some(color) => attrs.clone().color(color),
+            None => attrs.clone(),
+        };
+        pieces.push((&text[start..end], piece_attrs));
+        at = end;
+    }
+    if at < text.len() {
+        pieces.push((&text[at..], attrs.clone()));
+    }
+    pieces
 }
 
 /// Layout di una riga, con le funzioni per passare da byte a x e viceversa.
@@ -125,16 +178,27 @@ impl LineLayout {
     }
 }
 
-/// Cache dei layout delle righe, indicizzata per contenuto: sopravvive allo
-/// scroll e alle modifiche che spostano le righe. Le voci non usate in un frame
-/// vengono scartate alla fine del frame successivo.
+#[derive(Debug)]
+struct Entry {
+    spans: Vec<Span>,
+    layout: Arc<LineLayout>,
+    used: u64,
+}
+
+/// Cache dei layout delle righe, indicizzata per contenuto (testo e span di
+/// colore, relativi alla riga): sopravvive allo scroll e alle modifiche che
+/// spostano le righe; una riga che non cambia non si ridisegna da zero. Le
+/// voci non usate in un frame vengono scartate alla fine del frame successivo.
 #[derive(Debug, Default)]
 pub struct LineCache {
-    entries: HashMap<String, (Arc<LineLayout>, u64)>,
+    /// Per testo, un layout per ogni colorazione vista (di solito una).
+    entries: HashMap<String, Vec<Entry>>,
     frame: u64,
 }
 
 impl LineCache {
+    /// A layout of `text` for its geometry (x of a byte, byte at an x): any
+    /// coloring will do, the glyph positions are the same.
     pub fn get(
         &mut self,
         fonts: &mut ct::FontSystem,
@@ -142,13 +206,36 @@ impl LineCache {
         text: &str,
     ) -> Arc<LineLayout> {
         let frame = self.frame;
-        if let Some((layout, used)) = self.entries.get_mut(text) {
-            *used = frame;
-            return layout.clone();
+        if let Some(entry) = self.entries.get_mut(text).and_then(|v| v.first_mut()) {
+            entry.used = frame;
+            return entry.layout.clone();
         }
-        let layout = Arc::new(LineLayout::new(style.shape(fonts, text)));
-        self.entries
-            .insert(text.to_owned(), (layout.clone(), frame));
+        self.get_colored(fonts, style, text, &[], None)
+    }
+
+    /// The layout of `text` colored by `spans`.
+    pub fn get_colored(
+        &mut self,
+        fonts: &mut ct::FontSystem,
+        style: &TextStyle,
+        text: &str,
+        spans: &[Span],
+        theme: Option<&SyntaxTheme>,
+    ) -> Arc<LineLayout> {
+        let frame = self.frame;
+        let spans = if theme.is_some() { spans } else { &[] };
+        let variants = self.entries.entry(text.to_owned()).or_default();
+        if let Some(entry) = variants.iter_mut().find(|e| e.spans == spans) {
+            entry.used = frame;
+            return entry.layout.clone();
+        }
+        let buffer = style.shape_colored(fonts, text, spans, theme);
+        let layout = Arc::new(LineLayout::new(buffer));
+        variants.push(Entry {
+            spans: spans.to_vec(),
+            layout: layout.clone(),
+            used: frame,
+        });
         layout
     }
 
@@ -156,7 +243,10 @@ impl LineCache {
     /// `Weak` references, so what was drawn this frame must stay alive.
     pub fn end_frame(&mut self) {
         let keep_from = self.frame.saturating_sub(1);
-        self.entries.retain(|_, (_, used)| *used >= keep_from);
+        self.entries.retain(|_, variants| {
+            variants.retain(|e| e.used >= keep_from);
+            !variants.is_empty()
+        });
         self.frame += 1;
     }
 }

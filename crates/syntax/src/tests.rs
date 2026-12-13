@@ -283,3 +283,20 @@ fn budget_gives_up_and_keeps_the_old_tree() {
     assert!(f.syntax.needs_parse());
     f.check();
 }
+
+#[test]
+fn matching_brackets() {
+    let text = "fn f(x: [u8; 2]) { g(\"(\", x[0]); }\n";
+    let f = Fixture::new("Rust", text);
+    let at = |needle: &str| text.find(needle).unwrap();
+    let pair = |b| f.syntax.bracket_pair(b);
+    // Before "(x": the parameters' parentheses.
+    assert_eq!(pair(at("(x")), Some((at("(x"), at(") {"))));
+    // After ")": the same pair, seen from the closing one.
+    assert_eq!(pair(at(") {") + 1), Some((at(") {"), at("(x"))));
+    assert_eq!(pair(at("[u8")), Some((at("[u8"), at("])"))));
+    assert_eq!(pair(at("{ g")), Some((at("{ g"), text.rfind('}').unwrap())));
+    // A parenthesis inside a string is not a bracket.
+    assert_eq!(pair(at("\"(\"") + 1), None);
+    assert_eq!(pair(at("fn") + 1), None);
+}

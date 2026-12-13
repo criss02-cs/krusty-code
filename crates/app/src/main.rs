@@ -5,19 +5,31 @@ mod dialog;
 mod keymap;
 mod search_bar;
 mod tabs;
+mod theme;
 mod widget;
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use editor_core::workspace::find_root;
 use editor_core::{Close, Command, Ctx, DocId, Document, Workspace};
+use editor_syntax::{Parsed, Syntax, language};
+use iced::futures::channel::oneshot;
 use iced::widget::{column, operation, space};
-use iced::{Element, Event, Subscription, Task, event, keyboard, window};
+use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
 use keymap::{Action, Global};
 use search_bar::SearchBar;
+use theme::SyntaxTheme;
+
+/// Parse time allowed on the UI thread after an edit; beyond it the parse
+/// moves to another thread and the previous highlighting (mapped onto the
+/// new text) stays meanwhile. Typing in a 10,000-line Rust file takes
+/// 0.4 ms on average.
+const PARSE_BUDGET: Duration = Duration::from_millis(3);
 
 struct App {
     ws: Workspace,
@@ -30,6 +42,26 @@ struct App {
     /// Tabs being closed one after the other, each asking about unsaved
     /// changes. While it is set other close requests are ignored.
     closing: Option<Closing>,
+    /// Syntax of each document, for the path it was detected from.
+    syntaxes: HashMap<DocId, DocSyntax>,
+    theme: SyntaxTheme,
+}
+
+struct DocSyntax {
+    /// The path the language was detected from: "save as" may change it.
+    path: Option<PathBuf>,
+    /// None: no known language.
+    syntax: Option<Syntax>,
+}
+
+/// A finished background parse (taken once; `Message` must be `Clone`).
+#[derive(Clone)]
+struct ParseResult(Arc<Mutex<Option<Parsed>>>);
+
+impl std::fmt::Debug for ParseResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ParseResult")
+    }
 }
 
 #[derive(Debug)]
@@ -60,6 +92,8 @@ enum Message {
     },
     /// Answer to "save changes?" for the first tab of the close queue.
     Confirmed(DocId, dialog::Answer),
+    /// A background parse of a document finished.
+    Parsed(DocId, ParseResult),
     /// A dialog with nothing to report back.
     Nothing,
 }
@@ -74,6 +108,8 @@ impl App {
             search: None,
             page_lines: 1,
             closing: None,
+            syntaxes: HashMap::new(),
+            theme: SyntaxTheme::dark(),
         }
     }
 
@@ -102,8 +138,19 @@ impl App {
             },
             Message::SavePicked { id, path, closing } => self.save_picked(id, path, closing),
             Message::Confirmed(id, answer) => self.confirmed(id, answer),
+            Message::Parsed(id, result) => {
+                let parsed = result.0.lock().ok().and_then(|mut p| p.take());
+                if let (Some(parsed), Some(Some(syntax))) = (
+                    parsed,
+                    self.syntaxes.get_mut(&id).map(|s| s.syntax.as_mut()),
+                ) {
+                    syntax.finish_job(parsed);
+                }
+                Task::none()
+            }
             Message::Nothing => Task::none(),
         };
+        let parse = self.sync_syntax();
         // Another document or a changed text: the match count must be redone.
         let recount = match &mut self.search {
             Some(bar) if (self.ws.active_id(), self.ws.active_doc().revision()) != before => {
@@ -111,7 +158,52 @@ impl App {
             }
             _ => Task::none(),
         };
-        Task::batch([task, recount])
+        Task::batch([task, recount, parse])
+    }
+
+    /// Brings the active document's syntax up to date: language detection
+    /// (also after "save as"), pending edits, then a parse within
+    /// `PARSE_BUDGET` or, past it, on another thread.
+    fn sync_syntax(&mut self) -> Task<Message> {
+        self.syntaxes.retain(|id, _| self.ws.get(*id).is_some());
+        let id = self.ws.active_id();
+        let doc = self.ws.active_doc_mut();
+        let path = doc.buffer().path().map(Path::to_path_buf);
+        let entry = match self.syntaxes.get_mut(&id) {
+            Some(entry) if entry.path == path => entry,
+            _ => {
+                let syntax = path
+                    .as_deref()
+                    .and_then(language::for_path)
+                    .and_then(Syntax::new);
+                if syntax.is_some() {
+                    doc.track_edits();
+                }
+                // Edits made before this syntax existed are in its first parse.
+                doc.take_edits();
+                self.syntaxes
+                    .entry(id)
+                    .insert_entry(DocSyntax { path, syntax })
+                    .into_mut()
+            }
+        };
+        let edits = doc.take_edits();
+        let Some(syntax) = &mut entry.syntax else {
+            return Task::none();
+        };
+        syntax.edit(&edits);
+        if !syntax.needs_parse() || syntax.parse(doc.rope(), Some(PARSE_BUDGET)) {
+            return Task::none();
+        }
+        let job = syntax.start_job(doc.rope());
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            // The receiver is gone only if the app is quitting.
+            let _ = tx.send(job.run());
+        });
+        Task::perform(rx, move |parsed| {
+            Message::Parsed(id, ParseResult(Arc::new(Mutex::new(parsed.ok()))))
+        })
     }
 
     fn global(&mut self, key: Global, status: event::Status) -> Task<Message> {
@@ -379,7 +471,13 @@ impl App {
     fn view(&self) -> Element<'_, Message> {
         let doc = self.doc();
         let searcher = self.search.as_ref().and_then(SearchBar::searcher);
-        let editor = widget::editor_view(self.ws.active_id(), doc, Message::Edit).search(searcher);
+        let syntax = self
+            .syntaxes
+            .get(&self.ws.active_id())
+            .and_then(|s| s.syntax.as_ref());
+        let editor = widget::editor_view(self.ws.active_id(), doc, Message::Edit)
+            .search(searcher)
+            .syntax(syntax, &self.theme);
         // Always the same children: the editor keeps its state (scroll) when
         // the bar opens or closes.
         let bar: Element<'_, Message> = match &self.search {
@@ -446,12 +544,19 @@ fn main() -> ExitCode {
     // `boot` must be `Fn`: hand the already-loaded workspace over once.
     let ws = Cell::new(Some(ws));
     let result = iced::application(
-        move || App::new(ws.take().unwrap_or_else(|| Workspace::new("."))),
+        move || {
+            let mut app = App::new(ws.take().unwrap_or_else(|| Workspace::new(".")));
+            // The file given on the command line starts parsing right away.
+            let task = app.sync_syntax();
+            (app, task)
+        },
         App::update,
         App::view,
     )
     .title(App::title)
     .subscription(App::subscription)
+    // Fixed: the syntax colors are made for a dark background.
+    .theme(|_: &App| Theme::Dark)
     .window_size((1000.0, 720.0))
     // The close button asks about unsaved changes first.
     .exit_on_close_request(false)

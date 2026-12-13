@@ -704,6 +704,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "editor-core",
+ "editor-syntax",
  "iced",
  "rfd",
 ]

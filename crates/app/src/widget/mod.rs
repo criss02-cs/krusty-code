@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use editor_core::grapheme::{line_end, line_start, line_text};
 use editor_core::{Command, DocId, Document, Movement, Range, Searcher};
+use editor_syntax::{Span, Syntax};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{Layout, Limits, Node};
@@ -22,7 +23,8 @@ use iced::{
 };
 
 use crate::keymap::{self, Action};
-use layout::{LineCache, TextStyle, lock_fonts};
+use crate::theme::SyntaxTheme;
+use layout::{LineCache, LineLayout, TextStyle, lock_fonts};
 
 type Renderer = iced::Renderer;
 
@@ -33,6 +35,9 @@ const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const CURSOR_WIDTH: f32 = 2.0;
 /// Colonne di margine lasciate a destra/sinistra del cursore nello scroll.
 const SCROLL_MARGIN_COLS: f32 = 4.0;
+/// Righe evidenziate in più sopra e sotto la vista: piccoli scroll non
+/// richiedono una nuova query.
+const HIGHLIGHT_MARGIN_LINES: usize = 30;
 
 /// Per dare il focus all'editor con `widget::operation::focus`.
 pub const EDITOR_ID: Id = Id::new("editor");
@@ -50,11 +55,18 @@ pub struct EditorView<'a, Message> {
     on_edit: Box<dyn Fn(Edit) -> Message + 'a>,
     /// Matches of this search are highlighted (only on the visible lines).
     search: Option<&'a Searcher>,
+    /// Syntax highlighting, if the document has a language.
+    syntax: Option<(&'a Syntax, &'a SyntaxTheme)>,
 }
 
 impl<'a, Message> EditorView<'a, Message> {
     pub fn search(mut self, searcher: Option<&'a Searcher>) -> Self {
         self.search = searcher;
+        self
+    }
+
+    pub fn syntax(mut self, syntax: Option<&'a Syntax>, theme: &'a SyntaxTheme) -> Self {
+        self.syntax = syntax.map(|s| (s, theme));
         self
     }
 }
@@ -69,6 +81,44 @@ pub fn editor_view<'a, Message>(
         doc,
         on_edit: Box::new(on_edit),
         search: None,
+        syntax: None,
+    }
+}
+
+/// Span di highlight di un blocco di righe intorno alla vista, validi per un
+/// documento, una revisione del testo e una generazione dell'albero. Lo
+/// scroll e il lampeggio li riusano; una modifica o un nuovo albero li
+/// ricalcola (una query sulle sole righe visibili, sotto il millisecondo).
+#[derive(Debug, Default)]
+struct HighlightCache {
+    key: Option<(DocId, u64, u64)>,
+    first: usize,
+    lines: Vec<Vec<Span>>,
+}
+
+impl HighlightCache {
+    /// Spans of the lines in `visible`.
+    fn lines(
+        &mut self,
+        id: DocId,
+        doc: &Document,
+        syntax: &Syntax,
+        visible: std::ops::Range<usize>,
+    ) -> &[Vec<Span>] {
+        let key = Some((id, doc.revision(), syntax.generation()));
+        let covered = self.key == key
+            && self.first <= visible.start
+            && visible.end <= self.first + self.lines.len();
+        if !covered {
+            let first = visible.start.saturating_sub(HIGHLIGHT_MARGIN_LINES);
+            let end = visible.end + HIGHLIGHT_MARGIN_LINES;
+            self.lines = syntax.highlight_lines(doc.rope(), first..end);
+            self.first = first;
+            self.key = key;
+        }
+        let from = (visible.start - self.first).min(self.lines.len());
+        let to = (visible.end - self.first).min(self.lines.len());
+        &self.lines[from..to]
     }
 }
 
@@ -77,6 +127,7 @@ struct State {
     /// Initialized in `layout`, the first place with mutable access to the tree.
     style: Option<TextStyle>,
     cache: RefCell<LineCache>,
+    highlights: RefCell<HighlightCache>,
     /// Scroll in pixels (logical).
     scroll: Vector,
     modifiers: keyboard::Modifiers,
@@ -105,6 +156,7 @@ impl Default for State {
         Self {
             style: None,
             cache: RefCell::default(),
+            highlights: RefCell::default(),
             scroll: Vector::ZERO,
             modifiers: keyboard::Modifiers::default(),
             is_focused: true,
@@ -553,6 +605,33 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         renderer.fill_quad(quad(geo.gutter), palette.background.weakest.color);
 
         let visible = state.visible_lines(bounds.height, rope.len_lines());
+        // Colored layouts first: the geometry lookups below (selections,
+        // cursors) then find them in the cache instead of shaping again.
+        let layouts: Vec<Arc<LineLayout>> = {
+            let mut highlights = state.highlights.borrow_mut();
+            let spans = match self.syntax {
+                Some((syntax, _)) => highlights.lines(self.id, self.doc, syntax, visible.clone()),
+                None => &[],
+            };
+            let theme = self.syntax.map(|(_, theme)| theme);
+            let mut fonts = lock_fonts();
+            let mut cache = state.cache.borrow_mut();
+            visible
+                .clone()
+                .map(|line| {
+                    let line_spans = spans
+                        .get(line - visible.start)
+                        .map_or(&[][..], Vec::as_slice);
+                    cache.get_colored(
+                        fonts.raw(),
+                        style,
+                        &line_text(rope, line),
+                        line_spans,
+                        theme,
+                    )
+                })
+                .collect()
+        };
         let ranges = match (visible.start, visible.end.checked_sub(1)) {
             (first, Some(last)) if first <= last => visible_ranges(
                 self.doc.selection().ranges(),
@@ -639,6 +718,45 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             }
         }
 
+        // The bracket at the cursor and its partner: an outline on both.
+        if let Some((syntax, _)) = self.syntax
+            && let primary = self.doc.selection().primary()
+            && primary.is_empty()
+            && let Some((a, b)) = syntax.bracket_pair(rope.char_to_byte(primary.head))
+        {
+            for byte in [a, b] {
+                let line = rope.byte_to_line(byte.min(rope.len_bytes()));
+                let Some(layout) = line.checked_sub(visible.start).and_then(|i| layouts.get(i))
+                else {
+                    continue;
+                };
+                // Brackets are ASCII: one byte.
+                let col = byte - rope.line_to_byte(line);
+                let (x1, x2) = (layout.x_for_byte(col), layout.x_for_byte(col + 1));
+                let rect = Rectangle::new(
+                    Point::new(text_x + x1, line_y(line)),
+                    Size::new(x2 - x1, style.line_height),
+                );
+                if let Some(bounds) = rect.intersection(&geo.text) {
+                    renderer.fill_quad(
+                        Quad {
+                            bounds,
+                            border: iced::Border {
+                                color: Color {
+                                    a: 0.6,
+                                    ..palette.background.base.text
+                                },
+                                width: 1.0,
+                                radius: 2.0.into(),
+                            },
+                            ..Quad::default()
+                        },
+                        Color::TRANSPARENT,
+                    );
+                }
+            }
+        }
+
         if state.cursor_visible() {
             for r in ranges {
                 let line = rope.char_to_line(r.head);
@@ -660,9 +778,8 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
 
         let mut fonts = lock_fonts();
         let mut cache = state.cache.borrow_mut();
-        for line in visible {
+        for (line, text) in visible.zip(&layouts) {
             let y = line_y(line);
-            let text = cache.get(fonts.raw(), style, &line_text(rope, line));
             renderer.fill_raw(Raw {
                 buffer: Arc::downgrade(&text.buffer),
                 position: Point::new(text_x, y),
