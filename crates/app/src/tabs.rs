@@ -8,6 +8,8 @@ use iced::{Element, Length, Theme};
 pub enum Msg {
     Activate(DocId),
     Close(DocId),
+    /// The "File" button: opens or closes the menu.
+    Menu,
 }
 
 pub fn view(ws: &Workspace) -> Element<'_, Msg> {
@@ -40,7 +42,11 @@ pub fn view(ws: &Workspace) -> Element<'_, Msg> {
             scrollable::Scrollbar::new().width(2).scroller_width(2),
         ))
         .width(Length::Fill);
-    container(bar)
+    let menu = button(text("File").size(13))
+        .padding([4, 10])
+        .style(button::text)
+        .on_press(Msg::Menu);
+    container(row![menu, bar].align_y(iced::Alignment::Center))
         .width(Length::Fill)
         .style(|theme: &Theme| {
             container::background(theme.extended_palette().background.weakest.color)

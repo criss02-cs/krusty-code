@@ -87,6 +87,7 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   tabs.rs         barra delle tab
   dialog.rs       dialoghi di file rfd asincroni con la finestra come parent
   modal.rs        modale disegnato dall'app: conferma di chiusura, errori
+  menu.rs         menu "File" disegnato dall'app (pulsante a sinistra delle tab)
   picker.rs       fuzzy file picker: scan con ignore, matching con nucleo
   theme.rs        SyntaxTheme: colori per nome di capture (tema scuro nel codice)
   search_bar.rs   barra cerca/sostituisci (widget iced normali), conteggio asincrono
@@ -328,8 +329,8 @@ iced non permette.
 4. Al `RedrawRequested` successivo, se `(revision, head primario)` è cambiato, lo
    scroll segue il cursore e il lampeggio riparte.
 5. `view` è sempre `stack![column![tab, barra o space(0), editor], picker o space,
-   modale o space]`: con figli fissi l'editor conserva il suo stato quando barra,
-   picker e modale si aprono.
+   menu o space, modale o space]`: con figli fissi l'editor conserva il suo stato
+   quando barra, picker, menu e modale si aprono.
 6. Dopo ogni messaggio `App::sync_docs`: per ogni documento prende le
    `AppliedTxn` e le passa a syntax, diagnostiche, cronologia e LSP (`didChange`);
    poi `sync_lsp` (apre/chiude i documenti sui server) e `sync_syntax` (documento
@@ -362,6 +363,12 @@ iced non permette.
   **finestra** (`exit_on_close_request(false)` + `CloseRequested` nella
   subscription) non si chiude niente finché non si è risposto per tutti: Annulla
   lascia aperte tutte le tab. Poi `iced::exit()`.
+- Menu "File" (`menu.rs`): iced non ha menu nativi (con `muda` servirebbe codice
+  `unsafe` per agganciarlo all'HWND), quindi è un overlay disegnato dall'app sotto il
+  pulsante "File" della barra delle tab. Voci: Nuovo file, Apri file…, Apri
+  cartella…, Salva, Chiudi tab, Esci (= chiusura della finestra). Ogni voce riusa
+  l'azione della scorciatoia; click fuori o Esc lo chiudono, qualsiasi tasto globale
+  anche.
 - Conferma ed errori (`modal.rs`): `App::modal: Option<Modal>`, disegnato
   dall'app (tema scuro, sfondo oscurato che assorbe i click). Mentre è aperto
   `update` lascia passare solo i suoi pulsanti, Invio (pulsante evidenziato: Salva,

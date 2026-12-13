@@ -10,6 +10,7 @@ mod keymap;
 mod locations;
 mod lsp;
 mod markdown;
+mod menu;
 mod modal;
 mod nav;
 mod picker;
@@ -70,6 +71,8 @@ struct App {
     modal: Option<Modal>,
     /// Ctrl+K was pressed: the next key completes the chord.
     chord: bool,
+    /// The "File" menu is open.
+    menu: bool,
     lsp: lsp::Lsp,
     diagnostics: diagnostics::Diagnostics,
     /// Diagnostics (and hover) at the mouse or the cursor.
@@ -144,6 +147,7 @@ enum Message {
     ),
     /// A click outside the picker.
     ClosePicker,
+    Menu(menu::Msg),
     Tab(tabs::Msg),
     /// A key handled by the app wherever the focus is; the status says
     /// whether a widget (the search field, for Esc) already used it.
@@ -184,6 +188,7 @@ impl App {
             dialogs: 0,
             modal: None,
             chord: false,
+            menu: false,
             lsp: lsp::Lsp::new(),
             diagnostics: diagnostics::Diagnostics::default(),
             popup: None,
@@ -215,6 +220,7 @@ impl App {
             | Message::Locations(_)
             | Message::Pointer(_)
             | Message::ClosePicker
+            | Message::Menu(_)
             | Message::Tab(_)
             | Message::Global(..)
             | Message::CloseWindow => true,
@@ -306,6 +312,18 @@ impl App {
                 operation::focus(widget::EDITOR_ID)
             }
             Message::Tab(tabs::Msg::Close(id)) => self.request_close(vec![id], false),
+            Message::Tab(tabs::Msg::Menu) => {
+                self.menu = !self.menu;
+                Task::none()
+            }
+            Message::Menu(menu::Msg::Close) => {
+                self.menu = false;
+                Task::none()
+            }
+            Message::Menu(menu::Msg::Pick(item)) => {
+                self.menu = false;
+                self.menu_item(item)
+            }
             Message::Global(key, status) => self.global(key, status),
             Message::CloseWindow => self.request_close(self.ws.ids().collect(), true),
             Message::OpenPicked(path) => match path {
@@ -419,15 +437,33 @@ impl App {
         })
     }
 
+    fn menu_item(&mut self, item: menu::Item) -> Task<Message> {
+        let status = event::Status::Ignored;
+        match item {
+            menu::Item::NewFile => self.global(Global::NewFile, status),
+            menu::Item::OpenFile => self.global(Global::OpenFile, status),
+            menu::Item::OpenFolder => self.open_folder(),
+            menu::Item::Save => self.save(self.ws.active_id(), false),
+            menu::Item::CloseTab => self.global(Global::CloseTab, status),
+            menu::Item::Quit => self.request_close(self.ws.ids().collect(), true),
+        }
+    }
+
+    fn open_folder(&mut self) -> Task<Message> {
+        let task = dialog::pick_folder(self.ws.root());
+        self.dialog(task, Message::FolderPicked)
+    }
+
     fn global(&mut self, key: Global, status: event::Status) -> Task<Message> {
+        // Any key closes the menu; Esc does nothing else.
+        if std::mem::take(&mut self.menu) && key == Global::Escape {
+            return Task::none();
+        }
         // Ctrl+K Ctrl+O: open folder, Ctrl+K Ctrl+I: hover. Any other key
         // cancels the chord.
         if std::mem::take(&mut self.chord) {
             match key {
-                Global::OpenFile => {
-                    let task = dialog::pick_folder(self.ws.root());
-                    return self.dialog(task, Message::FolderPicked);
-                }
+                Global::OpenFile => return self.open_folder(),
                 Global::Info => {
                     let head = self.doc().selection().primary().head;
                     return self.show_popup(head, Vec::new());
@@ -859,7 +895,12 @@ impl App {
             Some(modal) => modal.view().map(Message::Modal),
             None => space().into(),
         };
-        stack![main, overlay, modal].into()
+        let menu: Element<'_, Message> = if self.menu {
+            menu::view().map(Message::Menu)
+        } else {
+            space().into()
+        };
+        stack![main, overlay, menu, modal].into()
     }
 
     fn status_info(&self) -> status_bar::Info<'_> {
