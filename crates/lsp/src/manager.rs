@@ -12,6 +12,7 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::time::Duration;
 
 use editor_core::ropey::Rope;
 use editor_core::{AppliedTxn, DocId};
@@ -475,6 +476,38 @@ impl Manager {
         Some((d.versions.as_ref()?, self.server(d.server)?.encoding))
     }
 
+    /// A future that completes after `duration` (a timer of the LSP
+    /// runtime: the UI's executor has none). Never fails: without a runtime
+    /// it completes at once.
+    pub fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let task = self
+            .rt
+            .as_ref()
+            .map(|rt| rt.spawn(tokio::time::sleep(duration)));
+        async move {
+            if let Some(task) = task {
+                let _ = task.await;
+            }
+        }
+    }
+
+    /// `future`, or `None` if it takes longer than `duration`.
+    pub fn timeout<F>(
+        &self,
+        duration: Duration,
+        future: F,
+    ) -> impl Future<Output = Option<F::Output>> + Send + 'static + use<F>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let task = self
+            .rt
+            .as_ref()
+            .map(|rt| rt.spawn(tokio::time::timeout(duration, future)));
+        async move { task?.await.ok()?.ok() }
+    }
+
     /// Shuts every server down (`shutdown`, `exit`); for quitting.
     pub fn shutdown_all(&mut self) -> impl Future<Output = ()> + Send + 'static + use<> {
         let shutdowns: Vec<_> = self
@@ -516,10 +549,38 @@ fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> Initia
                 "synchronization": { "didSave": true, "dynamicRegistration": false },
                 "publishDiagnostics": { "versionSupport": true, "relatedInformation": false },
                 "hover": { "contentFormat": ["markdown", "plaintext"] },
-                "definition": { "linkSupport": true }
+                "definition": { "linkSupport": true },
+                "completion": {
+                    "completionItem": {
+                        "snippetSupport": true,
+                        "insertReplaceSupport": true,
+                        "documentationFormat": ["markdown", "plaintext"],
+                        "labelDetailsSupport": true,
+                        // Not `additionalTextEdits`: servers then send the
+                        // imports with the items (rust-analyzer does).
+                        "resolveSupport": { "properties": ["documentation", "detail"] }
+                    },
+                    "contextSupport": true
+                },
+                "formatting": { "dynamicRegistration": false },
+                "references": { "dynamicRegistration": false },
+                "rename": { "prepareSupport": true },
+                "signatureHelp": {
+                    "signatureInformation": {
+                        "documentationFormat": ["markdown", "plaintext"],
+                        "parameterInformation": { "labelOffsetSupport": true },
+                        "activeParameterSupport": true
+                    },
+                    "contextSupport": true
+                }
             },
             "window": { "workDoneProgress": true, "showMessage": {} },
-            "workspace": { "configuration": true, "workspaceFolders": true }
+            "workspace": {
+                "configuration": true,
+                "workspaceFolders": true,
+                // Text edits only: no file creation, renaming or deletion.
+                "workspaceEdit": { "documentChanges": true }
+            }
         }
     });
     serde_json::from_value(params).unwrap_or_default()
@@ -539,7 +600,37 @@ mod tests {
         assert_eq!(general.position_encodings.unwrap().len(), 2);
         let text = caps.text_document.unwrap();
         assert!(text.hover.is_some() && text.definition.is_some());
-        assert!(text.completion.is_none());
+        let completion = text.completion.unwrap().completion_item.unwrap();
+        assert_eq!(completion.snippet_support, Some(true));
+        assert_eq!(completion.insert_replace_support, Some(true));
+        assert_eq!(text.rename.unwrap().prepare_support, Some(true));
+        let signature = text.signature_help.unwrap().signature_information.unwrap();
+        assert_eq!(
+            signature
+                .parameter_information
+                .unwrap()
+                .label_offset_support,
+            Some(true)
+        );
+        assert!(text.formatting.is_some() && text.references.is_some());
+        let workspace = caps.workspace.unwrap();
+        assert_eq!(
+            workspace.workspace_edit.unwrap().document_changes,
+            Some(true)
+        );
         assert_eq!(caps.window.unwrap().work_done_progress, Some(true));
+    }
+
+    #[tokio::test]
+    async fn sleep_and_timeout_run_on_the_lsp_runtime() {
+        let manager = Manager::with_registry(&[]).unwrap();
+        manager.sleep(Duration::from_millis(5)).await;
+        let slow = manager.sleep(Duration::from_secs(10));
+        assert_eq!(manager.timeout(Duration::from_millis(5), slow).await, None);
+        let fast = async { 7 };
+        assert_eq!(
+            manager.timeout(Duration::from_secs(10), fast).await,
+            Some(7)
+        );
     }
 }
