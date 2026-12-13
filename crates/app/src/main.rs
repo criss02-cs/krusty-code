@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+mod completion;
 mod diagnostics;
 mod dialog;
 mod goto;
@@ -30,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use editor_core::grapheme::next_grapheme_boundary;
 use editor_core::workspace::find_root;
-use editor_core::{Close, Command, Ctx, DocId, Document, Workspace};
+use editor_core::{Close, Command, Ctx, DocId, Document, Movement, Workspace};
 use editor_syntax::{Parsed, Syntax, language};
 use iced::futures::channel::oneshot;
 use iced::widget::{column, container, mouse_area, opaque, operation, space, stack};
@@ -87,6 +88,12 @@ struct App {
     center: u64,
     /// Where the jumps came from (Alt+←/→).
     nav: nav::History,
+    /// The completion list, from the request to its answer and while
+    /// typing the word.
+    completion: Option<completion::Session>,
+    /// A word char was typed: the completion opens after a pause
+    /// (generation, document).
+    completion_delay: Option<(u64, DocId)>,
 }
 
 /// What the overlay of the picker shows.
@@ -170,6 +177,7 @@ enum Message {
     Parsed(DocId, ParseResult),
     Lsp(lsp::Msg),
     Status(status_bar::Msg),
+    Completion(completion::Msg),
 }
 
 impl App {
@@ -197,6 +205,8 @@ impl App {
             hover_request: None,
             center: 0,
             nav: nav::History::default(),
+            completion: None,
+            completion_delay: None,
         }
     }
 
@@ -233,6 +243,7 @@ impl App {
             | Message::Parsed(..) => false,
             Message::Lsp(_) => false,
             Message::Status(_) => true,
+            Message::Completion(msg) => matches!(msg, completion::Msg::Click(_)),
         }
     }
 
@@ -358,8 +369,10 @@ impl App {
                 self.lsp.message = None;
                 Task::none()
             }
+            Message::Completion(msg) => self.completion_message(msg),
         };
         let parse = self.sync_docs();
+        let completion = self.sync_completion();
         // Another document or a changed text: the match count must be redone.
         let recount = match &mut self.search {
             Some(bar) if (self.ws.active_id(), self.ws.active_doc().revision()) != before => {
@@ -367,7 +380,7 @@ impl App {
             }
             _ => Task::none(),
         };
-        Task::batch([task, recount, parse])
+        Task::batch([task, recount, parse, completion])
     }
 
     /// After every message: hands the changes of every document to its
@@ -393,6 +406,7 @@ impl App {
             }
             self.diagnostics.map(id, &changes);
             self.nav.map(id, &changes);
+            self.completion_map(id, &changes);
             self.lsp_changed(id, &changes);
         }
         let lsp = self.sync_lsp();
@@ -471,6 +485,18 @@ impl App {
                 _ => {}
             }
         }
+        // Keys that do something else close the completion.
+        if !matches!(
+            key,
+            Global::Other
+                | Global::Arrow { .. }
+                | Global::Enter { .. }
+                | Global::Escape
+                | Global::Complete
+                | Global::ChordK
+        ) {
+            self.close_completion();
+        }
         // While the picker is open its field has the keyboard.
         if let Some(overlay) = &mut self.picker {
             match key {
@@ -505,8 +531,13 @@ impl App {
                     operation::select_all(search_bar::QUERY_ID),
                 ])
             }
+            Global::Complete => self.invoke_completion(),
             // Captured: the search field had the focus (it handles Esc).
             Global::Escape if status == event::Status::Captured => self.close_search(),
+            Global::Escape if self.completion_visible() => {
+                self.close_completion();
+                Task::none()
+            }
             Global::Escape if self.doc().selection().ranges().len() > 1 => {
                 self.execute(Command::CollapseToPrimary);
                 Task::none()
@@ -673,7 +704,34 @@ impl App {
 
     fn edit(&mut self, action: Action) -> Task<Message> {
         match action {
-            Action::Edit(command) => self.execute(command),
+            Action::Edit(command) => {
+                if let Some(task) = self.completion_key(&command) {
+                    return task;
+                }
+                // Typing and deleting in the word filter the list; anything
+                // else closes it.
+                let keeps = matches!(
+                    command,
+                    Command::InsertText(_)
+                        | Command::DeleteBackward
+                        | Command::DeleteForward
+                        | Command::Move {
+                            movement: Movement::Left | Movement::Right,
+                            extend: false,
+                        }
+                );
+                if !keeps {
+                    self.close_completion();
+                }
+                let typed = match &command {
+                    Command::InsertText(text) => Some(text.clone()),
+                    _ => None,
+                };
+                self.execute(command);
+                if let Some(text) = typed {
+                    return self.completion_typed(&text);
+                }
+            }
             Action::Save => return self.save(self.ws.active_id(), false),
             Action::Copy => {
                 self.copy();
@@ -684,6 +742,7 @@ impl App {
                 }
             }
             Action::Paste => {
+                self.close_completion();
                 let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
                 if let Some(text) = text.filter(|t| !t.is_empty()) {
                     self.execute(Command::Paste(text));
@@ -855,7 +914,7 @@ impl App {
             .syntaxes
             .get(&self.ws.active_id())
             .and_then(|s| s.syntax.as_ref());
-        let popups: Vec<widget::Popup<'_, Message>> = self
+        let hover = self
             .popup
             .as_ref()
             .filter(|p| p.doc == self.ws.active_id() && !p.is_empty())
@@ -863,8 +922,10 @@ impl App {
                 anchor: p.anchor,
                 below: false,
                 content: p.view(),
-            })
+            });
+        let popups: Vec<widget::Popup<'_, Message>> = [self.completion_popup(), hover]
             .into_iter()
+            .flatten()
             .collect();
         let editor = widget::editor_view(self.ws.active_id(), doc, Message::Edit)
             .on_pointer(Message::Pointer)

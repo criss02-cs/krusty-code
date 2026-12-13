@@ -483,7 +483,8 @@ impl Manager {
         let task = self
             .rt
             .as_ref()
-            .map(|rt| rt.spawn(tokio::time::sleep(duration)));
+            // Built inside the runtime: a timer needs its context.
+            .map(|rt| rt.spawn(async move { tokio::time::sleep(duration).await }));
         async move {
             if let Some(task) = task {
                 let _ = task.await;
@@ -504,7 +505,7 @@ impl Manager {
         let task = self
             .rt
             .as_ref()
-            .map(|rt| rt.spawn(tokio::time::timeout(duration, future)));
+            .map(|rt| rt.spawn(async move { tokio::time::timeout(duration, future).await }));
         async move { task?.await.ok()?.ok() }
     }
 
@@ -621,8 +622,16 @@ mod tests {
         assert_eq!(caps.window.unwrap().work_done_progress, Some(true));
     }
 
-    #[tokio::test]
-    async fn sleep_and_timeout_run_on_the_lsp_runtime() {
+    /// Awaited from an executor without timers, like the UI's.
+    #[test]
+    fn sleep_and_timeout_run_on_the_lsp_runtime() {
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        executor.block_on(sleep_and_timeout());
+    }
+
+    async fn sleep_and_timeout() {
         let manager = Manager::with_registry(&[]).unwrap();
         manager.sleep(Duration::from_millis(5)).await;
         let slow = manager.sleep(Duration::from_secs(10));

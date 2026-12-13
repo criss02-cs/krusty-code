@@ -84,7 +84,7 @@ fn diagnostic<'a, Message: 'a>(d: &'a Diagnostic) -> Element<'a, Message> {
     .into()
 }
 
-fn markdown_block<'a, Message: 'a>(block: &'a Block) -> Element<'a, Message> {
+pub fn markdown_block<'a, Message: 'a>(block: &'a Block) -> Element<'a, Message> {
     match block {
         Block::Text(pieces) => {
             let spans: Vec<Span<'a, (), Font>> = pieces.iter().map(piece).collect();

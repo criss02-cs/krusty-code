@@ -81,6 +81,8 @@ pub enum Global {
     Navigate {
         back: bool,
     },
+    /// Ctrl+Space: completion at the cursor.
+    Complete,
 }
 
 /// Back/forward in the history of positions: Alt+←/→, or on macOS (where
@@ -113,6 +115,8 @@ pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
             forward: !m.shift(),
         }),
         Key::Named(Named::F12) if m.is_empty() => Some(Global::Definition),
+        // Ctrl also on macOS, as in VS Code.
+        Key::Named(Named::Space) if m == Modifiers::CTRL => Some(Global::Complete),
         // Ctrl+Tab on every platform (Cmd+Tab belongs to macOS).
         Key::Named(Named::Tab) if m.control() && !m.alt() => Some(Global::CycleTab {
             forward: !m.shift(),
@@ -378,6 +382,12 @@ mod tests {
         assert_eq!(global(&ch("a"), NO_CODE, NONE), Some(Global::Other));
         assert_eq!(global(&named(Named::Shift), NO_CODE, NONE), None);
         assert_eq!(global(&ch("p"), NO_CODE, primary), Some(Global::Picker));
+        let space = named(Named::Space);
+        assert_eq!(
+            global(&space, NO_CODE, Modifiers::CTRL),
+            Some(Global::Complete)
+        );
+        assert_eq!(map(&space, NO_CODE, Modifiers::CTRL, Some(" ")), None);
         assert_eq!(
             global(&named(Named::ArrowDown), NO_CODE, NONE),
             Some(Global::Arrow { down: true })

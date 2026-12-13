@@ -223,7 +223,7 @@ fn ordered_rows(recent: &[Arc<str>], matches: impl Iterator<Item = Arc<str>>) ->
 /// `text` with the chars at `indices` (sorted) colored. Only the color: in
 /// cosmic-text 0.15 the font (and so the weight) is chosen per word, so a
 /// bold piece inside a word would make the whole word bold.
-fn highlighted(text: &str, indices: &[u32]) -> Vec<Span<'static, (), Font>> {
+pub fn highlighted(text: &str, indices: &[u32]) -> Vec<Span<'static, (), Font>> {
     let mut spans = Vec::new();
     let mut piece = String::new();
     let mut piece_matched = false;

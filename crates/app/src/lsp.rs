@@ -99,6 +99,17 @@ impl Lsp {
         self.manager.as_ref()
     }
 
+    /// Cancels request `id` sent to `server` (`$/cancelRequest`).
+    pub fn cancel(&self, server: ServerId, id: i64) {
+        if let Some(client) = self
+            .manager()
+            .and_then(|m| m.server(server))
+            .and_then(|s| s.client())
+        {
+            client.cancel(id);
+        }
+    }
+
     /// The state of `doc`'s server, if it has one.
     pub fn status(&self, doc: DocId) -> Option<ServerStatus> {
         let server = self.manager.as_ref()?.server_of(doc)?;

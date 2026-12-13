@@ -140,6 +140,14 @@ impl Versions {
         self.entries.back().map(|e| &e.text)
     }
 
+    /// The text at `version`, if still known.
+    pub fn text_at(&self, version: i32) -> Option<&Rope> {
+        self.entries
+            .iter()
+            .find(|e| e.version == version)
+            .map(|e| &e.text)
+    }
+
     /// Records `applied` as one new version (one `didChange`); returns it.
     pub fn push(&mut self, applied: &[AppliedTxn]) -> i32 {
         let Some(last) = applied.last() else {
@@ -373,6 +381,11 @@ mod tests {
         let one = t.doc.rope().byte_to_char(one);
         let mapped = versions.map_range(Some(0), lsp(0, 9, 10), Encoding::Utf16);
         assert_eq!(mapped, Some((one, one + 1)));
+        assert_eq!(
+            versions.text_at(0).map(Rope::to_string),
+            Some("let 😀 = 1;\n".to_owned())
+        );
+        assert!(versions.text_at(7).is_none());
         // The same range for the current version is already in place.
         assert_eq!(
             versions.map_range(Some(2), lsp(0, 14, 15), Encoding::Utf16),

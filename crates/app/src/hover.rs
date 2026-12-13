@@ -72,16 +72,8 @@ impl App {
     /// Hides the popup; its hover request, if still waiting, is cancelled.
     pub(crate) fn hide_popup(&mut self) {
         self.popup = None;
-        let Some((server, id)) = self.hover_request.take() else {
-            return;
-        };
-        if let Some(client) = self
-            .lsp
-            .manager()
-            .and_then(|m| m.server(server))
-            .and_then(|s| s.client())
-        {
-            client.cancel(id);
+        if let Some((server, id)) = self.hover_request.take() {
+            self.lsp.cancel(server, id);
         }
     }
 
