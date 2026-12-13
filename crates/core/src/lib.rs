@@ -11,6 +11,7 @@ pub mod history;
 pub mod line_ending;
 pub mod movement;
 pub mod save;
+pub mod search;
 pub mod selection;
 pub mod transaction;
 
@@ -20,5 +21,6 @@ pub use document::{Ctx, Document};
 pub use line_ending::LineEnding;
 pub use movement::Movement;
 pub use ropey;
+pub use search::{SearchQuery, Searcher};
 pub use selection::{Range, Selection};
 pub use transaction::Transaction;

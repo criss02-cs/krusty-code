@@ -9,6 +9,7 @@ use crate::command::Command;
 use crate::grapheme::{next_grapheme_boundary, prev_grapheme_boundary};
 use crate::history::{EditKind, History};
 use crate::movement::{self, Movement};
+use crate::search::{SearchQuery, Searcher};
 use crate::selection::{Range, Selection};
 use crate::transaction::{Assoc, Transaction};
 
@@ -116,6 +117,8 @@ impl Document {
             Command::SetCursor { pos, extend } => self.set_cursor(pos, extend),
             Command::AddCursor { pos } => self.add_cursor(pos),
             Command::AddCursorVertical { down } => self.add_cursor_vertical(down),
+            Command::SelectNextOccurrence => self.select_next_occurrence(),
+            Command::SelectAllOccurrences => self.select_all_occurrences(),
             Command::CollapseToPrimary => {
                 self.history.break_group();
                 self.selection = Selection::single(self.selection.primary());
@@ -222,6 +225,80 @@ impl Document {
             head,
             horiz,
         });
+    }
+
+    /// The searcher for Ctrl+D/Ctrl+Shift+L: the primary's text, exact.
+    /// Multi-line selections are not searchable (matches stay on one line).
+    fn occurrence_searcher(&self) -> Option<Searcher> {
+        let p = self.selection.primary();
+        let text = self.rope().slice(p.from()..p.to()).to_string();
+        if text.is_empty() || text.contains('\n') {
+            return None;
+        }
+        Searcher::new(SearchQuery::literal(text)).ok()
+    }
+
+    /// With a cursor, selects the word under it; returns false otherwise.
+    fn select_word_under_primary(&mut self) -> bool {
+        let p = self.selection.primary();
+        if !p.is_empty() {
+            return false;
+        }
+        if let Some((from, to)) = movement::word_at(self.rope(), p.head) {
+            let mut ranges = self.selection.ranges().to_vec();
+            ranges[self.selection.primary_index()] = Range::new(from, to);
+            self.selection = Selection::new(ranges, self.selection.primary_index());
+        }
+        true
+    }
+
+    fn select_next_occurrence(&mut self) {
+        self.history.break_group();
+        if self.select_word_under_primary() {
+            return;
+        }
+        let Some(searcher) = self.occurrence_searcher() else {
+            return;
+        };
+        let rope = self.buffer.rope();
+        let mut pos = self.selection.primary().to();
+        // Skip occurrences already selected; at most one lap of the document.
+        for _ in 0..=self.selection.ranges().len() {
+            let Some((from, to)) = searcher.find_next(rope, pos, true) else {
+                return;
+            };
+            let taken = self
+                .selection
+                .ranges()
+                .iter()
+                .any(|r| r.from() == from && r.to() == to);
+            if !taken {
+                self.selection = self.selection.with_primary(Range::new(from, to));
+                return;
+            }
+            pos = to;
+        }
+    }
+
+    fn select_all_occurrences(&mut self) {
+        self.history.break_group();
+        self.select_word_under_primary();
+        let Some(searcher) = self.occurrence_searcher() else {
+            return;
+        };
+        let primary = self.selection.primary();
+        let Some(matches) = searcher.find_all(self.rope(), || false) else {
+            return;
+        };
+        let index = matches
+            .iter()
+            .position(|&(from, to)| from == primary.from() && to == primary.to())
+            .unwrap_or(0);
+        let ranges = matches
+            .into_iter()
+            .map(|(from, to)| Range::new(from, to))
+            .collect();
+        self.selection = Selection::new(ranges, index);
     }
 
     fn paste(&mut self, text: &str, now: Instant) {
@@ -713,5 +790,61 @@ mod tests {
         let mut t = T::new("");
         t.run(Command::Paste("x\ny".to_owned()));
         assert_eq!(t.text(), "x\ny");
+    }
+
+    #[test]
+    fn select_next_occurrence() {
+        let mut t = T::new("foo bar foo\nfoo😀foo");
+        t.mv(Movement::Right, false);
+        t.run(Command::SelectNextOccurrence);
+        assert_eq!(ranges(&t), [Range::new(0, 3)]);
+        t.run(Command::SelectNextOccurrence);
+        t.run(Command::SelectNextOccurrence);
+        t.run(Command::SelectNextOccurrence);
+        assert_eq!(
+            ranges(&t),
+            [
+                Range::new(0, 3),
+                Range::new(8, 11),
+                Range::new(12, 15),
+                Range::new(16, 19)
+            ]
+        );
+        assert_eq!(t.doc.selection().primary(), Range::new(16, 19));
+        // All taken: nothing changes.
+        t.run(Command::SelectNextOccurrence);
+        assert_eq!(ranges(&t).len(), 4);
+        t.typ("é");
+        assert_eq!(t.text(), "é bar é\né😀é");
+        t.run(Command::Undo);
+        assert_eq!(t.text(), "foo bar foo\nfoo😀foo");
+        assert_eq!(ranges(&t).len(), 4);
+    }
+
+    #[test]
+    fn select_next_wraps_from_the_middle() {
+        let mut t = T::new("ab x ab x ab");
+        set_sel(&mut t, vec![Range::new(5, 7)], 0);
+        t.run(Command::SelectNextOccurrence);
+        t.run(Command::SelectNextOccurrence);
+        assert_eq!(
+            ranges(&t),
+            [Range::new(0, 2), Range::new(5, 7), Range::new(10, 12)]
+        );
+        assert_eq!(t.doc.selection().primary(), Range::new(0, 2));
+    }
+
+    #[test]
+    fn select_all_occurrences() {
+        let mut t = T::new("città, Città, città");
+        t.run(Command::SelectAllOccurrences);
+        // Exact case: "Città" is left out; the primary stays on the first word.
+        assert_eq!(ranges(&t), [Range::new(0, 5), Range::new(14, 19)]);
+        assert_eq!(t.doc.selection().primary(), Range::new(0, 5));
+        // Multi-line selections are not searched.
+        let mut t = T::new("a\nb a\nb");
+        set_sel(&mut t, vec![Range::new(0, 3)], 0);
+        t.run(Command::SelectAllOccurrences);
+        assert_eq!(ranges(&t), [Range::new(0, 3)]);
     }
 }

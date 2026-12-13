@@ -150,6 +150,37 @@ pub fn word_left(rope: &Rope, pos: usize) -> usize {
     pos - skip_word(text.graphemes(true).rev())
 }
 
+/// The word (letters, digits, `_`) under or just before `pos`, as char offsets.
+pub fn word_at(rope: &Rope, pos: usize) -> Option<(usize, usize)> {
+    let pos = pos.min(rope.len_chars());
+    let line = rope.char_to_line(pos);
+    let start = line_start(rope, line);
+    let text = line_text(rope, line);
+    let mut runs = Vec::new();
+    let mut at = start;
+    let mut run: Option<usize> = None;
+    for g in text.graphemes(true) {
+        let is_word = class(g) == CharClass::Word;
+        match (run, is_word) {
+            (None, true) => run = Some(at),
+            (Some(s), false) => {
+                runs.push((s, at));
+                run = None;
+            }
+            _ => {}
+        }
+        at += g.chars().count();
+    }
+    if let Some(s) = run {
+        runs.push((s, at));
+    }
+    // Inside a word first, then a word ending at the cursor.
+    runs.iter()
+        .find(|(s, e)| *s <= pos && pos < *e)
+        .or_else(|| runs.iter().find(|(_, e)| *e == pos))
+        .copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,5 +292,16 @@ mod tests {
         assert_eq!(mv(t, 0, Movement::WordRight), 5);
         assert_eq!(mv(t, 5, Movement::WordRight), 11);
         assert_eq!(mv(t, 11, Movement::WordLeft), 6);
+    }
+
+    #[test]
+    fn word_at_cursor() {
+        let rope = Rope::from_str("foo, cafe\u{301}_1 !\n");
+        assert_eq!(word_at(&rope, 0), Some((0, 3)));
+        assert_eq!(word_at(&rope, 3), Some((0, 3)));
+        assert_eq!(word_at(&rope, 7), Some((5, 12)));
+        assert_eq!(word_at(&rope, 12), Some((5, 12)));
+        assert_eq!(word_at(&rope, 13), None);
+        assert_eq!(word_at(&rope, 15), None);
     }
 }

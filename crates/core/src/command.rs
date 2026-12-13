@@ -22,6 +22,11 @@ pub enum Command {
     AddCursorVertical {
         down: bool,
     },
+    /// Ctrl+D: seleziona la parola sotto il cursore o, se il primario è già
+    /// una selezione, aggiunge la sua prossima occorrenza.
+    SelectNextOccurrence,
+    /// Ctrl+Shift+L: tutte le occorrenze della selezione (o della parola).
+    SelectAllOccurrences,
     /// Esc: resta solo il range primario.
     CollapseToPrimary,
     /// Sostituisce l'intera selezione (es. occorrenza trovata dalla ricerca).
