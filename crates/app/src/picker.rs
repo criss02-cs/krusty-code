@@ -201,19 +201,7 @@ impl Picker {
         let content = column![input, text(status).size(12), list]
             .spacing(6)
             .padding(8);
-        container(content)
-            .width(640)
-            .style(|theme: &Theme| {
-                let palette = theme.extended_palette();
-                container::rounded_box(theme)
-                    .background(palette.background.weak.color)
-                    .border(iced::Border {
-                        color: palette.background.strong.color,
-                        width: 1.0,
-                        radius: 6.0.into(),
-                    })
-            })
-            .into()
+        container(content).width(640).style(overlay_style).into()
     }
 }
 
@@ -263,7 +251,19 @@ fn styled(piece: String, matched: bool) -> Span<'static, (), Font> {
     }
 }
 
-fn row_style(theme: &Theme, status: button::Status, selected: bool) -> button::Style {
+/// The box of the picker (and of the other lists in its overlay).
+pub fn overlay_style(theme: &Theme) -> container::Style {
+    let palette = theme.extended_palette();
+    container::rounded_box(theme)
+        .background(palette.background.weak.color)
+        .border(iced::Border {
+            color: palette.background.strong.color,
+            width: 1.0,
+            radius: 6.0.into(),
+        })
+}
+
+pub fn row_style(theme: &Theme, status: button::Status, selected: bool) -> button::Style {
     let palette = theme.extended_palette();
     let background = if selected {
         Some(palette.primary.weak.color.into())

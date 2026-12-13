@@ -95,6 +95,10 @@ impl Lsp {
         }
     }
 
+    pub fn manager(&self) -> Option<&Manager> {
+        self.manager.as_ref()
+    }
+
     /// The state of `doc`'s server, if it has one.
     pub fn status(&self, doc: DocId) -> Option<ServerStatus> {
         let server = self.manager.as_ref()?.server_of(doc)?;

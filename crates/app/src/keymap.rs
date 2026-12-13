@@ -73,6 +73,8 @@ pub enum Global {
     Diagnostic {
         forward: bool,
     },
+    /// F12: go to the definition of the symbol at the cursor.
+    Definition,
 }
 
 pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
@@ -87,6 +89,7 @@ pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
         Key::Named(Named::F8) if !primary(m) && !m.alt() => Some(Global::Diagnostic {
             forward: !m.shift(),
         }),
+        Key::Named(Named::F12) if m.is_empty() => Some(Global::Definition),
         // Ctrl+Tab on every platform (Cmd+Tab belongs to macOS).
         Key::Named(Named::Tab) if m.control() && !m.alt() => Some(Global::CycleTab {
             forward: !m.shift(),

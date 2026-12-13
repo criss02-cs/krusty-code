@@ -65,6 +65,8 @@ pub enum Pointer {
     Rest { pos: usize },
     /// Moved while a popup is shown: it must go.
     Moved,
+    /// Ctrl+click (Cmd on macOS) on char `pos`: go to its definition.
+    Definition { pos: usize },
 }
 
 pub struct EditorView<'a, Message> {
@@ -75,6 +77,8 @@ pub struct EditorView<'a, Message> {
     /// A popup (diagnostics, hover) anchored at a char of the document,
     /// drawn as an overlay above everything.
     popup: Option<(usize, Element<'a, Message, Theme, Renderer>)>,
+    /// When it changes, the view is centered on the primary cursor.
+    center: u64,
     /// Matches of this search are highlighted (only on the visible lines).
     search: Option<&'a Searcher>,
     /// Syntax highlighting, if the document has a language.
@@ -108,6 +112,12 @@ impl<'a, Message> EditorView<'a, Message> {
         self.popup = popup;
         self
     }
+
+    /// Centers the view on the cursor whenever `generation` changes.
+    pub fn center(mut self, generation: u64) -> Self {
+        self.center = generation;
+        self
+    }
 }
 
 pub fn editor_view<'a, Message>(
@@ -121,6 +131,7 @@ pub fn editor_view<'a, Message>(
         on_edit: Box::new(on_edit),
         on_pointer: None,
         popup: None,
+        center: 0,
         search: None,
         syntax: None,
         diagnostics: &[],
@@ -193,6 +204,8 @@ struct State {
     /// Where the mouse stopped over the text, since when, and whether
     /// `Pointer::Rest` was already sent for it.
     hover: Option<(Point, Instant, bool)>,
+    /// The last `center` generation applied.
+    centered: u64,
 }
 
 impl Default for State {
@@ -214,6 +227,7 @@ impl Default for State {
             doc_id: None,
             views: HashMap::new(),
             hover: None,
+            centered: 0,
         }
     }
 }
@@ -396,6 +410,16 @@ impl State {
         self.scroll = Vector::new(self.scroll.x.clamp(0.0, max_x), scroll_y);
     }
 
+    /// Puts the primary cursor's line in the middle of the view.
+    fn center_on_cursor(&mut self, doc: &Document, bounds: Rectangle) {
+        let Some(style) = self.style() else { return };
+        let line = doc.rope().char_to_line(doc.selection().primary().head);
+        let lh = style.line_height;
+        self.scroll.y = line as f32 * lh - ((bounds.height - lh) / 2.0).max(0.0);
+        // Horizontally: the minimum, as when following the cursor.
+        self.scroll_to_cursor(doc, bounds);
+    }
+
     /// Scrolls the minimum needed to show the primary cursor.
     fn scroll_to_cursor(&mut self, doc: &Document, bounds: Rectangle) {
         let Some(style) = self.style() else { return };
@@ -555,7 +579,12 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             Event::Window(window::Event::RedrawRequested(now)) => {
                 state.now = *now;
                 let seen = (self.doc.revision(), self.doc.selection().primary().head);
-                if state.last_seen != Some(seen) {
+                if state.centered != self.center {
+                    state.centered = self.center;
+                    state.center_on_cursor(self.doc, bounds);
+                    state.last_seen = Some(seen);
+                    state.blink_start = *now;
+                } else if state.last_seen != Some(seen) {
                     if state.last_seen.is_some() {
                         state.scroll_to_cursor(self.doc, bounds);
                     }
@@ -643,6 +672,16 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     Some(point) => {
                         state.is_focused = true;
                         let pos = state.pos_at(self.doc, bounds, point);
+                        // Ctrl+click: go to the definition.
+                        if keymap::primary(state.modifiers)
+                            && !state.modifiers.alt()
+                            && let Some(on_pointer) = &self.on_pointer
+                        {
+                            shell.publish(on_pointer(Pointer::Definition { pos }));
+                            shell.capture_event();
+                            shell.request_redraw();
+                            return;
+                        }
                         // Alt+click adds a cursor; it does not start a drag.
                         let command = if state.modifiers.alt() {
                             Command::AddCursor { pos }

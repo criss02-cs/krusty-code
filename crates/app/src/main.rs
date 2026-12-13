@@ -4,7 +4,9 @@
 
 mod diagnostics;
 mod dialog;
+mod goto;
 mod keymap;
+mod locations;
 mod lsp;
 mod modal;
 mod picker;
@@ -47,8 +49,8 @@ struct App {
     clipboard: Option<arboard::Clipboard>,
     /// The find/replace bar, when open. It works on the active document.
     search: Option<SearchBar>,
-    /// The fuzzy file picker (Ctrl+P), when open.
-    picker: Option<Picker>,
+    /// The fuzzy file picker (Ctrl+P) or another list in its overlay.
+    picker: Option<Overlay>,
     /// Lines per page as last reported by the editor (for commands from the bar).
     page_lines: usize,
     /// Tabs being closed one after the other, each asking about unsaved
@@ -69,6 +71,27 @@ struct App {
     diagnostics: diagnostics::Diagnostics,
     /// Diagnostics (and hover) at the mouse or the cursor.
     popup: Option<popup::Popup>,
+    /// Counter of tickets of LSP requests (see `goto::Ticket`).
+    generation: u64,
+    /// The go-to-definition waiting for its answer.
+    definition: Option<goto::Ticket>,
+    /// Bumped to center the view on the cursor (after a jump).
+    center: u64,
+}
+
+/// What the overlay of the picker shows.
+enum Overlay {
+    Files(Box<Picker>),
+    Locations(locations::List<goto::Jump>),
+}
+
+impl Overlay {
+    fn step(&mut self, down: bool) {
+        match self {
+            Self::Files(p) => p.step(down),
+            Self::Locations(l) => l.step(down),
+        }
+    }
 }
 
 struct DocSyntax {
@@ -103,6 +126,13 @@ enum Message {
     Pointer(widget::Pointer),
     Search(search_bar::Msg),
     Picker(picker::Msg),
+    Locations(locations::Msg),
+    /// The answer to a go-to-definition.
+    Definition(
+        goto::Ticket,
+        editor_lsp::Encoding,
+        Box<goto::DefinitionResult>,
+    ),
     /// A click outside the picker.
     ClosePicker,
     Tab(tabs::Msg),
@@ -148,6 +178,9 @@ impl App {
             lsp: lsp::Lsp::new(),
             diagnostics: diagnostics::Diagnostics::default(),
             popup: None,
+            generation: 0,
+            definition: None,
+            center: 0,
         }
     }
 
@@ -168,6 +201,7 @@ impl App {
             Message::Search(msg) => !matches!(msg, search_bar::Msg::Counted { .. }),
             Message::Picker(msg) => !matches!(msg, picker::Msg::Tick),
             Message::Edit(_)
+            | Message::Locations(_)
             | Message::Pointer(_)
             | Message::ClosePicker
             | Message::Tab(_)
@@ -177,6 +211,7 @@ impl App {
             | Message::FolderPicked(_)
             | Message::SavePicked { .. }
             | Message::Modal(_)
+            | Message::Definition(..)
             | Message::Parsed(..) => false,
             Message::Lsp(_) => false,
             Message::Status(_) => true,
@@ -221,7 +256,10 @@ impl App {
             }
             Message::Search(msg) => self.search_message(msg),
             Message::Picker(msg) => {
-                let chosen = self.picker.as_mut().and_then(|p| p.update(msg));
+                let chosen = match &mut self.picker {
+                    Some(Overlay::Files(picker)) => picker.update(msg),
+                    _ => None,
+                };
                 match chosen {
                     Some(path) => {
                         self.picker = None;
@@ -229,6 +267,22 @@ impl App {
                     }
                     None => Task::none(),
                 }
+            }
+            Message::Locations(msg) => {
+                let chosen = match &mut self.picker {
+                    Some(Overlay::Locations(list)) => list.update(msg),
+                    _ => None,
+                };
+                match chosen {
+                    Some(jump) => {
+                        self.picker = None;
+                        self.jump(jump)
+                    }
+                    None => Task::none(),
+                }
+            }
+            Message::Definition(ticket, encoding, result) => {
+                self.definition_result(ticket, encoding, *result)
             }
             Message::ClosePicker => self.close_picker(),
             Message::Tab(tabs::Msg::Activate(id)) => {
@@ -355,11 +409,11 @@ impl App {
             return self.dialog(task, Message::FolderPicked);
         }
         // While the picker is open its field has the keyboard.
-        if let Some(picker) = &mut self.picker {
+        if let Some(overlay) = &mut self.picker {
             match key {
                 Global::Escape | Global::Picker => return self.close_picker(),
                 Global::Arrow { down } => {
-                    picker.step(down);
+                    overlay.step(down);
                     return Task::none();
                 }
                 // Enter is the field's submit.
@@ -439,7 +493,7 @@ impl App {
                     .cloned()
                     .collect();
                 let (picker, task) = Picker::open(self.ws.root(), &recent);
-                self.picker = Some(picker);
+                self.picker = Some(Overlay::Files(Box::new(picker)));
                 Task::batch([
                     task.map(Message::Picker),
                     operation::focus(picker::INPUT_ID),
@@ -450,12 +504,21 @@ impl App {
                 self.goto_diagnostic(forward);
                 Task::none()
             }
+            Global::Definition => {
+                let head = self.doc().selection().primary().head;
+                self.goto_definition(head)
+            }
         }
     }
 
     fn pointer(&mut self, pointer: widget::Pointer) -> Task<Message> {
         match pointer {
             widget::Pointer::Moved => self.popup = None,
+            widget::Pointer::Definition { pos } => {
+                self.popup = None;
+                self.execute(Command::SetCursor { pos, extend: false });
+                return self.goto_definition(pos);
+            }
             widget::Pointer::Rest { pos } => {
                 let doc = self.ws.active_id();
                 let diagnostics = self.diagnostics.at(doc, pos);
@@ -738,6 +801,7 @@ impl App {
         let editor = widget::editor_view(self.ws.active_id(), doc, Message::Edit)
             .on_pointer(Message::Pointer)
             .popup(popup)
+            .center(self.center)
             .search(searcher)
             .diagnostics(self.diagnostics.of(self.ws.active_id()))
             .syntax(syntax, &self.theme);
@@ -751,8 +815,12 @@ impl App {
         let main = column![tabs::view(&self.ws).map(Message::Tab), bar, editor, status];
         // Always two layers: the editor keeps its state when the picker opens.
         let overlay: Element<'_, Message> = match &self.picker {
-            Some(picker) => {
-                let centered = container(opaque(picker.view().map(Message::Picker)))
+            Some(overlay) => {
+                let content = match overlay {
+                    Overlay::Files(picker) => picker.view().map(Message::Picker),
+                    Overlay::Locations(list) => list.view().map(Message::Locations),
+                };
+                let centered = container(opaque(content))
                     .center_x(iced::Length::Fill)
                     .padding(iced::Padding::ZERO.top(40))
                     .height(iced::Length::Fill);

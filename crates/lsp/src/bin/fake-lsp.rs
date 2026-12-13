@@ -6,6 +6,8 @@
 //!   server vero e a ogni modifica pubblica una diagnostica il cui messaggio
 //!   è il testo intero, con la versione;
 //! - `textDocument/hover`: risponde con la posizione ricevuta;
+//! - `textDocument/definition`: la riga 20 righe più sotto nello stesso file;
+//!   dalla prima riga due risultati (righe 11 e 26);
 //! - la notifica `test/crash` lo fa uscire con codice 3.
 
 use std::collections::HashMap;
@@ -43,10 +45,24 @@ async fn serve(utf8: bool) {
                         "capabilities": {
                             "positionEncoding": if utf8 { "utf-8" } else { "utf-16" },
                             "textDocumentSync": { "openClose": true, "change": 2, "save": {} },
-                            "hoverProvider": true
+                            "hoverProvider": true,
+                            "definitionProvider": true
                         }
                     }),
                     "textDocument/hover" => json!({ "contents": params["position"].to_string() }),
+                    "textDocument/definition" => {
+                        let uri = &params["textDocument"]["uri"];
+                        let line = params["position"]["line"].as_u64().unwrap_or(0);
+                        let at = |line: u64| {
+                            let p = json!({ "line": line, "character": 4 });
+                            json!({ "uri": uri, "range": { "start": p, "end": p } })
+                        };
+                        if line == 0 {
+                            json!([at(10), at(25)])
+                        } else {
+                            at(line + 20)
+                        }
+                    }
                     _ => Value::Null,
                 };
                 send(&mut out, jsonrpc::response(&id, &Ok(result))).await;
