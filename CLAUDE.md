@@ -304,6 +304,8 @@ dopo `SetForegroundWindow`.
   finestra; anche i tasti dell'utente possono arrivare all'editor durante il test.
 - Ctrl+Alt+frecce e Alt+click vanno inviati con `keybd_event`/`mouse_event`. Con
   `SendKeys` una stringa come `"^z^z"` è rifiutata ("non valida"): un `^x` per chiamata.
+  In `SendKeys` `+ ^ % ( ) { }` sono speciali (`{+}`, `{(}`...), e in PowerShell le
+  stringhe con `$1` vanno tra apici singoli, altrimenti `$1_x` sparisce come variabile.
 
 ## TODO e limiti noti
 Da fare quando serve (non sono stub nel codice):
@@ -338,10 +340,11 @@ Da fare quando serve (non sono stub nel codice):
   tasto nella barra costa una scansione completa (23 ms su 100.000 righe).
 - Testato solo su Windows; macOS e Linux, HiDPI e cambio di DPI non verificati.
 - M2 verificato a mano (Windows): Ctrl+Alt+↓, Ctrl+D, digitazione su più cursori,
-  undo, Esc; barra con Ctrl+F/Ctrl+H, contatore, Invio, regex con toggle,
-  Sostituisci tutto sul file da 100.000 righe (release). **Non** ancora a mano:
-  Maiusc+Invio, Esc che chiude la barra, undo dopo Sostituisci tutto nella UI (coperto
-  dai test del core), Alt+click, copia/incolla multipli negli appunti reali.
+  undo, Esc; Alt+click (aggiunge e toglie), copia/incolla multipli con gli appunti di
+  sistema (una riga per cursore, testo intero se il numero non coincide); barra con
+  Ctrl+F/Ctrl+H, ricerca incrementale, contatore, Invio/Maiusc+Invio con wrap, Esc che
+  chiude la barra e ridà il focus all'editor, regex con `${1}`, Sostituisci tutto
+  annullato da un solo Ctrl+Z, anche sul file da 100.000 righe (release).
 
 ### Agganci per le prossime milestone
 - **M3 tree-sitter**: lavora in byte (conversione dal rope). L'highlighting passerà
