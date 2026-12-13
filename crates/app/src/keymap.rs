@@ -83,6 +83,14 @@ pub enum Global {
     },
     /// Ctrl+Space: completion at the cursor.
     Complete,
+    /// Shift+Alt+F: format the document.
+    Format,
+}
+
+/// Shift+Alt+F (also on macOS, as in VS Code): an app key, never text.
+fn is_format(key: &Key, physical: Physical, m: Modifiers) -> bool {
+    m == Modifiers::SHIFT | Modifiers::ALT
+        && key.to_latin(physical).map(|c| c.to_ascii_lowercase()) == Some('f')
 }
 
 /// Back/forward in the history of positions: Alt+←/→, or on macOS (where
@@ -102,6 +110,9 @@ pub fn navigate(key: &Key, physical: Physical, m: Modifiers) -> Option<bool> {
 pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
     if let Some(back) = navigate(key, physical, m) {
         return Some(Global::Navigate { back });
+    }
+    if is_format(key, physical, m) {
+        return Some(Global::Format);
     }
     match key {
         Key::Named(Named::Escape) => Some(Global::Escape),
@@ -149,6 +160,9 @@ pub fn map(
 ) -> Option<Action> {
     if let Some(action) = shortcut(key, physical, modifiers) {
         return Some(action);
+    }
+    if is_format(key, physical, modifiers) {
+        return None;
     }
     edit_command(key, modifiers, text).map(Action::Edit)
 }
@@ -390,6 +404,9 @@ mod tests {
             Some(Global::Complete)
         );
         assert_eq!(map(&space, NO_CODE, Modifiers::CTRL, Some(" ")), None);
+        let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
+        assert_eq!(global(&ch("F"), NO_CODE, shift_alt), Some(Global::Format));
+        assert_eq!(map(&ch("F"), NO_CODE, shift_alt, Some("F")), None);
         assert_eq!(
             global(&named(Named::ArrowDown), NO_CODE, NONE),
             Some(Global::Arrow { down: true })

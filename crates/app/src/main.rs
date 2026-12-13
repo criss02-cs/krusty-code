@@ -5,6 +5,7 @@
 mod completion;
 mod diagnostics;
 mod dialog;
+mod format;
 mod goto;
 mod hover;
 mod keymap;
@@ -94,6 +95,8 @@ struct App {
     /// A word char was typed: the completion opens after a pause
     /// (generation, document).
     completion_delay: Option<(u64, DocId)>,
+    /// The formatting request waiting for its answer.
+    formatting: Option<format::Pending>,
 }
 
 /// What the overlay of the picker shows.
@@ -178,6 +181,8 @@ enum Message {
     Lsp(lsp::Msg),
     Status(status_bar::Msg),
     Completion(completion::Msg),
+    /// The edits of a formatting request (`None`: timed out).
+    Formatted(format::Pending, Box<format::FormatResult>),
 }
 
 impl App {
@@ -207,6 +212,7 @@ impl App {
             nav: nav::History::default(),
             completion: None,
             completion_delay: None,
+            formatting: None,
         }
     }
 
@@ -240,7 +246,8 @@ impl App {
             | Message::Modal(_)
             | Message::Definition(..)
             | Message::Hover(..)
-            | Message::Parsed(..) => false,
+            | Message::Parsed(..)
+            | Message::Formatted(..) => false,
             Message::Lsp(_) => false,
             Message::Status(_) => true,
             Message::Completion(msg) => matches!(msg, completion::Msg::Click(_)),
@@ -314,6 +321,7 @@ impl App {
                 self.hover_result(ticket, *result);
                 Task::none()
             }
+            Message::Formatted(pending, result) => self.formatted(pending, *result),
             Message::Definition(ticket, encoding, result) => {
                 self.definition_result(ticket, encoding, *result)
             }
@@ -532,6 +540,7 @@ impl App {
                 ])
             }
             Global::Complete => self.invoke_completion(),
+            Global::Format => self.format(),
             // Captured: the search field had the focus (it handles Esc).
             Global::Escape if status == event::Status::Captured => self.close_search(),
             Global::Escape if self.completion_visible() => {
@@ -790,6 +799,21 @@ impl App {
         if doc.buffer().path().is_none() {
             let task = dialog::save_file(self.ws.root());
             return self.dialog(task, move |path| Message::SavePicked { id, path, closing });
+        }
+        // Closing does not wait for the server.
+        if !closing && let Some(task) = self.format_before_save(id) {
+            return task;
+        }
+        self.save_now(id, closing)
+    }
+
+    /// Saves `id` to its file as it is.
+    fn save_now(&mut self, id: DocId, closing: bool) -> Task<Message> {
+        let Some(doc) = self.ws.get_mut(id) else {
+            return Task::none();
+        };
+        if doc.buffer().path().is_none() {
+            return Task::none();
         }
         let saved = doc.save();
         if saved.is_ok() {
