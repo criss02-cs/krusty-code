@@ -10,6 +10,7 @@ pub mod grapheme;
 pub mod history;
 pub mod line_ending;
 pub mod movement;
+pub mod save;
 pub mod selection;
 pub mod transaction;
 

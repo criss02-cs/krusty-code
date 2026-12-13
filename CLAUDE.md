@@ -33,7 +33,8 @@ cargo fmt --all
 Cargo.toml                 workspace (resolver 3, edition 2024, lint condivisi)
 crates/core  (editor-core) nessuna dipendenza di UI: ropey, unicode-segmentation,
                            unicode-width
-  buffer.rs       Buffer: Rope + path + LineEnding; open, save atomico
+  buffer.rs       Buffer: Rope + path + LineEnding; open, serializzazione
+  save.rs         salvataggio sicuro: symlink, permessi, fallback sul posto
   line_ending.rs  rilevamento LF/CRLF, normalizzazione
   grapheme.rs     confini di grafema su Rope, righe, colonne visive
   selection.rs    Range { anchor, head, horiz }, Selection
@@ -68,8 +69,19 @@ crates/app   (editor, bin) iced 0.14, arboard
 - File mancante → buffer vuoto legato a quel percorso (lo crea il primo salvataggio).
   File non UTF-8 o illeggibile → l'app esce con errore (non lo apre: salvarlo lo
   distruggerebbe).
-- Salvataggio atomico: `.<nome>.<pid>.tmp` nella stessa cartella → `sync_all` →
-  `rename` (su Windows sostituisce il file esistente). Il tmp viene rimosso se fallisce.
+- Salvataggio (`save.rs`): `.<nome>.<pid>.tmp` nella stessa cartella → `sync_all` →
+  `rename` sopra l'originale (su Windows sostituisce il file esistente); il tmp viene
+  rimosso se qualcosa fallisce. Prima del rename:
+  - i **symlink** sono risolti (anche relativi, catene e link pendenti, max 40 livelli):
+    si salva sul file reale e il link resta un link;
+  - si verifica che il file sia scrivibile aprendolo in scrittura senza troncarlo:
+    file in sola lettura o ACL che negano la scrittura → `PermissionDenied`, file intatto
+    (su Unix il rename riuscirebbe comunque, perché conta solo la cartella);
+  - i permessi dell'originale sono copiati sul tmp (Unix: modo completo, più
+    proprietario e gruppo con `chown`; Windows: solo l'attributo di sola lettura).
+  - **Fallback sul posto** (troncare e riscrivere il file, non atomico) quando il rename
+    romperebbe qualcosa: hard link su Unix (`nlink > 1`), oppure proprietario/gruppo
+    che non possiamo ripristinare (file di un altro utente in una cartella scrivibile).
 - `Selection`: range ordinati e disgiunti (normalizzati in `Selection::new`, che
   unisce le sovrapposizioni e conserva l'indice del primario). `Range::horiz` è la
   colonna desiderata, **per range** (pronta per il multi-cursore).
@@ -204,9 +216,15 @@ Da fare quando serve (non sono stub nel codice):
 - **Errori visibili nella UI**: apertura e salvataggio scrivono solo su stderr, che in
   release non si vede. Serve una barra di stato o un messaggio.
 - **Salva con nome**: un buffer senza percorso non si può salvare (errore su stderr).
-- **Salvataggio atomico e metadati**: il rename crea un file nuovo, quindi si perdono
-  permessi/ACL e un symlink viene sostituito da un file normale. Da gestire prima
-  dell'uso quotidiano su file di sistema o link.
+- **Salvataggio su Windows e metadati**: il rename crea un file nuovo, quindi si
+  perdono le ACL esplicite dell'originale (il file eredita quelle della cartella), gli
+  attributi nascosto/sistema, gli alternate data streams e la data di creazione.
+  La soluzione è `ReplaceFileW`, che però richiede FFI `unsafe` (oggi vietato da
+  `unsafe_code = "forbid"`) o una dipendenza che lo incapsuli: da decidere.
+- **Codice `cfg(unix)` di `save.rs` non verificato**: su questa macchina mancano sia il
+  target Linux (`rustup target add x86_64-unknown-linux-gnu`) sia Rust in WSL, quindi
+  `copy_metadata`/`needs_in_place` Unix e i test `unix_mode_is_preserved` e
+  `hard_links_stay_linked` non sono mai stati compilati né eseguiti.
 - File non UTF-8 (Latin-1, UTF-16) rifiutati; nessun rilevamento della codifica.
 - La colonna desiderata usa unicode-width (emoji = 2 celle), ma il font può disegnarle
   più strette: su/giù attraverso le emoji può spostarsi di poco.

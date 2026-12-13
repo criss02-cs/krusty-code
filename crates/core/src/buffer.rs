@@ -1,5 +1,5 @@
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use ropey::Rope;
@@ -43,36 +43,18 @@ impl Buffer {
     /// Saves to the bound path.
     pub fn save(&self) -> io::Result<()> {
         match &self.path {
-            Some(path) => self.write_atomic(path),
+            Some(path) => self.save_to(path),
             None => Err(io::Error::other("buffer has no file path")),
         }
     }
 
-    /// Writes to a temporary file in the same directory, then renames it over
-    /// `path`, so a crash never leaves a half-written file.
-    pub fn write_atomic(&self, path: &Path) -> io::Result<()> {
-        let dir = match path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-            _ => PathBuf::from("."),
-        };
-        let name = path
-            .file_name()
-            .ok_or_else(|| io::Error::other("invalid file path"))?;
-        let mut tmp_name = std::ffi::OsString::from(".");
-        tmp_name.push(name);
-        tmp_name.push(format!(".{}.tmp", std::process::id()));
-        let tmp = dir.join(tmp_name);
-
-        let result = self.write_to(&tmp).and_then(|()| fs::rename(&tmp, path));
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        result
+    /// Writes the buffer to `path` safely: see [`crate::save`].
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
+        crate::save::save(path, |w| self.write_content(w))
     }
 
-    fn write_to(&self, path: &Path) -> io::Result<()> {
-        let file = File::create(path)?;
-        let mut writer = BufWriter::new(file);
+    /// Text with the original line endings restored.
+    fn write_content(&self, writer: &mut dyn Write) -> io::Result<()> {
         let eol = self.line_ending.as_str();
         for chunk in self.rope.chunks() {
             if self.line_ending == LineEnding::Lf {
@@ -88,10 +70,8 @@ impl Buffer {
                 }
             }
         }
-        let file = writer.into_inner().map_err(|e| e.into_error())?;
-        file.sync_all()
+        Ok(())
     }
-
     pub fn rope(&self) -> &Rope {
         &self.rope
     }
