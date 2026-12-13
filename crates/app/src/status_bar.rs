@@ -30,27 +30,45 @@ fn label<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).size(SIZE).wrapping(text::Wrapping::None)
 }
 
+/// Longest message or server text shown (progress messages of
+/// rust-analyzer can be whole paths).
+const MAX_CHARS: usize = 90;
+
+fn shorten(s: &str) -> String {
+    match s.char_indices().nth(MAX_CHARS) {
+        Some((at, _)) => format!("{}…", &s[..at]),
+        None => s.to_owned(),
+    }
+}
+
 pub fn view(info: Info<'_>) -> Element<'_, Msg> {
-    let mut items = row![].spacing(14).align_y(Alignment::Center);
+    // Message and server text take what is left and are clipped: position,
+    // counts and language always stay visible.
+    let mut left = row![].spacing(14).align_y(Alignment::Center);
     if let Some(message) = info.message {
-        items = items.push(
-            button(label(message))
+        left = left.push(
+            button(label(shorten(message)))
                 .padding(0)
                 .style(button::text)
                 .on_press(Msg::DismissMessage),
         );
     }
-    items = items.push(space().width(Length::Fill));
+    left = left.push(space().width(Length::Fill));
+    let mut restart = None;
     if let Some(server) = info.server {
-        items = items.push(label(server.text));
-        if let Some(id) = server.restart {
-            items = items.push(
-                button(label("Riavvia"))
-                    .padding([0, 6])
-                    .style(button::secondary)
-                    .on_press(Msg::Restart(id)),
-            );
-        }
+        left = left.push(label(shorten(&server.text)));
+        restart = server.restart;
+    }
+    let mut items = row![container(left).width(Length::Fill).clip(true)]
+        .spacing(14)
+        .align_y(Alignment::Center);
+    if let Some(id) = restart {
+        items = items.push(
+            button(label("Riavvia"))
+                .padding([0, 6])
+                .style(button::secondary)
+                .on_press(Msg::Restart(id)),
+        );
     }
     let (errors, warnings) = info.counts;
     items = items.push(label(format!("✖ {errors}  ⚠ {warnings}")));
@@ -66,4 +84,18 @@ pub fn view(info: Info<'_>) -> Element<'_, Msg> {
             container::background(theme.extended_palette().background.weakest.color)
         })
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_texts_are_shortened() {
+        assert_eq!(shorten("breve"), "breve");
+        let long = "è".repeat(MAX_CHARS + 5);
+        let short = shorten(&long);
+        assert_eq!(short.chars().count(), MAX_CHARS + 1);
+        assert!(short.ends_with('…'));
+    }
 }

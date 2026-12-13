@@ -700,6 +700,13 @@ Da fare quando serve (non sono stub nel codice):
   durante i dialoghi, barra di ricerca che segue la tab attiva, highlighting e
   parentesi corrispondente, file da 12.000 righe in release, picker su questa repo e
   su 50.000 file (recenti, ↑/↓, Invio, click fuori).
+- M4a verificato a mano (Windows) con rust-analyzer 1.100.1 su questa repo: progresso
+  dell'indicizzazione nella barra di stato, hover con blocchi colorati, Ctrl+click
+  verso un altro file (vista centrata), Alt+← indietro, errore di sintassi pubblicato
+  e tolto mentre si scrive, errori di `cargo check` (che rust-analyzer lancia al
+  salvataggio: un nome inesistente compare solo dopo Ctrl+S) con F8 e tooltip.
+  rust-analyzer manda URI con l'unità minuscola (`file:///f:/...`): `uri::to_path`
+  li normalizza.
 - Nei test manuali SendKeys non produce `"` (e Maiusc+2 dà `@`): per inserire testo
   con simboli usare gli appunti e Ctrl+V. Nei campi dei dialoghi di sistema incollare
   i percorsi invece di digitarli (un carattere può andare perso).
