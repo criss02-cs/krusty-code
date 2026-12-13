@@ -63,10 +63,22 @@ impl Document {
 
     pub fn save(&mut self) -> io::Result<()> {
         self.buffer.save()?;
+        self.mark_saved();
+        Ok(())
+    }
+
+    /// Saves to `path` and binds the document to it (only if saving worked).
+    pub fn save_as(&mut self, path: PathBuf) -> io::Result<()> {
+        self.buffer.save_to(&path)?;
+        self.buffer.set_path(path);
+        self.mark_saved();
+        Ok(())
+    }
+
+    fn mark_saved(&mut self) {
         self.saved_state = self.history.state_id();
         // Typing after a save must not merge into the saved undo entry.
         self.history.break_group();
-        Ok(())
     }
 
     pub fn buffer(&self) -> &Buffer {

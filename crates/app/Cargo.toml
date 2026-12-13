@@ -8,6 +8,7 @@ license.workspace = true
 arboard = { version = "3.7.0", default-features = false } # solo testo: niente supporto immagini
 editor-core = { version = "0.1.0", path = "../core" }
 iced = { version = "0.14", features = ["advanced"] }
+rfd = "0.18"
 
 [lints]
 workspace = true

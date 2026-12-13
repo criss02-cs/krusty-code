@@ -4,11 +4,12 @@
 mod layout;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use editor_core::grapheme::{line_end, line_start, line_text};
-use editor_core::{Command, Document, Movement, Range, Searcher};
+use editor_core::{Command, DocId, Document, Movement, Range, Searcher};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{Layout, Limits, Node};
@@ -44,6 +45,7 @@ pub struct Edit {
 }
 
 pub struct EditorView<'a, Message> {
+    id: DocId,
     doc: &'a Document,
     on_edit: Box<dyn Fn(Edit) -> Message + 'a>,
     /// Matches of this search are highlighted (only on the visible lines).
@@ -58,10 +60,12 @@ impl<'a, Message> EditorView<'a, Message> {
 }
 
 pub fn editor_view<'a, Message>(
+    id: DocId,
     doc: &'a Document,
     on_edit: impl Fn(Edit) -> Message + 'a,
 ) -> EditorView<'a, Message> {
     EditorView {
+        id,
         doc,
         on_edit: Box::new(on_edit),
         search: None,
@@ -88,6 +92,11 @@ struct State {
     preedit: Option<input_method::Preedit>,
     /// Left button held after a click in the editor: moving extends the selection.
     is_dragging: bool,
+    /// The document shown: `scroll` and `last_seen` belong to it.
+    doc_id: Option<DocId>,
+    /// Scroll and `last_seen` of the other documents, restored when they
+    /// are shown again.
+    views: HashMap<DocId, (Vector, Option<(u64, usize)>)>,
 }
 
 impl Default for State {
@@ -105,6 +114,8 @@ impl Default for State {
             last_seen: None,
             preedit: None,
             is_dragging: false,
+            doc_id: None,
+            views: HashMap::new(),
         }
     }
 }
@@ -158,6 +169,20 @@ impl Focusable for State {
 impl State {
     fn style(&self) -> Option<&TextStyle> {
         self.style.as_ref()
+    }
+
+    /// Swaps the per-document view state when another document is shown.
+    fn show_doc(&mut self, id: DocId) {
+        if self.doc_id == Some(id) {
+            return;
+        }
+        if let Some(old) = self.doc_id {
+            self.views.insert(old, (self.scroll, self.last_seen));
+        }
+        (self.scroll, self.last_seen) = self.views.remove(&id).unwrap_or_default();
+        self.doc_id = Some(id);
+        self.is_dragging = false;
+        self.preedit = None;
     }
 
     /// Range of lines intersecting the viewport.
@@ -326,6 +351,8 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         if state.style.is_none() {
             state.style = Some(TextStyle::new(lock_fonts().raw(), FONT_SIZE));
         }
+        // `layout` runs after every rebuild of the view, before `update` and `draw`.
+        state.show_doc(self.id);
         Node::new(limits.max())
     }
 

@@ -48,17 +48,33 @@ pub enum Global {
     Find,
     FindReplace,
     Escape,
-    Enter { shift: bool },
+    Enter {
+        shift: bool,
+    },
+    /// Ctrl+Tab / Ctrl+Shift+Tab.
+    CycleTab {
+        forward: bool,
+    },
+    CloseTab,
+    NewFile,
+    OpenFile,
 }
 
 pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
     match key {
         Key::Named(Named::Escape) => Some(Global::Escape),
         Key::Named(Named::Enter) if !primary(m) => Some(Global::Enter { shift: m.shift() }),
+        // Ctrl+Tab on every platform (Cmd+Tab belongs to macOS).
+        Key::Named(Named::Tab) if m.control() && !m.alt() => Some(Global::CycleTab {
+            forward: !m.shift(),
+        }),
         _ if primary(m) && !(m.control() && m.alt()) => {
             match key.to_latin(physical)?.to_ascii_lowercase() {
                 'f' => Some(Global::Find),
                 'h' => Some(Global::FindReplace),
+                'w' => Some(Global::CloseTab),
+                'n' => Some(Global::NewFile),
+                'o' => Some(Global::OpenFile),
                 _ => None,
             }
         }
@@ -91,7 +107,10 @@ fn edit_command(key: &Key, modifiers: Modifiers, text: Option<&str>) -> Option<C
             Named::Enter => Some(Command::InsertNewline),
             Named::Backspace => Some(Command::DeleteBackward),
             Named::Delete => Some(Command::DeleteForward),
-            Named::Tab if !modifiers.shift() && !primary(modifiers) => Some(Command::InsertTab),
+            // Ctrl+Tab switches tabs (also on macOS, where Ctrl is not primary).
+            Named::Tab if !modifiers.shift() && !primary(modifiers) && !modifiers.control() => {
+                Some(Command::InsertTab)
+            }
             _ => movement(*named, modifiers).map(|movement| Command::Move {
                 movement,
                 extend: modifiers.shift(),
@@ -269,6 +288,15 @@ mod tests {
             global(&named(Named::Enter), NO_CODE, Modifiers::SHIFT),
             Some(Global::Enter { shift: true })
         );
+        let ctrl = Modifiers::CTRL;
+        assert_eq!(map(&named(Named::Tab), NO_CODE, ctrl, None), None);
+        assert_eq!(
+            global(&named(Named::Tab), NO_CODE, ctrl | Modifiers::SHIFT),
+            Some(Global::CycleTab { forward: false })
+        );
+        assert_eq!(global(&ch("w"), NO_CODE, primary), Some(Global::CloseTab));
+        assert_eq!(global(&ch("n"), NO_CODE, primary), Some(Global::NewFile));
+        assert_eq!(global(&ch("o"), NO_CODE, primary), Some(Global::OpenFile));
         // AltGr+E = € on Italian layouts: text, not a shortcut.
         let altgr = Modifiers::CTRL | Modifiers::ALT;
         let e = Physical::Code(Code::KeyE);

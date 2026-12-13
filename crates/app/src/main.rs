@@ -1,8 +1,10 @@
 // In release, no console window on Windows. Debug builds keep it for stderr.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dialog;
 mod keymap;
 mod search_bar;
+mod tabs;
 mod widget;
 
 use std::cell::Cell;
@@ -10,47 +12,102 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use editor_core::{Command, Ctx, Document};
+use editor_core::workspace::find_root;
+use editor_core::{Close, Command, Ctx, DocId, Document, Workspace};
 use iced::widget::{column, operation, space};
 use iced::{Element, Event, Subscription, Task, event, keyboard, window};
 use keymap::{Action, Global};
 use search_bar::SearchBar;
 
 struct App {
-    doc: Document,
+    ws: Workspace,
     /// None if the system clipboard is unavailable (copy/paste become no-ops).
     clipboard: Option<arboard::Clipboard>,
-    /// The find/replace bar, when open.
+    /// The find/replace bar, when open. It works on the active document.
     search: Option<SearchBar>,
     /// Lines per page as last reported by the editor (for commands from the bar).
     page_lines: usize,
+    /// Tabs being closed one after the other, each asking about unsaved
+    /// changes. While it is set other close requests are ignored.
+    closing: Option<Closing>,
+}
+
+#[derive(Debug)]
+struct Closing {
+    /// Still to close, in order.
+    queue: Vec<DocId>,
+    /// Quit once every tab in the queue is closed.
+    exit: bool,
 }
 
 #[derive(Debug, Clone)]
 enum Message {
     Edit(widget::Edit),
     Search(search_bar::Msg),
+    Tab(tabs::Msg),
     /// A key handled by the app wherever the focus is; the status says
     /// whether a widget (the search field, for Esc) already used it.
     Global(Global, event::Status),
+    /// The window's close button.
+    CloseWindow,
+    /// Ctrl+O dialog result.
+    OpenPicked(Option<PathBuf>),
+    /// "Save as" dialog result for `id`; `closing` if a close is waiting on it.
+    SavePicked {
+        id: DocId,
+        path: Option<PathBuf>,
+        closing: bool,
+    },
+    /// Answer to "save changes?" for the first tab of the close queue.
+    Confirmed(DocId, dialog::Answer),
+    /// A dialog with nothing to report back.
+    Nothing,
 }
 
 impl App {
+    fn new(ws: Workspace) -> Self {
+        Self {
+            ws,
+            clipboard: arboard::Clipboard::new()
+                .inspect_err(|e| eprintln!("editor: appunti non disponibili: {e}"))
+                .ok(),
+            search: None,
+            page_lines: 1,
+            closing: None,
+        }
+    }
+
+    fn doc(&self) -> &Document {
+        self.ws.active_doc()
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
-        let revision = self.doc.revision();
+        let before = (self.ws.active_id(), self.doc().revision());
         let task = match message {
             Message::Edit(edit) => {
                 self.page_lines = edit.page_lines;
-                self.edit(edit.action);
-                Task::none()
+                self.edit(edit.action)
             }
             Message::Search(msg) => self.search_message(msg),
+            Message::Tab(tabs::Msg::Activate(id)) => {
+                self.ws.activate(id);
+                operation::focus(widget::EDITOR_ID)
+            }
+            Message::Tab(tabs::Msg::Close(id)) => self.request_close(vec![id], false),
             Message::Global(key, status) => self.global(key, status),
+            Message::CloseWindow => self.request_close(self.ws.ids().collect(), true),
+            Message::OpenPicked(path) => match path {
+                Some(path) => self.open(path),
+                None => Task::none(),
+            },
+            Message::SavePicked { id, path, closing } => self.save_picked(id, path, closing),
+            Message::Confirmed(id, answer) => self.confirmed(id, answer),
+            Message::Nothing => Task::none(),
         };
-        // The text changed: the match count must be redone.
+        // Another document or a changed text: the match count must be redone.
         let recount = match &mut self.search {
-            Some(bar) if self.doc.revision() != revision => {
-                bar.recount(&self.doc).map(Message::Search)
+            Some(bar) if (self.ws.active_id(), self.ws.active_doc().revision()) != before => {
+                bar.recount(self.ws.active_doc()).map(Message::Search)
             }
             _ => Task::none(),
         };
@@ -67,8 +124,8 @@ impl App {
                         Task::none()
                     }
                     None => {
-                        let mut bar = SearchBar::new(&self.doc, replace);
-                        let task = bar.recount(&self.doc).map(Message::Search);
+                        let mut bar = SearchBar::new(self.ws.active_doc(), replace);
+                        let task = bar.recount(self.ws.active_doc()).map(Message::Search);
                         self.search = Some(bar);
                         task
                     }
@@ -81,7 +138,7 @@ impl App {
             }
             // Captured: the search field had the focus (it handles Esc).
             Global::Escape if status == event::Status::Captured => self.close_search(),
-            Global::Escape if self.doc.selection().ranges().len() > 1 => {
+            Global::Escape if self.doc().selection().ranges().len() > 1 => {
                 self.execute(Command::CollapseToPrimary);
                 Task::none()
             }
@@ -100,6 +157,26 @@ impl App {
                 }
             }
             Global::Enter { .. } => Task::none(),
+            Global::CycleTab { forward } => {
+                self.ws.cycle(forward);
+                Task::none()
+            }
+            Global::CloseTab => self.request_close(vec![self.ws.active_id()], false),
+            Global::NewFile => {
+                self.ws.new_untitled();
+                operation::focus(widget::EDITOR_ID)
+            }
+            Global::OpenFile => dialog::pick_file(self.ws.root()).map(Message::OpenPicked),
+        }
+    }
+
+    fn open(&mut self, path: PathBuf) -> Task<Message> {
+        match self.ws.open(&path) {
+            Ok(_) => operation::focus(widget::EDITOR_ID),
+            Err(e) => {
+                let msg = format!("Impossibile aprire {}:\n{e}", path.display());
+                dialog::error(msg).map(|()| Message::Nothing)
+            }
         }
     }
 
@@ -115,7 +192,7 @@ impl App {
             return Task::none();
         };
         let is_replace_one = matches!(msg, search_bar::Msg::ReplaceOne);
-        let outcome = bar.update(msg, &self.doc);
+        let outcome = bar.update(msg, self.ws.active_doc());
         let replaced = matches!(outcome.command, Some(Command::ReplaceRanges(_)));
         if let Some(command) = outcome.command {
             self.execute(command);
@@ -124,7 +201,7 @@ impl App {
         if is_replace_one
             && replaced
             && let Some(bar) = &mut self.search
-            && let Some(command) = bar.after_replace(&self.doc)
+            && let Some(command) = bar.after_replace(self.ws.active_doc())
         {
             self.execute(command);
         }
@@ -134,10 +211,10 @@ impl App {
         outcome.task.map(Message::Search)
     }
 
-    fn edit(&mut self, action: Action) {
+    fn edit(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::Edit(command) => self.execute(command),
-            Action::Save => self.save(),
+            Action::Save => return self.save(self.ws.active_id(), false),
             Action::Copy => {
                 self.copy();
             }
@@ -153,6 +230,7 @@ impl App {
                 }
             }
         }
+        Task::none()
     }
 
     fn execute(&mut self, command: Command) {
@@ -160,12 +238,12 @@ impl App {
             page_lines: self.page_lines,
             now: Instant::now(),
         };
-        self.doc.execute(command, &ctx);
+        self.ws.active_doc_mut().execute(command, &ctx);
     }
 
     /// Copies the selection; returns false if there was nothing to copy.
     fn copy(&mut self) -> bool {
-        let Some(text) = self.doc.copy_text() else {
+        let Some(text) = self.doc().copy_text() else {
             return false;
         };
         let Some(clipboard) = self.clipboard.as_mut() else {
@@ -180,78 +258,203 @@ impl App {
         }
     }
 
-    fn save(&mut self) {
-        // Errors only go to stderr for now: M1 has no status bar or dialogs.
-        if let Err(e) = self.doc.save() {
-            let name = self.doc.buffer().display_name();
-            eprintln!("editor: impossibile salvare {name}: {e}");
+    /// Saves `id`, asking for a path if it has none. With `closing`, the
+    /// close queue goes on once the document is saved.
+    fn save(&mut self, id: DocId, closing: bool) -> Task<Message> {
+        let Some(doc) = self.ws.get_mut(id) else {
+            return Task::none();
+        };
+        if doc.buffer().path().is_none() {
+            return dialog::save_file(self.ws.root()).map(move |path| Message::SavePicked {
+                id,
+                path,
+                closing,
+            });
+        }
+        match doc.save() {
+            Ok(()) if closing => self.close_next(),
+            Ok(()) => Task::none(),
+            Err(e) => self.save_failed(id, &e),
+        }
+    }
+
+    fn save_picked(&mut self, id: DocId, path: Option<PathBuf>, closing: bool) -> Task<Message> {
+        let (Some(path), Some(doc)) = (path, self.ws.get_mut(id)) else {
+            // "Save as" cancelled: so is the close.
+            self.closing = None;
+            return Task::none();
+        };
+        match doc.save_as(path.clone()) {
+            Ok(()) => {
+                self.ws.touch_recent(path);
+                if closing {
+                    self.close_next()
+                } else {
+                    Task::none()
+                }
+            }
+            Err(e) => self.save_failed(id, &e),
+        }
+    }
+
+    /// Reports a failed save; a pending close is cancelled.
+    fn save_failed(&mut self, id: DocId, e: &std::io::Error) -> Task<Message> {
+        self.closing = None;
+        let name = self
+            .ws
+            .get(id)
+            .map_or_else(String::new, |d| d.buffer().display_name());
+        eprintln!("editor: impossibile salvare {name}: {e}");
+        dialog::error(format!("Impossibile salvare {name}:\n{e}")).map(|()| Message::Nothing)
+    }
+
+    /// Closes `ids` in order, asking about unsaved changes; with `exit`,
+    /// quits at the end.
+    fn request_close(&mut self, ids: Vec<DocId>, exit: bool) -> Task<Message> {
+        if self.closing.is_some() {
+            return Task::none();
+        }
+        self.closing = Some(Closing { queue: ids, exit });
+        self.close_next()
+    }
+
+    /// Closes the queued tabs up to the first with unsaved changes, and asks
+    /// about that one.
+    fn close_next(&mut self) -> Task<Message> {
+        let Some(closing) = &mut self.closing else {
+            return Task::none();
+        };
+        while let Some(&id) = closing.queue.first() {
+            // Quitting closes nothing until every question has been answered:
+            // "Annulla" must leave all tabs open.
+            let outcome = if closing.exit {
+                match self.ws.get(id) {
+                    Some(doc) if doc.is_modified() => Close::NeedsConfirmation,
+                    _ => Close::Closed,
+                }
+            } else {
+                self.ws.close(id)
+            };
+            match outcome {
+                Close::Closed | Close::NotFound => {
+                    closing.queue.remove(0);
+                }
+                Close::NeedsConfirmation => {
+                    self.ws.activate(id);
+                    let name = self.ws.active_doc().buffer().display_name();
+                    return dialog::confirm_close(&name).map(move |a| Message::Confirmed(id, a));
+                }
+            }
+        }
+        let exit = closing.exit;
+        self.closing = None;
+        if exit {
+            iced::exit()
+        } else {
+            operation::focus(widget::EDITOR_ID)
+        }
+    }
+
+    fn confirmed(&mut self, id: DocId, answer: dialog::Answer) -> Task<Message> {
+        match answer {
+            dialog::Answer::Save => self.save(id, true),
+            dialog::Answer::Discard => {
+                match &mut self.closing {
+                    Some(closing) if closing.exit => {
+                        closing.queue.retain(|&queued| queued != id);
+                    }
+                    _ => {
+                        self.ws.force_close(id);
+                    }
+                }
+                self.close_next()
+            }
+            dialog::Answer::Cancel => {
+                self.closing = None;
+                Task::none()
+            }
         }
     }
 
     fn view(&self) -> Element<'_, Message> {
+        let doc = self.doc();
         let searcher = self.search.as_ref().and_then(SearchBar::searcher);
-        let editor = widget::editor_view(&self.doc, Message::Edit).search(searcher);
-        // Always two children: the editor keeps its state (scroll) when the
-        // bar opens or closes.
+        let editor = widget::editor_view(self.ws.active_id(), doc, Message::Edit).search(searcher);
+        // Always the same children: the editor keeps its state (scroll) when
+        // the bar opens or closes.
         let bar: Element<'_, Message> = match &self.search {
-            Some(bar) => bar.view(&self.doc).map(Message::Search),
+            Some(bar) => bar.view(doc).map(Message::Search),
             None => space().height(0).into(),
         };
-        column![bar, editor].into()
+        column![tabs::view(&self.ws).map(Message::Tab), bar, editor].into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        event::listen_with(global_key)
+        event::listen_with(global_event)
     }
 
     fn title(&self) -> String {
-        let dirty = if self.doc.is_modified() { " ●" } else { "" };
-        format!("{}{dirty} — editor", self.doc.buffer().display_name())
+        let doc = self.doc();
+        let dirty = if doc.is_modified() { " ●" } else { "" };
+        // The workspace folder, like other editors ("main.rs — editor").
+        let root = self
+            .ws
+            .root()
+            .file_name()
+            .map_or_else(|| "editor".to_owned(), |n| n.to_string_lossy().into_owned());
+        format!("{}{dirty} — {root}", doc.buffer().display_name())
     }
 }
 
-fn global_key(event: Event, status: event::Status, _window: window::Id) -> Option<Message> {
-    let Event::Keyboard(keyboard::Event::KeyPressed {
-        key,
-        physical_key,
-        modifiers,
-        ..
-    }) = event
-    else {
-        return None;
+fn global_event(event: Event, status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        Event::Window(window::Event::CloseRequested) => Some(Message::CloseWindow),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            ..
+        }) => keymap::global(&key, physical_key, modifiers).map(|g| Message::Global(g, status)),
+        _ => None,
+    }
+}
+
+/// The workspace for the command line: `editor <folder>`, `editor <file>`
+/// (rooted at its git repository or folder) or `editor` (current folder).
+fn workspace_from_args() -> Result<Workspace, String> {
+    let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
+        return Ok(Workspace::new("."));
     };
-    keymap::global(&key, physical_key, modifiers).map(|g| Message::Global(g, status))
+    if path.is_dir() {
+        return Ok(Workspace::new(&path));
+    }
+    let mut ws = Workspace::new(find_root(&path));
+    ws.open(&path)
+        .map_err(|e| format!("impossibile aprire {}: {e}", path.display()))?;
+    Ok(ws)
 }
 
 fn main() -> ExitCode {
-    let doc = match std::env::args_os().nth(1).map(PathBuf::from) {
-        Some(path) => match Document::open(&path) {
-            Ok(doc) => doc,
-            Err(e) => {
-                eprintln!("editor: impossibile aprire {}: {e}", path.display());
-                return ExitCode::FAILURE;
-            }
-        },
-        None => Document::default(),
+    let ws = match workspace_from_args() {
+        Ok(ws) => ws,
+        Err(e) => {
+            eprintln!("editor: {e}");
+            return ExitCode::FAILURE;
+        }
     };
 
-    // `boot` must be `Fn`: hand the already-loaded document over once.
-    let doc = Cell::new(Some(doc));
+    // `boot` must be `Fn`: hand the already-loaded workspace over once.
+    let ws = Cell::new(Some(ws));
     let result = iced::application(
-        move || App {
-            doc: doc.take().unwrap_or_default(),
-            clipboard: arboard::Clipboard::new()
-                .inspect_err(|e| eprintln!("editor: appunti non disponibili: {e}"))
-                .ok(),
-            search: None,
-            page_lines: 1,
-        },
+        move || App::new(ws.take().unwrap_or_else(|| Workspace::new("."))),
         App::update,
         App::view,
     )
     .title(App::title)
     .subscription(App::subscription)
     .window_size((1000.0, 720.0))
+    // The close button asks about unsaved changes first.
+    .exit_on_close_request(false)
     .run();
 
     match result {
