@@ -8,7 +8,7 @@
 
 use ropey::Rope;
 
-use crate::transaction::{Assoc, Transaction};
+use crate::transaction::{AppliedTxn, Assoc, Transaction};
 
 /// Oltre questo numero di modifiche una transazione diventa una sola
 /// modifica che le copre tutte (sostituisci tutto con migliaia di occorrenze).
@@ -76,34 +76,49 @@ impl Transaction {
             .collect()
     }
 
-    /// Applies `self` to `rope` and returns its edits: one per change, or a
-    /// single edit spanning all of them when there are more than
-    /// [`MAX_FINE_EDITS`].
+    /// Applies `self` to `rope` and returns its edits (see
+    /// [`AppliedTxn::byte_edits`]).
     pub fn apply_with_edits(&self, rope: &mut Rope) -> Vec<ByteEdit> {
-        let changes = self.changes();
-        let (Some(first), Some(last)) = (changes.first(), changes.last()) else {
-            return Vec::new();
-        };
-        if changes.len() <= MAX_FINE_EDITS {
-            let edits = self.byte_edits(rope);
-            self.apply(rope);
-            return edits;
-        }
-        let old_end = last.at + last.deleted.chars().count();
-        let (start_byte, start_point) = position(rope, first.at);
-        let (old_end_byte, old_end_point) = position(rope, old_end);
+        let before = rope.clone();
         self.apply(rope);
-        // The end of the last change, after it: past its inserted text.
-        let (new_end_byte, new_end_point) = position(rope, self.map_pos(old_end, Assoc::After));
-        vec![ByteEdit {
-            start_byte,
-            old_end_byte,
-            new_end_byte,
-            start_point,
-            old_end_point,
-            new_end_point,
-        }]
+        edits_between(self, &before, rope)
     }
+}
+
+impl AppliedTxn {
+    /// One edit per change, from the last to the first, or a single edit
+    /// spanning all of them when there are more than [`MAX_FINE_EDITS`].
+    pub fn byte_edits(&self) -> Vec<ByteEdit> {
+        edits_between(&self.txn, &self.before, &self.after)
+    }
+}
+
+/// The edits of every applied transaction, in order.
+pub fn byte_edits(applied: &[AppliedTxn]) -> Vec<ByteEdit> {
+    applied.iter().flat_map(AppliedTxn::byte_edits).collect()
+}
+
+fn edits_between(txn: &Transaction, before: &Rope, after: &Rope) -> Vec<ByteEdit> {
+    let changes = txn.changes();
+    let (Some(first), Some(last)) = (changes.first(), changes.last()) else {
+        return Vec::new();
+    };
+    if changes.len() <= MAX_FINE_EDITS {
+        return txn.byte_edits(before);
+    }
+    let old_end = last.at + last.deleted.chars().count();
+    let (start_byte, start_point) = position(before, first.at);
+    let (old_end_byte, old_end_point) = position(before, old_end);
+    // The end of the last change, after it: past its inserted text.
+    let (new_end_byte, new_end_point) = position(after, txn.map_pos(old_end, Assoc::After));
+    vec![ByteEdit {
+        start_byte,
+        old_end_byte,
+        new_end_byte,
+        start_point,
+        old_end_point,
+        new_end_point,
+    }]
 }
 
 #[cfg(test)]

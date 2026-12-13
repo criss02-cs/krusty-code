@@ -28,6 +28,16 @@ pub enum Assoc {
     After,
 }
 
+/// Una transazione applicata a un documento, con il testo prima e dopo
+/// (cloni O(1) del rope). La consumano syntax (`ByteEdit`), LSP
+/// (`didChange`) e chi mappa posizioni (diagnostiche, cronologia).
+#[derive(Debug, Clone)]
+pub struct AppliedTxn {
+    pub before: Rope,
+    pub after: Rope,
+    pub txn: Transaction,
+}
+
 /// Insieme atomico di modifiche. Le `Change` sono ordinate, disgiunte e
 /// espresse nelle coordinate del documento *prima* della transazione.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

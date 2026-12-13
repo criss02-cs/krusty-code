@@ -4,6 +4,7 @@
 
 use std::time::Instant;
 
+use editor_core::byte_edit::byte_edits;
 use editor_core::ropey::Rope;
 use editor_core::{Command, Ctx, Document, Range, Selection};
 use tree_sitter::Node;
@@ -25,7 +26,7 @@ impl Fixture {
     fn new(lang: &str, text: &str) -> Self {
         let lang = by_name(lang).unwrap();
         let mut doc = Document::from_text(text);
-        doc.track_edits();
+        doc.track_changes();
         let mut syntax = Syntax::new(lang).unwrap();
         assert!(syntax.parse(doc.rope(), None));
         Self { lang, doc, syntax }
@@ -37,7 +38,7 @@ impl Fixture {
             now: Instant::now(),
         };
         self.doc.execute(cmd, &ctx);
-        self.syntax.edit(&self.doc.take_edits());
+        self.syntax.edit(&byte_edits(&self.doc.take_changes()));
         self
     }
 

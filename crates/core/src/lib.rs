@@ -26,5 +26,5 @@ pub use movement::Movement;
 pub use ropey;
 pub use search::{SearchQuery, Searcher};
 pub use selection::{Range, Selection};
-pub use transaction::Transaction;
+pub use transaction::{AppliedTxn, Transaction};
 pub use workspace::{Close, DocId, Workspace};

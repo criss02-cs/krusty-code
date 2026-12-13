@@ -265,17 +265,17 @@ impl App {
                     .and_then(language::for_path)
                     .and_then(Syntax::new);
                 if syntax.is_some() {
-                    doc.track_edits();
+                    doc.track_changes();
                 }
                 // Edits made before this syntax existed are in its first parse.
-                doc.take_edits();
+                doc.take_changes();
                 self.syntaxes
                     .entry(id)
                     .insert_entry(DocSyntax { path, syntax })
                     .into_mut()
             }
         };
-        let edits = doc.take_edits();
+        let edits = editor_core::byte_edit::byte_edits(&doc.take_changes());
         let Some(syntax) = &mut entry.syntax else {
             return Task::none();
         };

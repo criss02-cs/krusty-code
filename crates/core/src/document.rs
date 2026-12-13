@@ -5,14 +5,13 @@ use std::time::Instant;
 use ropey::Rope;
 
 use crate::buffer::Buffer;
-use crate::byte_edit::ByteEdit;
 use crate::command::Command;
 use crate::grapheme::{next_grapheme_boundary, prev_grapheme_boundary};
 use crate::history::{EditKind, History};
 use crate::movement::{self, Movement};
 use crate::search::{SearchQuery, Searcher};
 use crate::selection::{Range, Selection};
-use crate::transaction::{Assoc, Transaction};
+use crate::transaction::{AppliedTxn, Assoc, Transaction};
 
 /// Testo inserito da Tab (configurabile in futuro).
 pub const TAB_TEXT: &str = "    ";
@@ -35,9 +34,9 @@ pub struct Document {
     saved_state: u64,
     /// Incrementata a ogni modifica del testo (per le cache della UI).
     revision: u64,
-    /// Modifiche in byte non ancora lette con `take_edits`; `None` se
-    /// nessuno le segue (vedi `track_edits`).
-    edits: Option<Vec<ByteEdit>>,
+    /// Transazioni applicate non ancora lette con `take_changes`; `None`
+    /// se nessuno le segue (vedi `track_changes`).
+    changes: Option<Vec<AppliedTxn>>,
 }
 
 impl Default for Document {
@@ -54,7 +53,7 @@ impl Document {
             history: History::default(),
             saved_state: 0,
             revision: 0,
-            edits: None,
+            changes: None,
         }
     }
 
@@ -103,14 +102,22 @@ impl Document {
     }
 
     /// From now on every change of the text (edits, undo, redo) is recorded
-    /// as [`ByteEdit`]s, in the order they apply, for [`Self::take_edits`].
-    pub fn track_edits(&mut self) {
-        self.edits.get_or_insert_with(Vec::new);
+    /// as an [`AppliedTxn`], in the order they apply, for
+    /// [`Self::take_changes`].
+    pub fn track_changes(&mut self) {
+        self.changes.get_or_insert_with(Vec::new);
     }
 
-    /// The edits recorded since the last call (empty unless tracking).
-    pub fn take_edits(&mut self) -> Vec<ByteEdit> {
-        self.edits.as_mut().map(std::mem::take).unwrap_or_default()
+    pub fn is_tracking_changes(&self) -> bool {
+        self.changes.is_some()
+    }
+
+    /// The transactions applied since the last call (empty unless tracking).
+    pub fn take_changes(&mut self) -> Vec<AppliedTxn> {
+        self.changes
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     pub fn is_modified(&self) -> bool {
@@ -174,14 +181,14 @@ impl Document {
                 });
             }
             Command::Undo => {
-                let (buffer, edits) = (&mut self.buffer, &mut self.edits);
-                if let Some(sel) = self.history.undo_with(|t| apply(buffer, edits, t)) {
+                let (buffer, changes) = (&mut self.buffer, &mut self.changes);
+                if let Some(sel) = self.history.undo_with(|t| apply(buffer, changes, t)) {
                     self.after_history(sel);
                 }
             }
             Command::Redo => {
-                let (buffer, edits) = (&mut self.buffer, &mut self.edits);
-                if let Some(sel) = self.history.redo_with(|t| apply(buffer, edits, t)) {
+                let (buffer, changes) = (&mut self.buffer, &mut self.changes);
+                if let Some(sel) = self.history.redo_with(|t| apply(buffer, changes, t)) {
                     self.after_history(sel);
                 }
             }
@@ -345,7 +352,7 @@ impl Document {
         if txn.is_empty() {
             return;
         }
-        apply(&mut self.buffer, &mut self.edits, &txn);
+        apply(&mut self.buffer, &mut self.changes, &txn);
         self.selection = before.map(&txn);
         self.history.break_group();
         self.history
@@ -441,7 +448,7 @@ impl Document {
             .into_iter()
             .map(|p| Range::point(txn.map_pos(p, Assoc::After)))
             .collect();
-        apply(&mut self.buffer, &mut self.edits, &txn);
+        apply(&mut self.buffer, &mut self.changes, &txn);
         self.selection = Selection::new(ranges, before.primary_index());
         self.history
             .record(txn, before, self.selection.clone(), kind, now);
@@ -449,13 +456,20 @@ impl Document {
     }
 }
 
-/// The only place where the text changes: applies `txn`, recording its
-/// edits if someone tracks them.
-fn apply(buffer: &mut Buffer, edits: &mut Option<Vec<ByteEdit>>, txn: &Transaction) {
-    match edits {
-        Some(edits) => edits.extend(txn.apply_with_edits(buffer.rope_mut())),
-        None => txn.apply(buffer.rope_mut()),
-    }
+/// The only place where the text changes: applies `txn`, recording it if
+/// someone tracks the changes.
+fn apply(buffer: &mut Buffer, changes: &mut Option<Vec<AppliedTxn>>, txn: &Transaction) {
+    let Some(changes) = changes else {
+        txn.apply(buffer.rope_mut());
+        return;
+    };
+    let before = buffer.rope().clone();
+    txn.apply(buffer.rope_mut());
+    changes.push(AppliedTxn {
+        before,
+        after: buffer.rope().clone(),
+        txn: txn.clone(),
+    });
 }
 
 /// Clipboard and IME text may carry CR/CRLF: the buffer only holds `\n`.
@@ -956,7 +970,7 @@ mod tests {
     #[test]
     fn tracked_edits_follow_edits_undo_and_redo() {
         let mut t = T::new("aé\n😀b\n");
-        t.doc.track_edits();
+        t.doc.track_changes();
         set_sel(&mut t, vec![Range::point(1), Range::point(4)], 1);
         // One transaction per step (the pause keeps undo entries apart), so
         // the replay can find each inserted text in the final one.
@@ -977,11 +991,11 @@ mod tests {
         for cmd in steps {
             let before = t.text();
             t.wait(2000).run(cmd);
-            let edits = t.doc.take_edits();
+            let edits = crate::byte_edit::byte_edits(&t.doc.take_changes());
             assert!(!edits.is_empty());
             crate::byte_edit::tests::replay(&before, &t.text(), &edits);
         }
         assert_eq!(t.text(), "aé\n😀b\n");
-        assert!(t.doc.take_edits().is_empty());
+        assert!(t.doc.take_changes().is_empty());
     }
 }

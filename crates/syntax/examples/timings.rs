@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use editor_core::byte_edit::byte_edits;
 use editor_core::{Command, Ctx, Document};
 use editor_syntax::Syntax;
 use editor_syntax::language::by_name;
@@ -21,7 +22,7 @@ fn main() {
         text += &source;
     }
     let mut doc = Document::from_text(&text);
-    doc.track_edits();
+    doc.track_changes();
     println!("righe: {}", doc.rope().len_lines());
 
     let lang = by_name("Rust").expect("rust");
@@ -56,7 +57,7 @@ fn main() {
         };
         doc.execute(cmd, &ctx);
         let t = Instant::now();
-        syntax.edit(&doc.take_edits());
+        syntax.edit(&byte_edits(&doc.take_changes()));
         assert!(syntax.parse(doc.rope(), None));
         let p = t.elapsed();
         let line = doc.rope().char_to_line(doc.selection().primary().head);
@@ -89,7 +90,7 @@ fn main() {
     );
     doc.execute(Command::InsertText("\"".into()), &ctx);
     let t = Instant::now();
-    syntax.edit(&doc.take_edits());
+    syntax.edit(&byte_edits(&doc.take_changes()));
     syntax.parse(doc.rope(), None);
     println!("parse dopo un \" a metà file: {:?}", t.elapsed());
 }
