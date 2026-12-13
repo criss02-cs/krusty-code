@@ -69,14 +69,25 @@ pub enum Pointer {
     Definition { pos: usize },
 }
 
+/// A popup anchored at a char of the document, drawn as an overlay above
+/// everything: diagnostics and hover, signature help (above the line),
+/// completion and rename (below it).
+pub struct Popup<'a, Message> {
+    pub anchor: usize,
+    /// Below the anchor's line if there is room (otherwise above), or the
+    /// other way round.
+    pub below: bool,
+    pub content: Element<'a, Message, Theme, Renderer>,
+}
+
 pub struct EditorView<'a, Message> {
     id: DocId,
     doc: &'a Document,
     on_edit: Box<dyn Fn(Edit) -> Message + 'a>,
     on_pointer: Option<Box<dyn Fn(Pointer) -> Message + 'a>>,
-    /// A popup (diagnostics, hover) anchored at a char of the document,
-    /// drawn as an overlay above everything.
-    popup: Option<(usize, Element<'a, Message, Theme, Renderer>)>,
+    /// Popups, each with its own tree: a popup with state (the rename
+    /// field) must keep its place in the list while it is open.
+    popups: Vec<Popup<'a, Message>>,
     /// When it changes, the view is centered on the primary cursor.
     center: u64,
     /// Matches of this search are highlighted (only on the visible lines).
@@ -108,8 +119,8 @@ impl<'a, Message> EditorView<'a, Message> {
         self
     }
 
-    pub fn popup(mut self, popup: Option<(usize, Element<'a, Message, Theme, Renderer>)>) -> Self {
-        self.popup = popup;
+    pub fn popups(mut self, popups: Vec<Popup<'a, Message>>) -> Self {
+        self.popups = popups;
         self
     }
 
@@ -130,7 +141,7 @@ pub fn editor_view<'a, Message>(
         doc,
         on_edit: Box::new(on_edit),
         on_pointer: None,
-        popup: None,
+        popups: Vec::new(),
         center: 0,
         search: None,
         syntax: None,
@@ -507,14 +518,11 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
     }
 
     fn children(&self) -> Vec<Tree> {
-        self.popup
-            .iter()
-            .map(|(_, element)| Tree::new(element))
-            .collect()
+        self.popups.iter().map(|p| Tree::new(&p.content)).collect()
     }
 
     fn diff(&self, tree: &mut Tree) {
-        let popups: Vec<_> = self.popup.iter().map(|(_, e)| e.as_widget()).collect();
+        let popups: Vec<_> = self.popups.iter().map(|p| p.content.as_widget()).collect();
         tree.diff_children(&popups);
     }
 
@@ -526,16 +534,25 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         _viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        let (anchor, element) = self.popup.as_mut()?;
         let state = tree.state.downcast_ref::<State>();
         let line_height = state.style()?.line_height;
-        let at = state.char_point(self.doc, layout.bounds(), *anchor)? + translation;
-        Some(overlay::Element::new(Box::new(Popup {
-            element,
-            tree: tree.children.first_mut()?,
-            at,
-            line_height,
-        })))
+        let bounds = layout.bounds();
+        let children: Vec<_> = self
+            .popups
+            .iter_mut()
+            .zip(&mut tree.children)
+            .filter_map(|(popup, tree)| {
+                let at = state.char_point(self.doc, bounds, popup.anchor)? + translation;
+                Some(overlay::Element::new(Box::new(PopupOverlay {
+                    element: &mut popup.content,
+                    tree,
+                    at,
+                    below: popup.below,
+                    line_height,
+                })))
+            })
+            .collect();
+        (!children.is_empty()).then(|| overlay::Group::with_children(children).overlay())
     }
 
     fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, limits: &Limits) -> Node {
@@ -715,7 +732,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 if !moved {
                     return;
                 }
-                if let (Some(_), Some(on_pointer)) = (&self.popup, &self.on_pointer) {
+                if let (false, Some(on_pointer)) = (self.popups.is_empty(), &self.on_pointer) {
                     shell.publish(on_pointer(Pointer::Moved));
                 }
                 let geo = Geometry::new(bounds, style, self.doc.rope().len_lines());
@@ -727,7 +744,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 }
             }
             Event::Mouse(mouse::Event::CursorLeft) => {
-                if let (Some(_), Some(on_pointer)) = (&self.popup, &self.on_pointer) {
+                if let (false, Some(on_pointer)) = (self.popups.is_empty(), &self.on_pointer) {
                     shell.publish(on_pointer(Pointer::Moved));
                 }
                 state.hover = None;
@@ -1121,17 +1138,19 @@ fn visible_ranges(ranges: &[Range], start: usize, end: usize) -> &[Range] {
     &ranges[lo..hi]
 }
 
-/// The popup of the editor: above the anchor's line if there is room,
-/// otherwise below it, kept inside the window.
-struct Popup<'a, 'b, Message> {
+/// A popup of the editor on its side of the anchor's line if there is
+/// room, otherwise on the other, kept inside the window. Clicks and the
+/// wheel over it stay in it: the editor keeps the focus.
+struct PopupOverlay<'a, 'b, Message> {
     element: &'b mut Element<'a, Message, Theme, Renderer>,
     tree: &'b mut Tree,
     /// Top-left of the anchor char.
     at: Point,
+    below: bool,
     line_height: f32,
 }
 
-impl<Message> overlay::Overlay<Message, Theme, Renderer> for Popup<'_, '_, Message> {
+impl<Message> overlay::Overlay<Message, Theme, Renderer> for PopupOverlay<'_, '_, Message> {
     fn layout(&mut self, renderer: &Renderer, bounds: Size) -> Node {
         let max = Size::new(
             POPUP_MAX.width.min(bounds.width - 8.0).max(0.0),
@@ -1143,10 +1162,12 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for Popup<'_, '_, Messa
                 .layout(self.tree, renderer, &Limits::new(Size::ZERO, max));
         let size = node.size();
         let above = self.at.y - size.height - 2.0;
-        let y = if above >= 0.0 {
-            above
-        } else {
-            (self.at.y + self.line_height + 2.0).min(bounds.height - size.height)
+        let below = self.at.y + self.line_height + 2.0;
+        let fits_below = below + size.height <= bounds.height;
+        let y = match (self.below, fits_below, above >= 0.0) {
+            (true, true, _) | (false, true, false) => below,
+            (false, _, true) | (true, false, true) => above,
+            _ => bounds.height - size.height,
         };
         let x = self.at.x.min(bounds.width - size.width - 4.0).max(4.0);
         node.move_to(Point::new(x, y.max(0.0)))
@@ -1169,6 +1190,56 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for Popup<'_, '_, Messa
             cursor,
             &layout.bounds(),
         );
+    }
+
+    fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        self.element
+            .as_widget_mut()
+            .operate(self.tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let bounds = layout.bounds();
+        self.element.as_widget_mut().update(
+            self.tree, event, layout, cursor, renderer, clipboard, shell, &bounds,
+        );
+        let over = cursor.is_over(bounds);
+        if over
+            && matches!(
+                event,
+                Event::Mouse(
+                    mouse::Event::ButtonPressed(_)
+                        | mouse::Event::ButtonReleased(_)
+                        | mouse::Event::WheelScrolled { .. }
+                )
+            )
+        {
+            shell.capture_event();
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        if !cursor.is_over(layout.bounds()) {
+            return mouse::Interaction::None;
+        }
+        let bounds = layout.bounds();
+        self.element
+            .as_widget()
+            .mouse_interaction(self.tree, layout, cursor, &bounds, renderer)
+            .max(mouse::Interaction::Idle)
     }
 }
 

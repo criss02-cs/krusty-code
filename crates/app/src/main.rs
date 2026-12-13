@@ -855,14 +855,20 @@ impl App {
             .syntaxes
             .get(&self.ws.active_id())
             .and_then(|s| s.syntax.as_ref());
-        let popup = self
+        let popups: Vec<widget::Popup<'_, Message>> = self
             .popup
             .as_ref()
             .filter(|p| p.doc == self.ws.active_id() && !p.is_empty())
-            .map(|p| (p.anchor, p.view()));
+            .map(|p| widget::Popup {
+                anchor: p.anchor,
+                below: false,
+                content: p.view(),
+            })
+            .into_iter()
+            .collect();
         let editor = widget::editor_view(self.ws.active_id(), doc, Message::Edit)
             .on_pointer(Message::Pointer)
-            .popup(popup)
+            .popups(popups)
             .center(self.center)
             .search(searcher)
             .diagnostics(self.diagnostics.of(self.ws.active_id()))
