@@ -6,7 +6,9 @@ piccolo Zed/Lapce). Si lavora per milestone.
 - **M1 (fatto):** un buffer, un cursore lato UI: apertura da riga di comando, rendering
   con gutter e scroll, movimento, editing, selezione, undo/redo raggruppato, salvataggio
   atomico, clipboard. Fluido su file da 100.000 righe.
-- M2: multi-cursore, cerca/sostituisci · M3: tree-sitter, più buffer, fuzzy file
+- **M2 (fatto):** multi-cursore (Alt+click, Ctrl+Alt+↑/↓, Ctrl+D, Ctrl+Shift+L, Esc),
+  copia/incolla per cursore, barra cerca/sostituisci (Ctrl+F/Ctrl+H) con regex e gruppi.
+- M3: tree-sitter, più buffer, fuzzy file
   picker (`nucleo`) · M4: client LSP (`positionEncoding: utf-8`) · M5: split, albero
   dei file, terminale integrato, git gutter, temi.
 
@@ -41,12 +43,15 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, unicode-segmentation
   selection.rs    Range { anchor, head, horiz }, Selection
   transaction.rs  Change, Transaction (apply, invert, map_pos), Assoc
   history.rs      undo/redo con raggruppamento, EditKind, state_id
-  movement.rs     Movement e move_head (grafemi, parole, righe, pagine)
+  movement.rs     Movement e move_head (grafemi, parole, righe, pagine), word_at
+  search.rs       SearchQuery, Searcher: ricerca riga per riga sul rope (regex)
   command.rs      enum Command
   document.rs     Document::execute: unico punto con logica di editing
 crates/app   (editor, bin) iced 0.14, arboard
-  main.rs         App (Document + clipboard), Message, update/view/title
-  keymap.rs       tasti → Action; unico punto per il modificatore primario
+  main.rs         App (Document, appunti, barra di ricerca), Message, update/view,
+                  subscription per i tasti globali
+  keymap.rs       tasti → Action / Global; unico punto per il modificatore primario
+  search_bar.rs   barra cerca/sostituisci (widget iced normali), conteggio asincrono
   widget/mod.rs   EditorView: widget custom (disegno, input, scroll, IME)
   widget/layout.rs TextStyle (font, metriche), LineLayout, LineCache
 ```
@@ -87,14 +92,26 @@ crates/app   (editor, bin) iced 0.14, arboard
   - **Fallback sul posto** (troncare e riscrivere il file, non atomico) quando il rename
     romperebbe qualcosa: hard link su Unix (`nlink > 1`), oppure proprietario/gruppo
     che non possiamo ripristinare (file di un altro utente in una cartella scrivibile).
-- `Selection`: range ordinati e disgiunti (normalizzati in `Selection::new`, che
-  unisce le sovrapposizioni e conserva l'indice del primario). `Range::horiz` è la
-  colonna desiderata, **per range** (pronta per il multi-cursore).
+- `Selection`: range ordinati e disgiunti, normalizzati in `Selection::new` dopo ogni
+  comando: si uniscono i range che si **sovrappongono o si toccano** (anche due
+  selezioni non vuote adiacenti) e i cursori nella stessa posizione; resta primario
+  quello che contiene il primario di prima. `Range::horiz` è la colonna desiderata,
+  per range. `with_primary(r)` aggiunge un range e lo rende primario.
 - `Transaction`: `Vec<Change { at, deleted, inserted }>`, ordinati e disgiunti, in
   coordinate del documento **prima** della transazione; si applicano dall'ultimo al
   primo. `deleted` è salvato per rendere `invert` banale. `map_pos(pos, Assoc)` sposta
   posizioni attraverso una transazione (cursori, futuri marker/diagnostiche).
   `Transaction::replace` taglia i range sovrapposti o fuori dal testo.
+  Più modifiche possono iniziare nello stesso punto (inserimenti puri, poi al più una
+  cancellazione): `map_pos` con `Before` finisce prima di tutte, con `After` dopo
+  tutto il testo inserito lì.
+- **Multi-cursore senza offset a mano**: `Document::edit(kind, f)` chiama
+  `f(rope, indice, range)` per ogni range sul testo **prima** della modifica, costruisce
+  **una** transazione con tutte le modifiche, la applica una volta e rimette un cursore
+  dopo ogni sostituzione con `map_pos(fine, After)`. Per modifiche non legate ai cursori
+  (sostituisci) `Selection::map(&txn)`: estremo sinistro `After`, destro `Before`, così
+  il testo inserito ai bordi non allarga la selezione; un range dentro un'occorrenza
+  sostituita diventa un cursore dopo di essa.
 - `History`: due stack di `Entry { txns: Vec<Transaction>, sel_before, sel_after, id }`.
   Raggruppare = accodare una transazione alla voce corrente, **non** comporle (niente
   algebra di composizione da mantenere). L'undo applica le inverse in ordine inverso.
@@ -106,9 +123,41 @@ crates/app   (editor, bin) iced 0.14, arboard
   confrontato con quello salvato. Ogni accodamento assegna un **id nuovo**, altrimenti
   digitare dopo un salvataggio dentro lo stesso gruppo non risulterebbe modificato.
   Annullare fino al punto di salvataggio toglie il `●`.
-- `Document::execute(Command, &Ctx)`: tutti i comandi passano di qui; `edit()` costruisce
-  la transazione per ogni range e mette un cursore dopo ogni sostituzione.
+- `Document::execute(Command, &Ctx)`: tutti i comandi passano di qui.
   `Document::revision()` cresce a ogni modifica del testo (per la UI).
+- Un comando = una transazione = una voce di undo (salvo raggruppamento della
+  digitazione): l'undo ripristina il testo su tutti i cursori e le selezioni di prima.
+
+### Ricerca (`search.rs`)
+- Una sola `regex::Regex` per tutte le modalità: testo normale con `regex::escape`,
+  maiuscole/minuscole con `case_insensitive` (case folding Unicode semplice).
+- Si cerca **riga per riga** senza il `\n` finale: `rope.line(i)` → `Cow<str>` (presa
+  in prestito se la riga sta in un chunk, copiata solo se ne attraversa due). Mai una
+  `String` dell'intero file. Byte → char contando i char della riga in modo incrementale.
+- Quindi un'occorrenza non attraversa mai un fine riga, e le query con `\n` non
+  trovano niente. Le occorrenze vuote (`^`, `a*`) sono ignorate.
+- Parola intera = filtro a posteriori: l'occorrenza non deve continuare una parola
+  (stesse classi di Ctrl+←/→, lettere accentate comprese) su nessuno dei due lati.
+  Se un'occorrenza è scartata si riprova un char dopo, non dalla sua fine.
+- API: `find_in_lines` (righe visibili), `find_all(is_cancelled)` (controlla ogni 1024
+  righe), `find_next(pos, forward)` con wrap, `replace_edits`/`replace_all_edits` con
+  `Captures::expand` (`$1`, `${nome}`; in modalità normale il testo è letterale).
+- Tempi su 100.000 righe (release): righe visibili 15–40 µs, `find_all` 23–32 ms,
+  `find_next` ≤ 23 ms (nessun risultato), sostituisci tutto con 500.000 occorrenze 290 ms.
+
+### Multi-cursore: comandi
+- `AddCursor { pos }` (Alt+click): aggiunge un cursore primario; su un range esistente
+  lo toglie (mai l'ultimo).
+- `AddCursorVertical { down }` (Ctrl+Alt+↑/↓, Cmd+Alt su macOS): un cursore sulla riga
+  sopra il range più alto / sotto il più basso, con la colonna desiderata.
+- `SelectNextOccurrence` (Ctrl+D): cursore vuoto → seleziona la parola (`word_at`);
+  altrimenti cerca il testo del primario dopo il primario, con wrap, saltando quelle già
+  selezionate. Ricerca esatta (maiuscole, non parola intera). `SelectAllOccurrences`
+  (Ctrl+Shift+L): tutte. Selezioni su più righe: niente.
+- `CollapseToPrimary` (Esc), `SetSelection` (ricerca), `ReplaceRanges` (sostituisci).
+- `Paste(text)`: se il testo ha tante righe quanti i range (più di uno) una riga per
+  cursore, altrimenti tutto su ognuno; un `\n` finale in più è tollerato.
+  `copy_text()` = una riga per range (vuota per i cursori), `None` se tutto è vuoto.
 
 ### Comportamenti scelti
 - Home "intelligente": primo carattere non blank, poi colonna 0 (alterna).
@@ -134,7 +183,7 @@ span = highlighting), senza riscrivere finestra, eventi, focus, IME e clipboard 
 servirebbe con winit + wgpu + glyphon. Da riconsiderare solo se servirà un rendering che
 iced non permette.
 
-### Flusso
+### Flusso e focus
 1. `EditorView` è costruito in `view(&self)` con `&Document` (sola lettura) e una
    callback `Fn(Edit) -> Message`.
 2. Gli eventi diventano `keymap::Action` (`Edit(Command)`, `Save`, `Copy`, `Cut`,
@@ -143,18 +192,50 @@ iced non permette.
    **Nessuna logica di editing nel widget.**
 4. Al `RedrawRequested` successivo, se `(revision, head primario)` è cambiato, lo
    scroll segue il cursore e il lampeggio riparte.
+5. `view` è sempre `column![barra o space(0), editor]`: con due figli fissi l'editor
+   conserva il suo stato (scroll) quando la barra si apre o si chiude.
+- Focus: `EditorView::operate` registra lo stato come `Focusable` con `EDITOR_ID`, così
+  `widget::operation::focus(id)` sposta il focus tra editor e campi della barra
+  (toglie il focus agli altri). Un click fuori dall'editor lo toglie comunque.
+- **Tasti globali** (`keymap::global`): Ctrl+F, Ctrl+H, Esc, Invio. L'editor non li
+  cattura (Invio sì: inserisce un a capo); arrivano all'app con
+  `event::listen_with`, che riceve anche lo `Status`:
+  - Esc `Captured` = l'ha usato il `text_input` della ricerca (che lo cattura e perde il
+    focus) → chiude la barra e ridà il focus all'editor. Esc `Ignored` = editor: con più
+    cursori `CollapseToPrimary`, altrimenti chiude la barra.
+  - Invio `Ignored` con la barra aperta = dal campo di ricerca (che non ha `on_submit`)
+    → successiva, Maiusc+Invio precedente. Il campo sostituisci ha `on_submit` =
+    Sostituisci.
+
+### Barra di ricerca (`search_bar.rs`)
+- Evidenziazione: il widget riceve `Option<&Searcher>` e chiama `find_in_lines` sulle
+  sole righe visibili a ogni `draw` (microsecondi: nessuna cache).
+- Ricerca incrementale: a ogni modifica della query si seleziona la prima occorrenza da
+  `origin` (inizio della selezione all'apertura, poi l'ultima occorrenza raggiunta).
+  Aprendo la barra la query parte dal testo selezionato, se è su una riga.
+- Contatore: `recount` clona il rope (O(1)) e lancia `find_all` in un thread; il
+  risultato torna con `Task::perform` su un `oneshot`. Una generazione in un
+  `AtomicU64` annulla i conteggi superati; il risultato vale solo per la `revision` con
+  cui è partito ("…" finché non arriva). "i di N" con ricerca binaria del primario
+  nella lista. L'app ricalcola dopo ogni messaggio che cambia la `revision`.
+- Sostituisci: se il primario è un'occorrenza la sostituisce (`ReplaceRanges` con una
+  modifica) e seleziona la successiva, altrimenti va solo alla successiva.
+  Sostituisci tutto: `replace_all_edits` → una transazione, un undo.
 
 ### Widget (`widget/mod.rs`)
 - Stato in `tree::State`: `TextStyle` (inizializzato in `layout`, il primo metodo con
   `&mut Tree`), `RefCell<LineCache>`, scroll in pixel logici, modificatori, focus del
   widget e della finestra, lampeggio, trascinamento, preedit IME.
 - Disegno: solo le righe visibili (`visible_lines`). Per ogni riga un `fill_raw` del
-  testo e uno del numero nel gutter. Selezioni, riga corrente e cursore sono quad.
+  testo e uno del numero nel gutter. Occorrenze, selezioni, righe dei cursori e
+  cursori sono quad. I range visibili si trovano con due ricerche binarie
+  (`visible_ranges`: range ordinati e disgiunti), anche con migliaia di cursori.
   Posizioni arrotondate al pixel (altrimenti i glifi sfocano).
 - `Geometry`: gutter (cifre del numero di righe, minimo 3, + 3 colonne), area testo,
   `origin_x` (mezza colonna di margine dopo il gutter).
 - Click → `pos_at` (hit-test con `Buffer::hit` → byte → char) → `SetCursor`; il
-  trascinamento estende con `SetCursor { extend: true }`.
+  trascinamento estende con `SetCursor { extend: true }` (e torna a un solo range).
+  Alt+click → `AddCursor`, senza trascinamento.
 - PageUp/PageDown spostano anche la vista di una pagina, prima di pubblicare il comando.
 - Rotella: `Lines` × 3 righe (winit su Windows manda 1.0 per tacca), Shift+rotella =
   orizzontale.
@@ -181,7 +262,10 @@ iced non permette.
   tasto Z anche con layout non latini.
 - AltGr su Windows arriva come Ctrl+Alt e deve produrre testo (es. `[` = AltGr+è sulla
   tastiera italiana): è scorciatoia solo Ctrl **senza** Alt, o Cmd.
-- Scorciatoie: Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, Ctrl+S, Ctrl+C/X/V.
+- Ctrl+Alt non è mai una scorciatoia con lettere (AltGr+E = € deve scrivere); fanno
+  eccezione Ctrl+Alt+↑/↓, che non producono testo.
+- Scorciatoie: Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, Ctrl+S, Ctrl+C/X/V, Ctrl+D, Ctrl+Shift+L,
+  Ctrl+Alt+↑/↓; globali (app) Ctrl+F, Ctrl+H, Esc, Invio.
 
 ### Varie
 - `arboard` senza feature di default (solo testo, niente crate `image`). Su Linux
@@ -215,6 +299,11 @@ per i file grandi la build release. Su Windows l'app si può pilotare da PowerSh
 `SendKeys`/`SendInput` (tastiera), `mouse_event` (click, trascinamento, rotella) e
 `Graphics.CopyFromScreen` sul rettangolo client della finestra per gli screenshot,
 dopo `SetForegroundWindow`.
+- Controllare `GetForegroundWindow() == hwnd` prima di ogni tasto: se l'utente sta
+  usando il PC Windows rifiuta il primo piano e i tasti finirebbero in un'altra
+  finestra; anche i tasti dell'utente possono arrivare all'editor durante il test.
+- Ctrl+Alt+frecce e Alt+click vanno inviati con `keybd_event`/`mouse_event`. Con
+  `SendKeys` una stringa come `"^z^z"` è rifiutata ("non valida"): un `^x` per chiamata.
 
 ## TODO e limiti noti
 Da fare quando serve (non sono stub nel codice):
@@ -237,17 +326,29 @@ Da fare quando serve (non sono stub nel codice):
   `String` a ogni frame o movimento; lo shaping è di tutta la riga.
 - Nessun doppio/triplo click (parola/riga), Ctrl+A, Ctrl+Backspace, Shift+Tab,
   copia della riga intera senza selezione: non erano nel perimetro.
+- Ricerca: niente occorrenze su più righe (servirebbe `regex-automata` con un cursore
+  sui chunk del rope), occorrenze vuote ignorate, nessuna ricerca su più file.
+- Le selezioni che si toccano si uniscono: Ctrl+Shift+L su `a` in `aaaa` dà **una**
+  selezione `0..4` (VS Code le terrebbe separate).
+- Ctrl+D è sempre esatto (maiuscole, non parola intera); non usa le opzioni della barra.
+- Il trascinamento con il mouse riduce a un solo range; niente Alt+trascinamento
+  (selezione a colonna).
+- Su Linux alcuni window manager usano Alt+click per spostare le finestre.
+- `find_next` è sincrono: con una query senza risultati su un file molto grande ogni
+  tasto nella barra costa una scansione completa (23 ms su 100.000 righe).
 - Testato solo su Windows; macOS e Linux, HiDPI e cambio di DPI non verificati.
+- M2 verificato a mano (Windows): Ctrl+Alt+↓, Ctrl+D, digitazione su più cursori,
+  undo, Esc; barra con Ctrl+F/Ctrl+H, contatore, Invio, regex con toggle,
+  Sostituisci tutto sul file da 100.000 righe (release). **Non** ancora a mano:
+  Maiusc+Invio, Esc che chiude la barra, undo dopo Sostituisci tutto nella UI (coperto
+  dai test del core), Alt+click, copia/incolla multipli negli appunti reali.
 
 ### Agganci per le prossime milestone
-- **M2 multi-cursore**: selezioni, transazioni, `map_pos`, history e `horiz` sono già
-  multi-range, e il widget disegna tutte le selezioni. Mancano: disegnare un cursore per
-  range (oggi solo il primario), `SetCursor` che oggi riduce a un range, comandi per
-  aggiungere cursori, e scroll che segue il primario (già così).
 - **M3 tree-sitter**: lavora in byte (conversione dal rope). L'highlighting passerà
   attributi per span a `TextStyle::shape` (`set_rich_text`); la chiave di `LineCache`
-  dovrà includere gli span, non solo il testo. Più buffer: `App` oggi ha un solo
-  `Document`.
+  dovrà includere gli span, non solo il testo. L'evidenziazione delle occorrenze
+  resta fatta di quad sotto il testo. Più buffer: `App` oggi ha un solo `Document`
+  (e una sola barra di ricerca, che andrà legata al documento attivo).
 - **M4 LSP utf-8**: posizioni = (riga, byte nella riga), da convertire con
   `line_to_byte`/`byte_to_char`. Le modifiche in arrivo diventano `Transaction`.
 
