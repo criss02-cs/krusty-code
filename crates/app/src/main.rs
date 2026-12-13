@@ -8,6 +8,8 @@ use std::time::Instant;
 
 use editor_core::{Ctx, Document};
 use iced::Element;
+use keymap::Action;
+use widget::Edit;
 
 struct App {
     doc: Document,
@@ -21,13 +23,24 @@ enum Message {
 impl App {
     fn update(&mut self, message: Message) {
         match message {
-            Message::Edit(edit) => self.doc.execute(
-                edit.command,
-                &Ctx {
-                    page_lines: edit.page_lines,
-                    now: Instant::now(),
-                },
-            ),
+            Message::Edit(Edit { action, page_lines }) => match action {
+                Action::Edit(command) => self.doc.execute(
+                    command,
+                    &Ctx {
+                        page_lines,
+                        now: Instant::now(),
+                    },
+                ),
+                Action::Save => self.save(),
+            },
+        }
+    }
+
+    fn save(&mut self) {
+        // Errors only go to stderr for now: M1 has no status bar or dialogs.
+        if let Err(e) = self.doc.save() {
+            let name = self.doc.buffer().display_name();
+            eprintln!("editor: impossibile salvare {name}: {e}");
         }
     }
 

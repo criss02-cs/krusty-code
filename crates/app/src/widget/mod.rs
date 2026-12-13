@@ -19,7 +19,7 @@ use iced::{
     Color, Element, Event, Length, Point, Rectangle, Size, Theme, Vector, keyboard, window,
 };
 
-use crate::keymap;
+use crate::keymap::{self, Action};
 use layout::{LineCache, TextStyle, lock_fonts};
 
 type Renderer = iced::Renderer;
@@ -32,10 +32,10 @@ const CURSOR_WIDTH: f32 = 2.0;
 /// Colonne di margine lasciate a destra/sinistra del cursore nello scroll.
 const SCROLL_MARGIN_COLS: f32 = 4.0;
 
-/// Un comando per il documento, con il contesto che solo la vista conosce.
+/// Un'azione richiesta dall'utente, con il contesto che solo la vista conosce.
 #[derive(Debug, Clone)]
 pub struct Edit {
-    pub command: Command,
+    pub action: Action,
     pub page_lines: usize,
 }
 
@@ -266,12 +266,12 @@ impl<Message> EditorView<'_, Message> {
         &self,
         shell: &mut Shell<'_, Message>,
         state: &mut State,
-        command: Command,
+        action: impl Into<Action>,
         height: f32,
     ) {
         state.blink_start = Instant::now();
         shell.publish((self.on_edit)(Edit {
-            command,
+            action: action.into(),
             page_lines: state.page_lines(height),
         }));
         shell.capture_event();
@@ -374,21 +374,21 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 text,
                 ..
             }) if state.is_focused => {
-                let Some(command) = keymap::map(key, *physical_key, *modifiers, text.as_deref())
+                let Some(action) = keymap::map(key, *physical_key, *modifiers, text.as_deref())
                 else {
                     return;
                 };
                 // PageUp/PageDown also move the view by a page, like most editors.
-                if let Command::Move {
+                if let Action::Edit(Command::Move {
                     movement: m @ (Movement::PageUp | Movement::PageDown),
                     ..
-                } = command
+                }) = action
                 {
                     let delta = state.page_lines(bounds.height) as f32 * line_height;
                     state.scroll.y += if m == Movement::PageUp { -delta } else { delta };
                     state.clamp_scroll(self.doc, bounds);
                 }
-                self.publish(shell, state, command, bounds.height);
+                self.publish(shell, state, action, bounds.height);
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 match cursor.position_over(bounds) {
