@@ -73,7 +73,8 @@ grandi (le dipendenze sono già ottimizzate anche in dev, `opt-level = 2`).
 
 ## Limiti noti (M1)
 - Emoji inviate come tasti sintetici (`SendInput`/SendKeys con coppie di surrogati,
-  `VK_PACKET`): winit le scarta (`text: None`). Incollate dagli appunti funzionano.
+  `VK_PACKET`): winit le scarta (`text: None`). Il pannello emoji di Windows (Win+.)
+  passa dall'IME e funziona (verificato a mano), come l'incolla dagli appunti.
 - La colonna desiderata usa unicode-width (emoji = 2 celle), ma il font può disegnarle
   più strette: su/giù attraverso emoji può sembrare spostato di poco.
 - Gli errori di apertura e salvataggio vanno su stderr; un buffer senza nome non si
