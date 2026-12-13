@@ -9,6 +9,8 @@ arboard = { version = "3.7.0", default-features = false } # solo testo: niente s
 editor-core = { version = "0.1.0", path = "../core" }
 editor-syntax = { version = "0.1.0", path = "../syntax" }
 iced = { version = "0.14", features = ["advanced"] }
+ignore = "0.4"
+nucleo = "0.5"
 rfd = "0.18"
 
 [lints]

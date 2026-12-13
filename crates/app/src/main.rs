@@ -3,6 +3,7 @@
 
 mod dialog;
 mod keymap;
+mod picker;
 mod search_bar;
 mod tabs;
 mod theme;
@@ -19,9 +20,10 @@ use editor_core::workspace::find_root;
 use editor_core::{Close, Command, Ctx, DocId, Document, Workspace};
 use editor_syntax::{Parsed, Syntax, language};
 use iced::futures::channel::oneshot;
-use iced::widget::{column, operation, space};
+use iced::widget::{column, container, mouse_area, opaque, operation, space, stack};
 use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
 use keymap::{Action, Global};
+use picker::Picker;
 use search_bar::SearchBar;
 use theme::SyntaxTheme;
 
@@ -37,6 +39,8 @@ struct App {
     clipboard: Option<arboard::Clipboard>,
     /// The find/replace bar, when open. It works on the active document.
     search: Option<SearchBar>,
+    /// The fuzzy file picker (Ctrl+P), when open.
+    picker: Option<Picker>,
     /// Lines per page as last reported by the editor (for commands from the bar).
     page_lines: usize,
     /// Tabs being closed one after the other, each asking about unsaved
@@ -76,6 +80,9 @@ struct Closing {
 enum Message {
     Edit(widget::Edit),
     Search(search_bar::Msg),
+    Picker(picker::Msg),
+    /// A click outside the picker.
+    ClosePicker,
     Tab(tabs::Msg),
     /// A key handled by the app wherever the focus is; the status says
     /// whether a widget (the search field, for Esc) already used it.
@@ -106,6 +113,7 @@ impl App {
                 .inspect_err(|e| eprintln!("editor: appunti non disponibili: {e}"))
                 .ok(),
             search: None,
+            picker: None,
             page_lines: 1,
             closing: None,
             syntaxes: HashMap::new(),
@@ -125,6 +133,17 @@ impl App {
                 self.edit(edit.action)
             }
             Message::Search(msg) => self.search_message(msg),
+            Message::Picker(msg) => {
+                let chosen = self.picker.as_mut().and_then(|p| p.update(msg));
+                match chosen {
+                    Some(path) => {
+                        self.picker = None;
+                        self.open(path)
+                    }
+                    None => Task::none(),
+                }
+            }
+            Message::ClosePicker => self.close_picker(),
             Message::Tab(tabs::Msg::Activate(id)) => {
                 self.ws.activate(id);
                 operation::focus(widget::EDITOR_ID)
@@ -207,6 +226,19 @@ impl App {
     }
 
     fn global(&mut self, key: Global, status: event::Status) -> Task<Message> {
+        // While the picker is open its field has the keyboard.
+        if let Some(picker) = &mut self.picker {
+            match key {
+                Global::Escape | Global::Picker => return self.close_picker(),
+                Global::Arrow { down } => {
+                    picker.step(down);
+                    return Task::none();
+                }
+                // Enter is the field's submit.
+                Global::Enter { .. } => return Task::none(),
+                _ => {}
+            }
+        }
         match key {
             Global::Find | Global::FindReplace => {
                 let replace = key == Global::FindReplace;
@@ -259,7 +291,33 @@ impl App {
                 operation::focus(widget::EDITOR_ID)
             }
             Global::OpenFile => dialog::pick_file(self.ws.root()).map(Message::OpenPicked),
+            Global::Picker => {
+                // The active file is not offered: Ctrl+P, Enter goes back to
+                // the previous one.
+                let active = self.doc().buffer().path();
+                let recent: Vec<PathBuf> = self
+                    .ws
+                    .recent()
+                    .iter()
+                    .filter(|p| Some(p.as_path()) != active)
+                    .cloned()
+                    .collect();
+                let (picker, task) = Picker::open(self.ws.root(), &recent);
+                self.picker = Some(picker);
+                Task::batch([
+                    task.map(Message::Picker),
+                    operation::focus(picker::INPUT_ID),
+                ])
+            }
+            Global::Arrow { .. } => Task::none(),
         }
+    }
+
+    fn close_picker(&mut self) -> Task<Message> {
+        if self.picker.take().is_none() {
+            return Task::none();
+        }
+        operation::focus(widget::EDITOR_ID)
     }
 
     fn open(&mut self, path: PathBuf) -> Task<Message> {
@@ -484,7 +542,20 @@ impl App {
             Some(bar) => bar.view(doc).map(Message::Search),
             None => space().height(0).into(),
         };
-        column![tabs::view(&self.ws).map(Message::Tab), bar, editor].into()
+        let main = column![tabs::view(&self.ws).map(Message::Tab), bar, editor];
+        // Always two layers: the editor keeps its state when the picker opens.
+        let overlay: Element<'_, Message> = match &self.picker {
+            Some(picker) => {
+                let centered = container(opaque(picker.view().map(Message::Picker)))
+                    .center_x(iced::Length::Fill)
+                    .padding(iced::Padding::ZERO.top(40))
+                    .height(iced::Length::Fill);
+                // Clicks outside the picker close it and never reach the editor.
+                opaque(mouse_area(centered).on_press(Message::ClosePicker))
+            }
+            None => space().into(),
+        };
+        stack![main, overlay].into()
     }
 
     fn subscription(&self) -> Subscription<Message> {

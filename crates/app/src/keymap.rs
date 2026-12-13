@@ -58,12 +58,23 @@ pub enum Global {
     CloseTab,
     NewFile,
     OpenFile,
+    /// Ctrl+P: fuzzy file picker.
+    Picker,
+    /// ↑/↓ without modifiers (the picker's list, when its field has the focus).
+    Arrow {
+        down: bool,
+    },
 }
 
 pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
     match key {
         Key::Named(Named::Escape) => Some(Global::Escape),
         Key::Named(Named::Enter) if !primary(m) => Some(Global::Enter { shift: m.shift() }),
+        Key::Named(arrow @ (Named::ArrowUp | Named::ArrowDown)) if m.is_empty() => {
+            Some(Global::Arrow {
+                down: *arrow == Named::ArrowDown,
+            })
+        }
         // Ctrl+Tab on every platform (Cmd+Tab belongs to macOS).
         Key::Named(Named::Tab) if m.control() && !m.alt() => Some(Global::CycleTab {
             forward: !m.shift(),
@@ -75,6 +86,7 @@ pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
                 'w' => Some(Global::CloseTab),
                 'n' => Some(Global::NewFile),
                 'o' => Some(Global::OpenFile),
+                'p' => Some(Global::Picker),
                 _ => None,
             }
         }
@@ -297,6 +309,15 @@ mod tests {
         assert_eq!(global(&ch("w"), NO_CODE, primary), Some(Global::CloseTab));
         assert_eq!(global(&ch("n"), NO_CODE, primary), Some(Global::NewFile));
         assert_eq!(global(&ch("o"), NO_CODE, primary), Some(Global::OpenFile));
+        assert_eq!(global(&ch("p"), NO_CODE, primary), Some(Global::Picker));
+        assert_eq!(
+            global(&named(Named::ArrowDown), NO_CODE, NONE),
+            Some(Global::Arrow { down: true })
+        );
+        assert_eq!(
+            global(&named(Named::ArrowDown), NO_CODE, Modifiers::SHIFT),
+            None
+        );
         // AltGr+E = € on Italian layouts: text, not a shortcut.
         let altgr = Modifiers::CTRL | Modifiers::ALT;
         let e = Physical::Code(Code::KeyE);
