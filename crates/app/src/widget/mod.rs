@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use editor_core::grapheme::{line_start, line_text};
+use editor_core::grapheme::{line_end, line_start, line_text};
 use editor_core::{Command, Document, Movement};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::input_method::{self, InputMethod};
@@ -15,7 +15,9 @@ use iced::advanced::layout::{Layout, Limits, Node};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
 use iced::advanced::widget::{Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, mouse};
-use iced::{Element, Event, Length, Point, Rectangle, Size, Theme, Vector, keyboard, window};
+use iced::{
+    Color, Element, Event, Length, Point, Rectangle, Size, Theme, Vector, keyboard, window,
+};
 
 use crate::keymap;
 use layout::{LineCache, TextStyle, lock_fonts};
@@ -70,6 +72,8 @@ struct State {
     last_seen: Option<(u64, usize)>,
     /// Testo in composizione dell'IME (disegnato da iced sopra al cursore).
     preedit: Option<input_method::Preedit>,
+    /// Left button held after a click in the editor: moving extends the selection.
+    is_dragging: bool,
 }
 
 impl Default for State {
@@ -86,6 +90,7 @@ impl Default for State {
             now,
             last_seen: None,
             preedit: None,
+            is_dragging: false,
         }
     }
 }
@@ -387,6 +392,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 match cursor.position_over(bounds) {
                     Some(point) => {
                         state.is_focused = true;
+                        state.is_dragging = true;
                         let pos = state.pos_at(self.doc, bounds, point);
                         let extend = state.modifiers.shift();
                         self.publish(
@@ -399,6 +405,18 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     None => state.is_focused = false,
                 }
                 shell.request_redraw();
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) if state.is_dragging => {
+                // Outside the widget too: dragging past the edges scrolls via
+                // the cursor-following logic.
+                let pos = state.pos_at(self.doc, bounds, *position);
+                if pos != self.doc.selection().primary().head {
+                    let command = Command::SetCursor { pos, extend: true };
+                    self.publish(shell, state, command, bounds.height);
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                state.is_dragging = false;
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
                 let (mut dx, mut dy) = match *delta {
@@ -479,6 +497,43 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             }),
             palette.background.weakest.color,
         );
+
+        // Selections (quads are drawn below the text).
+        {
+            let color = Color {
+                a: 0.35,
+                ..palette.primary.base.color
+            };
+            let mut fonts = lock_fonts();
+            let mut cache = state.cache.borrow_mut();
+            for line in state.visible_lines(bounds.height, rope.len_lines()) {
+                let (start, end) = (line_start(rope, line), line_end(rope, line));
+                let line_byte = rope.line_to_byte(line);
+                let mut layout = None;
+                for r in self.doc.selection().ranges() {
+                    let (from, to) = (r.from().max(start), r.to().min(end));
+                    let covers_newline = r.to() > end && r.from() <= end;
+                    if r.is_empty() || from > to || (from == to && !covers_newline) {
+                        continue;
+                    }
+                    let layout = layout.get_or_insert_with(|| {
+                        cache.get(fonts.raw(), style, &line_text(rope, line))
+                    });
+                    let x1 = layout.x_for_byte(rope.char_to_byte(from) - line_byte);
+                    let mut x2 = layout.x_for_byte(rope.char_to_byte(to) - line_byte);
+                    if covers_newline {
+                        x2 += style.char_width * 0.5;
+                    }
+                    let rect = Rectangle::new(
+                        Point::new(text_x + x1, line_y(line)),
+                        Size::new(x2 - x1, style.line_height),
+                    );
+                    if let Some(visible) = rect.intersection(&geo.text) {
+                        renderer.fill_quad(quad(visible), color);
+                    }
+                }
+            }
+        }
 
         if state.cursor_visible() {
             let x = (text_x + state.caret_x(self.doc, head)).round();
