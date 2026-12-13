@@ -1,3 +1,6 @@
+// In release, no console window on Windows. Debug builds keep it for stderr.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod keymap;
 mod widget;
 
