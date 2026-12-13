@@ -58,6 +58,11 @@ pub enum Global {
     CloseTab,
     NewFile,
     OpenFile,
+    /// Ctrl+K: first key of a chord (Ctrl+K Ctrl+O opens a folder, as in
+    /// VS Code; Ctrl+Shift+O stays free for "go to symbol").
+    ChordK,
+    /// Any other key press (it cancels a pending chord).
+    Other,
     /// Ctrl+P: fuzzy file picker.
     Picker,
     /// ↑/↓ without modifiers (the picker's list, when its field has the focus).
@@ -85,12 +90,14 @@ pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
                 'h' => Some(Global::FindReplace),
                 'w' => Some(Global::CloseTab),
                 'n' => Some(Global::NewFile),
+                'k' => Some(Global::ChordK),
                 'o' => Some(Global::OpenFile),
                 'p' => Some(Global::Picker),
-                _ => None,
+                _ => Some(Global::Other),
             }
         }
-        _ => None,
+        Key::Named(Named::Control | Named::Shift | Named::Alt | Named::Super) => None,
+        _ => Some(Global::Other),
     }
 }
 
@@ -309,6 +316,9 @@ mod tests {
         assert_eq!(global(&ch("w"), NO_CODE, primary), Some(Global::CloseTab));
         assert_eq!(global(&ch("n"), NO_CODE, primary), Some(Global::NewFile));
         assert_eq!(global(&ch("o"), NO_CODE, primary), Some(Global::OpenFile));
+        assert_eq!(global(&ch("k"), NO_CODE, primary), Some(Global::ChordK));
+        assert_eq!(global(&ch("a"), NO_CODE, NONE), Some(Global::Other));
+        assert_eq!(global(&named(Named::Shift), NO_CODE, NONE), None);
         assert_eq!(global(&ch("p"), NO_CODE, primary), Some(Global::Picker));
         assert_eq!(
             global(&named(Named::ArrowDown), NO_CODE, NONE),
@@ -316,7 +326,7 @@ mod tests {
         );
         assert_eq!(
             global(&named(Named::ArrowDown), NO_CODE, Modifiers::SHIFT),
-            None
+            Some(Global::Other)
         );
         // AltGr+E = € on Italian layouts: text, not a shortcut.
         let altgr = Modifiers::CTRL | Modifiers::ALT;

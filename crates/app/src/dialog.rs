@@ -34,6 +34,18 @@ pub fn pick_file(dir: &Path) -> Task<Option<PathBuf>> {
     })
 }
 
+pub fn pick_folder(dir: &Path) -> Task<Option<PathBuf>> {
+    let dir = dir.to_path_buf();
+    modal(move |parent| {
+        let dialog = AsyncFileDialog::new()
+            .set_title("Apri cartella")
+            .set_directory(dir)
+            .set_parent(&parent)
+            .pick_folder();
+        Box::pin(async move { dialog.await.map(|f| f.path().to_path_buf()) })
+    })
+}
+
 pub fn save_file(dir: &Path) -> Task<Option<PathBuf>> {
     let dir = dir.to_path_buf();
     modal(move |parent| {

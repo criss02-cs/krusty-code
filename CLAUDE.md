@@ -163,6 +163,9 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   lo stesso nome; buffer senza file `untitled`, `untitled-2`... (il numero libero più
   basso).
 - `recent`: percorsi aperti o attivati, il più recente prima (max 100).
+- `set_root(cartella)` (Apri cartella, Ctrl+K Ctrl+O): cambia solo la radice; le
+  tab aperte restano, con etichette relative alla nuova radice (o percorso
+  completo se ne sono fuori). Il picker aperto viene chiuso.
 - `find_root(path)`: l'antenato più vicino con `.git` (cartella o file, per i
   worktree), altrimenti la cartella stessa.
 
@@ -427,6 +430,12 @@ iced non permette.
   inizio/fine riga e documento.
 - Le scorciatoie usano `Key::to_latin(physical_key)` (minuscolo), così Ctrl+Z resta sul
   tasto Z anche con layout non latini.
+- Accordi: Ctrl+K arma `App::chord`; il tasto successivo lo consuma (Ctrl+O →
+  Apri cartella, qualsiasi altro tasto lo annulla: per questo `keymap::global`
+  restituisce `Global::Other` per ogni tasto che non è un modificatore). Ctrl+Shift+O
+  è lasciato libero per "vai al simbolo" (M4); su questa macchina è anche un tasto
+  rapido globale di un altro programma (`RegisterHotKey` → errore 1409) e non
+  arriva mai all'app.
 - Ctrl+Tab è Ctrl su tutte le piattaforme (Cmd+Tab è di macOS); Tab con Ctrl non
   inserisce mai una tabulazione.
 - AltGr su Windows arriva come Ctrl+Alt e deve produrre testo (es. `[` = AltGr+è sulla
@@ -434,7 +443,7 @@ iced non permette.
 - Ctrl+Alt non è mai una scorciatoia con lettere (AltGr+E = € deve scrivere); fanno
   eccezione Ctrl+Alt+↑/↓, che non producono testo.
 - Scorciatoie: Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, Ctrl+S, Ctrl+C/X/V, Ctrl+D, Ctrl+Shift+L,
-  Ctrl+Alt+↑/↓; globali (app) Ctrl+F, Ctrl+H, Ctrl+P, Ctrl+N, Ctrl+O, Ctrl+W,
+  Ctrl+Alt+↑/↓; globali (app) Ctrl+F, Ctrl+H, Ctrl+P, Ctrl+N, Ctrl+O, Ctrl+K Ctrl+O, Ctrl+W,
   Ctrl+Tab, Ctrl+Shift+Tab, Esc, Invio, ↑/↓ (per il picker).
 
 ### Varie

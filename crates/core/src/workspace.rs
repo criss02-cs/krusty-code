@@ -61,6 +61,12 @@ impl Workspace {
         &self.root
     }
 
+    /// Moves the workspace to another folder ("open folder"). Open documents
+    /// stay open; their labels become relative to the new root.
+    pub fn set_root(&mut self, root: impl AsRef<Path>) {
+        self.root = absolute(root.as_ref());
+    }
+
     /// Opens `path`, or activates its tab if it is already open. An empty,
     /// untouched buffer in the active tab is replaced instead of kept.
     pub fn open(&mut self, path: impl AsRef<Path>) -> io::Result<DocId> {
@@ -444,6 +450,27 @@ mod tests {
             ]
         );
         fs::remove_dir_all(&dir)
+    }
+
+    #[test]
+    fn set_root_keeps_documents_and_relabels() -> io::Result<()> {
+        let dir = temp_dir("set-root");
+        fs::create_dir_all(dir.join("a/x"))?;
+        fs::create_dir_all(dir.join("b/x"))?;
+        fs::write(dir.join("a/x/lib.rs"), "")?;
+        fs::write(dir.join("b/x/lib.rs"), "")?;
+        let mut ws = Workspace::new(dir.join("a"));
+        ws.open(dir.join("a/x/lib.rs"))?;
+        ws.open(dir.join("b/x/lib.rs"))?;
+        assert_eq!(ws.relative(&dir.join("a/x/lib.rs")), "x/lib.rs");
+
+        ws.set_root(dir.join("b"));
+        assert_eq!(ws.root(), dir.join("b"));
+        assert_eq!(ws.len(), 2);
+        let labels: Vec<String> = ws.labels().into_iter().map(|(_, l)| l).collect();
+        let outside = dir.join("a").join("x").join("lib.rs").display().to_string();
+        assert_eq!(labels, [outside, "x/lib.rs".to_owned()]);
+        Ok(())
     }
 
     #[test]

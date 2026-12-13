@@ -57,6 +57,8 @@ struct App {
     /// The in-app modal (close confirmation, error), when shown. Meanwhile
     /// the rest of the window ignores input.
     modal: Option<Modal>,
+    /// Ctrl+K was pressed: the next key completes the chord.
+    chord: bool,
 }
 
 struct DocSyntax {
@@ -99,6 +101,8 @@ enum Message {
     CloseWindow,
     /// Ctrl+O dialog result.
     OpenPicked(Option<PathBuf>),
+    /// Ctrl+Shift+O dialog result: the new workspace root.
+    FolderPicked(Option<PathBuf>),
     /// "Save as" dialog result for `id`; `closing` if a close is waiting on it.
     SavePicked {
         id: DocId,
@@ -126,6 +130,7 @@ impl App {
             theme: SyntaxTheme::dark(),
             dialogs: 0,
             modal: None,
+            chord: false,
         }
     }
 
@@ -151,6 +156,7 @@ impl App {
             | Message::Global(..)
             | Message::CloseWindow => true,
             Message::OpenPicked(_)
+            | Message::FolderPicked(_)
             | Message::SavePicked { .. }
             | Message::Modal(_)
             | Message::Parsed(..) => false,
@@ -176,7 +182,10 @@ impl App {
                 _ => Task::none(),
             };
         }
-        if matches!(message, Message::OpenPicked(_) | Message::SavePicked { .. }) {
+        if matches!(
+            message,
+            Message::OpenPicked(_) | Message::FolderPicked(_) | Message::SavePicked { .. }
+        ) {
             self.dialogs = self.dialogs.saturating_sub(1);
         }
         let before = (self.ws.active_id(), self.doc().revision());
@@ -208,6 +217,14 @@ impl App {
                 Some(path) => self.open(path),
                 None => Task::none(),
             },
+            Message::FolderPicked(path) => {
+                if let Some(path) = path {
+                    self.ws.set_root(path);
+                    // The picker lists the old root's files.
+                    self.picker = None;
+                }
+                operation::focus(widget::EDITOR_ID)
+            }
             Message::SavePicked { id, path, closing } => self.save_picked(id, path, closing),
             Message::Modal(choice) => self.modal_choice(choice),
             Message::Parsed(id, result) => {
@@ -278,6 +295,11 @@ impl App {
     }
 
     fn global(&mut self, key: Global, status: event::Status) -> Task<Message> {
+        // Ctrl+K Ctrl+O: open folder. Any other key cancels the chord.
+        if std::mem::take(&mut self.chord) && key == Global::OpenFile {
+            let task = dialog::pick_folder(self.ws.root());
+            return self.dialog(task, Message::FolderPicked);
+        }
         // While the picker is open its field has the keyboard.
         if let Some(picker) = &mut self.picker {
             match key {
@@ -346,6 +368,11 @@ impl App {
                 let task = dialog::pick_file(self.ws.root());
                 self.dialog(task, Message::OpenPicked)
             }
+            Global::ChordK => {
+                self.chord = true;
+                Task::none()
+            }
+            Global::Other => Task::none(),
             Global::Picker => {
                 // The active file is not offered: Ctrl+P, Enter goes back to
                 // the previous one.
