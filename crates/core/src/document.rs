@@ -119,6 +119,7 @@ impl Document {
             Command::AddCursorVertical { down } => self.add_cursor_vertical(down),
             Command::SelectNextOccurrence => self.select_next_occurrence(),
             Command::SelectAllOccurrences => self.select_all_occurrences(),
+            Command::ReplaceRanges(edits) => self.replace_ranges(edits, ctx.now),
             Command::CollapseToPrimary => {
                 self.history.break_group();
                 self.selection = Selection::single(self.selection.primary());
@@ -299,6 +300,21 @@ impl Document {
             .map(|(from, to)| Range::new(from, to))
             .collect();
         self.selection = Selection::new(ranges, index);
+    }
+
+    /// An edit not tied to the cursors: the selection is mapped, not reset.
+    fn replace_ranges(&mut self, edits: Vec<(usize, usize, String)>, now: Instant) {
+        let before = self.selection.clone();
+        let txn = Transaction::replace(self.rope(), edits);
+        if txn.is_empty() {
+            return;
+        }
+        txn.apply(self.buffer.rope_mut());
+        self.selection = before.map(&txn);
+        self.history.break_group();
+        self.history
+            .record(txn, before, self.selection.clone(), EditKind::Other, now);
+        self.revision += 1;
     }
 
     fn paste(&mut self, text: &str, now: Instant) {
@@ -846,5 +862,49 @@ mod tests {
         set_sel(&mut t, vec![Range::new(0, 3)], 0);
         t.run(Command::SelectAllOccurrences);
         assert_eq!(ranges(&t), [Range::new(0, 3)]);
+    }
+
+    #[test]
+    fn replace_all_with_groups_is_one_undo() {
+        let text = "let a = 1;\nlet bb = 22; // 😀 let c = 3;\nlet = 4;";
+        let mut t = T::new(text);
+        let end = text.chars().count();
+        set_sel(&mut t, vec![Range::new(4, 5), Range::point(end)], 0);
+        let sel_before = t.doc.selection().clone();
+        let searcher = Searcher::new(SearchQuery {
+            text: r"let (\w+) = (\d+)".into(),
+            regex: true,
+            ..SearchQuery::default()
+        })
+        .unwrap();
+        let edits = searcher.replace_all_edits(t.doc.rope(), "const ${1}: i32 = $2");
+        assert_eq!(edits.len(), 3);
+        t.run(Command::ReplaceRanges(edits));
+        assert_eq!(
+            t.text(),
+            "const a: i32 = 1;\nconst bb: i32 = 22; // 😀 const c: i32 = 3;\nlet = 4;"
+        );
+        // The selected "a" (inside a match) and the cursor at the end follow the text.
+        let len = t.doc.rope().len_chars();
+        assert_eq!(ranges(&t)[1], Range::point(len));
+        // "a" was inside the first match: it collapses after the replacement.
+        assert_eq!(t.doc.selection().primary(), Range::point(16));
+        t.run(Command::Undo);
+        assert_eq!(t.text(), text);
+        assert_eq!(t.doc.selection(), &sel_before);
+        t.run(Command::Redo);
+        assert!(t.text().starts_with("const a"));
+    }
+
+    #[test]
+    fn replace_keeps_selections_outside_the_matches() {
+        let mut t = T::new("aa X bb X cc");
+        set_sel(&mut t, vec![Range::new(0, 2), Range::new(10, 12)], 1);
+        let searcher = Searcher::new(SearchQuery::literal("X")).unwrap();
+        let edits = searcher.replace_all_edits(t.doc.rope(), "YYY");
+        t.run(Command::ReplaceRanges(edits));
+        assert_eq!(t.text(), "aa YYY bb YYY cc");
+        assert_eq!(ranges(&t), [Range::new(0, 2), Range::new(14, 16)]);
+        assert_eq!(t.doc.selection().primary(), Range::new(14, 16));
     }
 }

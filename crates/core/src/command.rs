@@ -27,6 +27,9 @@ pub enum Command {
     SelectNextOccurrence,
     /// Ctrl+Shift+L: tutte le occorrenze della selezione (o della parola).
     SelectAllOccurrences,
+    /// Sostituisci / Sostituisci tutto: `(from, to, testo)` ordinati, in una
+    /// sola transazione. Le selezioni sono mappate attraverso la modifica.
+    ReplaceRanges(Vec<(usize, usize, String)>),
     /// Esc: resta solo il range primario.
     CollapseToPrimary,
     /// Sostituisce l'intera selezione (es. occorrenza trovata dalla ricerca).
