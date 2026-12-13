@@ -19,6 +19,11 @@ fn macos_line_jump(m: Modifiers) -> bool {
     m.macos_command()
 }
 
+/// Ctrl+Alt (Cmd+Alt su macOS) + ↑/↓: aggiunge un cursore.
+fn add_cursor_modifiers(m: Modifiers) -> bool {
+    primary(m) && m.alt() && !m.shift()
+}
+
 /// Cosa fare per un tasto: un comando per il documento o un'azione che
 /// riguarda l'app (file, appunti).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +58,12 @@ pub fn map(
 fn edit_command(key: &Key, modifiers: Modifiers, text: Option<&str>) -> Option<Command> {
     if let Key::Named(named) = key {
         let command = match named {
+            Named::ArrowUp | Named::ArrowDown if add_cursor_modifiers(modifiers) => {
+                Some(Command::AddCursorVertical {
+                    down: *named == Named::ArrowDown,
+                })
+            }
+            Named::Escape => Some(Command::CollapseToPrimary),
             Named::Enter => Some(Command::InsertNewline),
             Named::Backspace => Some(Command::DeleteBackward),
             Named::Delete => Some(Command::DeleteForward),
@@ -72,10 +83,13 @@ fn edit_command(key: &Key, modifiers: Modifiers, text: Option<&str>) -> Option<C
 /// Ctrl/Cmd shortcuts. `to_latin` keeps them on the same keys with non-Latin
 /// layouts (e.g. Cyrillic).
 fn shortcut(key: &Key, physical: Physical, m: Modifiers) -> Option<Action> {
-    if !primary(m) {
+    // Ctrl+Alt is AltGr on Windows: it types text, it is never a shortcut.
+    if !primary(m) || (m.control() && m.alt()) {
         return None;
     }
     Some(match key.to_latin(physical)?.to_ascii_lowercase() {
+        'd' => Action::Edit(Command::SelectNextOccurrence),
+        'l' if m.shift() => Action::Edit(Command::SelectAllOccurrences),
         'z' if m.shift() => Action::Edit(Command::Redo),
         'z' => Action::Edit(Command::Undo),
         'y' => Action::Edit(Command::Redo),
@@ -193,5 +207,39 @@ mod tests {
         );
         assert_eq!(map(&ch("s"), NO_CODE, primary, None), Some(Action::Save));
         assert_eq!(map(&ch("v"), NO_CODE, primary, None), Some(Action::Paste));
+    }
+
+    #[test]
+    fn multi_cursor_keys() {
+        let primary = Modifiers::COMMAND;
+        assert_eq!(
+            map(&ch("d"), Physical::Code(Code::KeyD), primary, None),
+            Some(Action::Edit(Command::SelectNextOccurrence))
+        );
+        assert_eq!(
+            map(&ch("L"), NO_CODE, primary | Modifiers::SHIFT, None),
+            Some(Action::Edit(Command::SelectAllOccurrences))
+        );
+        assert_eq!(map(&ch("l"), NO_CODE, primary, None), None);
+        assert_eq!(
+            map(
+                &named(Named::ArrowDown),
+                NO_CODE,
+                primary | Modifiers::ALT,
+                None
+            ),
+            Some(Action::Edit(Command::AddCursorVertical { down: true }))
+        );
+        assert_eq!(
+            map(&named(Named::Escape), NO_CODE, NONE, None),
+            Some(Action::Edit(Command::CollapseToPrimary))
+        );
+        // AltGr+E = € on Italian layouts: text, not a shortcut.
+        let altgr = Modifiers::CTRL | Modifiers::ALT;
+        let e = Physical::Code(Code::KeyE);
+        assert_eq!(
+            map(&ch("€"), e, altgr, Some("€")),
+            Some(Action::Edit(Command::InsertText("€".into())))
+        );
     }
 }

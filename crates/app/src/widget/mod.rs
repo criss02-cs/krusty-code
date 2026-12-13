@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use editor_core::grapheme::{line_end, line_start, line_text};
-use editor_core::{Command, Document, Movement};
+use editor_core::{Command, Document, Movement, Range};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{Layout, Limits, Node};
@@ -394,15 +394,16 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 match cursor.position_over(bounds) {
                     Some(point) => {
                         state.is_focused = true;
-                        state.is_dragging = true;
                         let pos = state.pos_at(self.doc, bounds, point);
-                        let extend = state.modifiers.shift();
-                        self.publish(
-                            shell,
-                            state,
-                            Command::SetCursor { pos, extend },
-                            bounds.height,
-                        );
+                        // Alt+click adds a cursor; it does not start a drag.
+                        let command = if state.modifiers.alt() {
+                            Command::AddCursor { pos }
+                        } else {
+                            state.is_dragging = true;
+                            let extend = state.modifiers.shift();
+                            Command::SetCursor { pos, extend }
+                        };
+                        self.publish(shell, state, command, bounds.height);
                     }
                     None => state.is_focused = false,
                 }
@@ -483,22 +484,37 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         renderer.fill_quad(quad(bounds), palette.background.base.color);
         renderer.fill_quad(quad(geo.gutter), palette.background.weakest.color);
 
-        let head = self.doc.selection().primary().head;
-        let cursor_line = rope.char_to_line(head);
+        let visible = state.visible_lines(bounds.height, rope.len_lines());
+        let ranges = match (visible.start, visible.end.checked_sub(1)) {
+            (first, Some(last)) if first <= last => visible_ranges(
+                self.doc.selection().ranges(),
+                line_start(rope, first),
+                line_end(rope, last),
+            ),
+            _ => &[],
+        };
+        // Lines holding a cursor: highlighted, with a bright line number.
+        let mut cursor_lines: Vec<usize> = ranges
+            .iter()
+            .map(|r| rope.char_to_line(r.head))
+            .filter(|l| visible.contains(l))
+            .collect();
+        cursor_lines.dedup();
         // Whole pixels: fractional positions make glyphs blurry.
         let line_y =
             |line: usize| (bounds.y + line as f32 * style.line_height - state.scroll.y).round();
         let text_x = (geo.origin_x - state.scroll.x).round();
 
-        // Current line highlight.
-        renderer.fill_quad(
-            quad(Rectangle {
-                y: line_y(cursor_line),
-                height: style.line_height,
-                ..geo.text
-            }),
-            palette.background.weakest.color,
-        );
+        for &line in &cursor_lines {
+            renderer.fill_quad(
+                quad(Rectangle {
+                    y: line_y(line),
+                    height: style.line_height,
+                    ..geo.text
+                }),
+                palette.background.weakest.color,
+            );
+        }
 
         // Selections (quads are drawn below the text).
         {
@@ -508,11 +524,11 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             };
             let mut fonts = lock_fonts();
             let mut cache = state.cache.borrow_mut();
-            for line in state.visible_lines(bounds.height, rope.len_lines()) {
+            for line in visible.clone() {
                 let (start, end) = (line_start(rope, line), line_end(rope, line));
                 let line_byte = rope.line_to_byte(line);
                 let mut layout = None;
-                for r in self.doc.selection().ranges() {
+                for r in ranges {
                     let (from, to) = (r.from().max(start), r.to().min(end));
                     let covers_newline = r.to() > end && r.from() <= end;
                     if r.is_empty() || from > to || (from == to && !covers_newline) {
@@ -538,21 +554,27 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         }
 
         if state.cursor_visible() {
-            let x = (text_x + state.caret_x(self.doc, head)).round();
-            if x >= geo.text.x && x < geo.text.x + geo.text.width {
-                renderer.fill_quad(
-                    quad(Rectangle::new(
-                        Point::new(x, line_y(cursor_line)),
-                        Size::new(CURSOR_WIDTH, style.line_height),
-                    )),
-                    palette.primary.base.color,
-                );
+            for r in ranges {
+                let line = rope.char_to_line(r.head);
+                if !visible.contains(&line) {
+                    continue;
+                }
+                let x = (text_x + state.caret_x(self.doc, r.head)).round();
+                if x >= geo.text.x && x < geo.text.x + geo.text.width {
+                    renderer.fill_quad(
+                        quad(Rectangle::new(
+                            Point::new(x, line_y(line)),
+                            Size::new(CURSOR_WIDTH, style.line_height),
+                        )),
+                        palette.primary.base.color,
+                    );
+                }
             }
         }
 
         let mut fonts = lock_fonts();
         let mut cache = state.cache.borrow_mut();
-        for line in state.visible_lines(bounds.height, rope.len_lines()) {
+        for line in visible {
             let y = line_y(line);
             let text = cache.get(fonts.raw(), style, &line_text(rope, line));
             renderer.fill_raw(Raw {
@@ -568,7 +590,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             renderer.fill_raw(Raw {
                 buffer: Arc::downgrade(&number.buffer),
                 position: Point::new(x, y),
-                color: if line == cursor_line {
+                color: if cursor_lines.contains(&line) {
                     palette.background.base.text
                 } else {
                     palette.background.strong.color
@@ -578,6 +600,14 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         }
         cache.end_frame();
     }
+}
+
+/// The ranges touching chars `[start, end]`. Ranges are sorted and disjoint,
+/// so both edges are sorted: two binary searches, even with thousands of cursors.
+fn visible_ranges(ranges: &[Range], start: usize, end: usize) -> &[Range] {
+    let lo = ranges.partition_point(|r| r.to() < start);
+    let hi = ranges.partition_point(|r| r.from() <= end).max(lo);
+    &ranges[lo..hi]
 }
 
 impl<'a, Message: 'a> From<EditorView<'a, Message>> for Element<'a, Message, Theme, Renderer> {
