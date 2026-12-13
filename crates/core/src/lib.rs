@@ -1,0 +1,23 @@
+//! Modello dell'editor, senza dipendenze di UI: buffer, selezioni,
+//! transazioni, undo e comandi.
+
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
+pub mod buffer;
+pub mod command;
+pub mod document;
+pub mod grapheme;
+pub mod history;
+pub mod line_ending;
+pub mod movement;
+pub mod selection;
+pub mod transaction;
+
+pub use buffer::Buffer;
+pub use command::Command;
+pub use document::{Ctx, Document};
+pub use line_ending::LineEnding;
+pub use movement::Movement;
+pub use ropey;
+pub use selection::{Range, Selection};
+pub use transaction::Transaction;

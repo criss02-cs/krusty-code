@@ -1,0 +1,13 @@
+[package]
+name = "editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arboard = "3.7.0"
+editor-core = { version = "0.1.0", path = "../core" }
+iced = { version = "0.14", features = ["advanced"] }
+
+[lints]
+workspace = true

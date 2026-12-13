@@ -1,0 +1,482 @@
+use std::io;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use ropey::Rope;
+
+use crate::buffer::Buffer;
+use crate::command::Command;
+use crate::grapheme::{next_grapheme_boundary, prev_grapheme_boundary};
+use crate::history::{EditKind, History};
+use crate::movement::{self, Movement};
+use crate::selection::{Range, Selection};
+use crate::transaction::{Assoc, Transaction};
+
+/// Testo inserito da Tab (configurabile in futuro).
+pub const TAB_TEXT: &str = "    ";
+
+/// Informazioni dal mondo esterno necessarie ad alcuni comandi.
+#[derive(Debug, Clone, Copy)]
+pub struct Ctx {
+    /// Righe visibili, per PageUp/PageDown.
+    pub page_lines: usize,
+    /// Ora corrente, per il raggruppamento dell'undo.
+    pub now: Instant,
+}
+
+/// Un buffer aperto con le sue selezioni e la sua cronologia.
+#[derive(Debug, Clone)]
+pub struct Document {
+    buffer: Buffer,
+    selection: Selection,
+    history: History,
+    saved_state: u64,
+    /// Incrementata a ogni modifica del testo (per le cache della UI).
+    revision: u64,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::from_buffer(Buffer::new())
+    }
+}
+
+impl Document {
+    pub fn from_buffer(buffer: Buffer) -> Self {
+        Self {
+            buffer,
+            selection: Selection::point(0),
+            history: History::default(),
+            saved_state: 0,
+            revision: 0,
+        }
+    }
+
+    pub fn from_text(text: &str) -> Self {
+        Self::from_buffer(Buffer::from_text(text))
+    }
+
+    pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
+        Buffer::open(path).map(Self::from_buffer)
+    }
+
+    pub fn save(&mut self) -> io::Result<()> {
+        self.buffer.save()?;
+        self.saved_state = self.history.state_id();
+        // Typing after a save must not merge into the saved undo entry.
+        self.history.break_group();
+        Ok(())
+    }
+
+    pub fn buffer(&self) -> &Buffer {
+        &self.buffer
+    }
+
+    pub fn rope(&self) -> &Rope {
+        self.buffer.rope()
+    }
+
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn is_modified(&self) -> bool {
+        self.history.state_id() != self.saved_state
+    }
+
+    /// Selected text; multiple ranges are joined with `\n`.
+    pub fn selected_text(&self) -> String {
+        let rope = self.rope();
+        self.selection
+            .ranges()
+            .iter()
+            .filter(|r| !r.is_empty())
+            .map(|r| rope.slice(r.from()..r.to()).to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn execute(&mut self, cmd: Command, ctx: &Ctx) {
+        match cmd {
+            Command::Move { movement, extend } => {
+                self.move_selection(movement, extend, ctx.page_lines)
+            }
+            Command::SetCursor { pos, extend } => self.set_cursor(pos, extend),
+            Command::InsertText(text) => self.insert(&normalize_input(&text), ctx.now),
+            Command::InsertNewline => self.insert("\n", ctx.now),
+            Command::InsertTab => self.insert(TAB_TEXT, ctx.now),
+            Command::DeleteBackward => self.delete(false, ctx.now),
+            Command::DeleteForward => self.delete(true, ctx.now),
+            Command::DeleteSelection => {
+                self.edit(EditKind::Other, ctx.now, |_, r| {
+                    (!r.is_empty()).then(|| (r.from(), r.to(), String::new()))
+                });
+            }
+            Command::Undo => {
+                if let Some(sel) = self.history.undo(self.buffer.rope_mut()) {
+                    self.after_history(sel);
+                }
+            }
+            Command::Redo => {
+                if let Some(sel) = self.history.redo(self.buffer.rope_mut()) {
+                    self.after_history(sel);
+                }
+            }
+        }
+    }
+
+    fn after_history(&mut self, sel: Selection) {
+        self.selection = sel.clamp(self.rope().len_chars());
+        self.revision += 1;
+    }
+
+    fn move_selection(&mut self, m: Movement, extend: bool, page_lines: usize) {
+        self.history.break_group();
+        let rope = self.buffer.rope();
+        self.selection = self.selection.transform(|r| {
+            // Left/Right without Shift collapse a selection to its edge.
+            if !extend && !r.is_empty() {
+                match m {
+                    Movement::Left => return Range::point(r.from()),
+                    Movement::Right => return Range::point(r.to()),
+                    _ => {}
+                }
+            }
+            let horiz = if m.is_vertical() { r.horiz } else { None };
+            let (head, horiz) = movement::move_head(rope, r.head, horiz, m, page_lines);
+            Range {
+                anchor: if extend { r.anchor } else { head },
+                head,
+                horiz,
+            }
+        });
+    }
+
+    fn set_cursor(&mut self, pos: usize, extend: bool) {
+        self.history.break_group();
+        let pos = snap_to_grapheme(self.rope(), pos);
+        let anchor = if extend {
+            self.selection.primary().anchor
+        } else {
+            pos
+        };
+        self.selection = Selection::single(Range::new(anchor, pos));
+    }
+
+    fn insert(&mut self, text: &str, now: Instant) {
+        if text.is_empty() {
+            return;
+        }
+        // Replacing a selection is never merged with previous typing.
+        if self.selection.ranges().iter().any(|r| !r.is_empty()) {
+            self.history.break_group();
+        }
+        self.edit(EditKind::Insert, now, |_, r| {
+            Some((r.from(), r.to(), text.to_owned()))
+        });
+        // Spaces and newlines close the current typing group.
+        if text.chars().all(char::is_whitespace) {
+            self.history.break_group();
+        }
+    }
+
+    fn delete(&mut self, forward: bool, now: Instant) {
+        let kind = if self.selection.ranges().iter().any(|r| !r.is_empty()) {
+            EditKind::Other
+        } else {
+            EditKind::Delete
+        };
+        self.edit(kind, now, |rope, r| {
+            let (from, to) = if !r.is_empty() {
+                (r.from(), r.to())
+            } else if forward {
+                (r.head, next_grapheme_boundary(rope.slice(..), r.head))
+            } else {
+                (prev_grapheme_boundary(rope.slice(..), r.head), r.head)
+            };
+            (from != to).then(|| (from, to, String::new()))
+        });
+    }
+
+    /// Replaces each range as decided by `f`, records the transaction and puts
+    /// a cursor after each replacement.
+    fn edit(
+        &mut self,
+        kind: EditKind,
+        now: Instant,
+        f: impl Fn(&Rope, &Range) -> Option<(usize, usize, String)>,
+    ) {
+        let before = self.selection.clone();
+        let rope = self.buffer.rope();
+        let mut edits = Vec::new();
+        let mut cursor_src = Vec::new();
+        for r in before.ranges() {
+            match f(rope, r) {
+                Some(e) => {
+                    cursor_src.push(e.1);
+                    edits.push(e);
+                }
+                None => cursor_src.push(r.head),
+            }
+        }
+        let txn = Transaction::replace(rope, edits);
+        if txn.is_empty() {
+            return;
+        }
+        let ranges = cursor_src
+            .into_iter()
+            .map(|p| Range::point(txn.map_pos(p, Assoc::After)))
+            .collect();
+        txn.apply(self.buffer.rope_mut());
+        self.selection = Selection::new(ranges, before.primary_index());
+        self.history
+            .record(txn, before, self.selection.clone(), kind, now);
+        self.revision += 1;
+    }
+}
+
+/// Clipboard and IME text may carry CR/CRLF: the buffer only holds `\n`.
+fn normalize_input(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn snap_to_grapheme(rope: &Rope, pos: usize) -> usize {
+    let pos = pos.min(rope.len_chars());
+    let prev = prev_grapheme_boundary(rope.slice(..), pos);
+    if next_grapheme_boundary(rope.slice(..), prev) <= pos {
+        pos
+    } else {
+        prev
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    struct T {
+        doc: Document,
+        now: Instant,
+    }
+
+    impl T {
+        fn new(text: &str) -> Self {
+            Self {
+                doc: Document::from_text(text),
+                now: Instant::now(),
+            }
+        }
+        fn run(&mut self, cmd: Command) -> &mut Self {
+            self.doc.execute(
+                cmd,
+                &Ctx {
+                    page_lines: 10,
+                    now: self.now,
+                },
+            );
+            self
+        }
+        fn mv(&mut self, movement: Movement, extend: bool) -> &mut Self {
+            self.run(Command::Move { movement, extend })
+        }
+        fn typ(&mut self, s: &str) -> &mut Self {
+            for g in unicode_segmentation::UnicodeSegmentation::graphemes(s, true) {
+                self.run(Command::InsertText(g.to_owned()));
+                self.now += Duration::from_millis(50);
+            }
+            self
+        }
+        fn wait(&mut self, ms: u64) -> &mut Self {
+            self.now += Duration::from_millis(ms);
+            self
+        }
+        fn text(&self) -> String {
+            self.doc.rope().to_string()
+        }
+        fn head(&self) -> usize {
+            self.doc.selection().primary().head
+        }
+    }
+
+    #[test]
+    fn typing_unicode_and_emoji() {
+        let mut t = T::new("");
+        t.typ("é😀\u{1F468}\u{200D}\u{1F469}");
+        assert_eq!(t.text(), "é😀\u{1F468}\u{200D}\u{1F469}");
+        assert_eq!(t.head(), 5);
+        t.run(Command::DeleteBackward);
+        assert_eq!(t.text(), "é😀");
+        t.run(Command::DeleteBackward).run(Command::DeleteBackward);
+        assert_eq!(t.text(), "");
+        t.run(Command::DeleteBackward);
+        assert_eq!(t.text(), "");
+    }
+
+    #[test]
+    fn backspace_removes_combined_grapheme() {
+        let mut t = T::new("ae\u{301}");
+        t.mv(Movement::DocEnd, false).run(Command::DeleteBackward);
+        assert_eq!(t.text(), "a");
+        let mut t = T::new("e\u{301}x");
+        t.run(Command::DeleteForward);
+        assert_eq!(t.text(), "x");
+    }
+
+    #[test]
+    fn delete_at_document_edges() {
+        let mut t = T::new("ab");
+        t.run(Command::DeleteBackward);
+        assert_eq!(t.text(), "ab");
+        t.mv(Movement::DocEnd, false).run(Command::DeleteForward);
+        assert_eq!(t.text(), "ab");
+        assert!(!t.doc.is_modified());
+    }
+
+    #[test]
+    fn newline_and_tab() {
+        let mut t = T::new("ab");
+        t.mv(Movement::Right, false)
+            .run(Command::InsertNewline)
+            .run(Command::InsertTab);
+        assert_eq!(t.text(), "a\n    b");
+        assert_eq!(t.head(), 6);
+    }
+
+    #[test]
+    fn typing_replaces_selection() {
+        let mut t = T::new("hello world");
+        t.mv(Movement::WordRight, true);
+        assert_eq!(t.doc.selected_text(), "hello");
+        t.typ("bye");
+        assert_eq!(t.text(), "bye world");
+        t.run(Command::Undo);
+        assert_eq!(t.text(), "hello world");
+        assert_eq!(t.doc.selection().primary(), Range::new(0, 5));
+    }
+
+    #[test]
+    fn shift_selection_and_collapse() {
+        let mut t = T::new("abcdef");
+        t.mv(Movement::Right, false)
+            .mv(Movement::Right, true)
+            .mv(Movement::Right, true);
+        assert_eq!(t.doc.selection().primary(), Range::new(1, 3));
+        t.mv(Movement::Left, false);
+        assert_eq!(t.doc.selection().primary(), Range::point(1));
+        t.mv(Movement::LineEnd, true).run(Command::DeleteBackward);
+        assert_eq!(t.text(), "a");
+    }
+
+    #[test]
+    fn undo_groups_words() {
+        let mut t = T::new("");
+        t.typ("hello world");
+        t.run(Command::Undo);
+        assert_eq!(t.text(), "hello ");
+        t.run(Command::Undo);
+        assert_eq!(t.text(), "");
+        t.run(Command::Redo).run(Command::Redo);
+        assert_eq!(t.text(), "hello world");
+        assert_eq!(t.head(), 11);
+    }
+
+    #[test]
+    fn undo_group_broken_by_pause_and_movement() {
+        let mut t = T::new("");
+        t.typ("ab").wait(1500).typ("cd");
+        t.mv(Movement::Left, false)
+            .mv(Movement::Right, false)
+            .typ("ef");
+        assert_eq!(t.text(), "abcdef");
+        t.run(Command::Undo);
+        assert_eq!(t.text(), "abcd");
+        t.run(Command::Undo);
+        assert_eq!(t.text(), "ab");
+        t.run(Command::Undo);
+        assert_eq!(t.text(), "");
+        t.run(Command::Undo);
+        assert_eq!(t.text(), "");
+    }
+
+    #[test]
+    fn repeated_backspace_groups() {
+        let mut t = T::new("abcdef");
+        t.mv(Movement::DocEnd, false);
+        for _ in 0..3 {
+            t.run(Command::DeleteBackward);
+        }
+        assert_eq!(t.text(), "abc");
+        t.run(Command::Undo);
+        assert_eq!(t.text(), "abcdef");
+        assert_eq!(t.head(), 6);
+    }
+
+    #[test]
+    fn modified_flag_follows_undo() {
+        let mut t = T::new("x");
+        assert!(!t.doc.is_modified());
+        t.typ("a");
+        assert!(t.doc.is_modified());
+        t.run(Command::Undo);
+        assert!(!t.doc.is_modified());
+        t.run(Command::Redo);
+        assert!(t.doc.is_modified());
+    }
+
+    #[test]
+    fn set_cursor_snaps_and_extends() {
+        let mut t = T::new("ae\u{301}b");
+        t.run(Command::SetCursor {
+            pos: 2,
+            extend: false,
+        });
+        assert_eq!(t.head(), 1);
+        t.run(Command::SetCursor {
+            pos: 99,
+            extend: true,
+        });
+        assert_eq!(t.doc.selection().primary(), Range::new(1, 4));
+    }
+
+    #[test]
+    fn paste_normalizes_line_endings() {
+        let mut t = T::new("");
+        t.run(Command::InsertText("a\r\nb\rc".to_owned()));
+        assert_eq!(t.text(), "a\nb\nc");
+        assert_eq!(t.head(), 5);
+    }
+
+    #[test]
+    fn delete_selection_and_selected_text() {
+        let mut t = T::new("one two");
+        t.mv(Movement::DocEnd, false).mv(Movement::WordLeft, true);
+        assert_eq!(t.doc.selected_text(), "two");
+        t.run(Command::DeleteSelection);
+        assert_eq!(t.text(), "one ");
+        t.run(Command::DeleteSelection);
+        assert_eq!(t.text(), "one ");
+    }
+
+    #[test]
+    fn multiple_cursors_edit_together() {
+        // The UI has a single cursor in M1, but the model supports many.
+        let mut t = T::new("ab\ncd");
+        t.doc.selection = Selection::new(vec![Range::point(1), Range::point(4)], 0);
+        t.typ("X");
+        assert_eq!(t.text(), "aXb\ncXd");
+        assert_eq!(
+            t.doc.selection().ranges(),
+            &[Range::point(2), Range::point(6)]
+        );
+        t.run(Command::DeleteBackward);
+        assert_eq!(t.text(), "ab\ncd");
+        t.run(Command::Undo);
+        assert_eq!(t.text(), "aXb\ncXd");
+    }
+}
