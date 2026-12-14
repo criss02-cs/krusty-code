@@ -14,9 +14,12 @@ piccolo Zed/Lapce). Si lavora per milestone.
 - **M4a (fatto):** client LSP generico (rust-analyzer, pyright, typescript-language-server),
   barra di stato, diagnostiche (squiggle, gutter, tooltip, F8), go-to-definition (F12,
   Ctrl+click), cronologia delle posizioni (Alt+←/→), hover con Markdown.
-- M4b: completamento, formattazione, rename, riferimenti, code action, signature help,
-  semantic tokens, inlay hint · M5: split, albero dei file, terminale integrato, git
-  gutter, temi.
+- **M4b (fatto):** completamento (popup con documentazione lazy, filtro locale con
+  nucleo, `isIncomplete`, snippet con tab stop, import automatici, multi-cursore),
+  formattazione (Shift+Alt+F e al salvataggio), riferimenti (Shift+F12), rename (F2,
+  anche su file non aperti), signature help.
+- Da fare: code action, semantic tokens, inlay hint, debug (DAP) · M5: split, albero
+  dei file, terminale integrato, git gutter, temi.
 
 ## Comandi
 
@@ -55,6 +58,8 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
   transaction.rs  Change, Transaction (apply, invert, map_pos), Assoc, AppliedTxn
   history.rs      undo/redo con raggruppamento, EditKind, state_id
   movement.rs     Movement e move_head (grafemi, parole, righe, pagine), word_at
+  snippet.rs      Snippet LSP: testo con i valori di default, tab stop, $0, rientro
+  diff.rs         minimize: modifiche ridotte al minimo (diff di righe, poi di char)
   search.rs       SearchQuery, Searcher: ricerca riga per riga sul rope (regex)
   command.rs      enum Command
   document.rs     Document::execute: unico punto con logica di editing
@@ -78,7 +83,8 @@ crates/lsp   (editor-lsp) lsp-types 0.97, serde_json, tokio (runtime proprio)
   sync.rs         SyncOptions, content_changes (didChange), Versions (risposte vecchie)
   servers.rs      registro SERVERS (comando, linguaggi → languageId), find_program
   manager.rs      Manager: un server per linguaggio e radice, documenti aperti, stato
-  bin/fake-lsp.rs server finto per i test (e per provare l'app a mano)
+  bin/fake-lsp.rs server finto per i test (e per provare l'app a mano): anche
+                  completamento, firma, formattazione, riferimenti, rename
   tests/process.rs  test con il server finto come processo
 crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
@@ -86,7 +92,7 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   keymap.rs       tasti → Action / Global; unico punto per il modificatore primario
   tabs.rs         barra delle tab
   dialog.rs       dialoghi di file rfd asincroni con la finestra come parent
-  modal.rs        modale disegnato dall'app: conferma di chiusura, errori
+  modal.rs        modale disegnato dall'app: conferma di chiusura, errori, resoconti
   menu.rs         menu "File" disegnato dall'app (pulsante a sinistra delle tab)
   picker.rs       fuzzy file picker: scan con ignore, matching con nucleo
   theme.rs        SyntaxTheme: colori per nome di capture (tema scuro nel codice)
@@ -102,6 +108,11 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   goto.rs         go-to-definition, Ticket, salto centrato, cronologia
   locations.rs    elenco filtrabile di posizioni (nell'overlay del picker)
   nav.rs          cronologia delle posizioni (Alt+←/→)
+  completion.rs   completamento: Session, filtro nucleo, resolve, accettazione
+  format.rs       formattazione (Shift+Alt+F, al salvataggio)
+  references.rs   riferimenti (Shift+F12) nell'elenco di posizioni
+  rename.rs       rename (F2): campo in linea, WorkspaceEdit su più file
+  signature.rs    signature help: popup con il parametro attivo
 ```
 
 ## Core
@@ -247,6 +258,26 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
 - `Paste(text)`: se il testo ha tante righe quanti i range (più di uno) una riga per
   cursore, altrimenti tutto su ognuno; un `\n` finale in più è tollerato.
   `copy_text()` = una riga per range (vuota per i cursori), `None` se tutto è vuoto.
+
+### Completamento e snippet (`snippet.rs`, `Command::Complete`)
+- `Snippet::parse`: `$1`, `${1:default}`, `${1|a,b|}` (prima scelta), variabili e
+  trasformazioni (testo di default), `\$ \} \\`; i mirror (`$1` ripetuto)
+  prendono il default del segnaposto. Una parte malformata resta testo. Il testo
+  inserito prende il rientro della riga del cursore (`indented`).
+- `Completion { before, after, snippet, extra }`: su **ogni cursore** si tolgono
+  `before` char prima e `after` dopo (sui cursori secondari solo se il testo coincide
+  con quello del primario, come VS Code) e si inserisce lo snippet; `extra` (gli
+  `additionalTextEdits`, es. import) entrano nella **stessa transazione** se non
+  toccano le modifiche dei cursori. Una voce di undo.
+- Tab stop: `Document::tab_stops` (range di ogni stop su tutti i cursori, mappati
+  con inizio `Before` e fine `After`). Tab va allo stop successivo (all'ultimo lo
+  snippet finisce), Shift+Tab al precedente, Esc (`LeaveSnippet`) esce; esce anche
+  quando il cursore primario lascia lo snippet o con un comando che non è di
+  editing o movimento. Uno snippet dentro uno snippet sostituisce il primo (se non
+  ha stop, il primo resta).
+- `diff::minimize(rope, modifiche)`: per la formattazione; diff di righe con
+  `similar` (Myers, scadenza 100 ms), poi di char nei blocchi sostituiti. Così i
+  cursori fuori dal testo cambiato non si muovono.
 
 ### Comportamenti scelti
 - Home "intelligente": primo carattere non blank, poi colonna 0 (alterna).
@@ -487,7 +518,10 @@ iced non permette.
 - Scorciatoie: Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, Ctrl+S, Ctrl+C/X/V, Ctrl+D, Ctrl+Shift+L,
   Ctrl+Alt+↑/↓, Ctrl+click; globali (app) Ctrl+F, Ctrl+H, Ctrl+P, Ctrl+N, Ctrl+O,
   Ctrl+K Ctrl+O, Ctrl+K Ctrl+I, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, F8, Shift+F8, F12,
-  Alt+←/→, Esc, Invio, ↑/↓ (per il picker).
+  Shift+F12, F2, Ctrl+Space, Ctrl+Shift+Space, Shift+Alt+F, Alt+←/→, Esc, Invio,
+  ↑/↓ (picker e completamento). Shift+Tab (editor) = segnaposto precedente.
+- Shift+Alt+F non è mai testo (`is_format`): anche su macOS, dove Option+Shift+F
+  scriverebbe un carattere.
 
 ## LSP (`crates/lsp`)
 
@@ -511,9 +545,16 @@ iced non permette.
   false`, il resto `MethodNotFound`.
 - Si dichiarano **solo** le capability implementate (sincronizzazione con didSave,
   publishDiagnostics, definition con linkSupport, hover markdown/plaintext,
-  workDoneProgress, showMessage, configuration, workspaceFolders) e
+  completion con snippet, insertReplace, labelDetails, contesto e `resolveSupport`
+  per documentation, detail e **additionalTextEdits** (senza, rust-analyzer non
+  propone le voci da importare), formatting, references, rename con prepareSupport,
+  signatureHelp con labelOffsetSupport e activeParameterSupport,
+  `workspaceEdit.documentChanges`, workDoneProgress, showMessage, configuration,
+  workspaceFolders) e
   `positionEncodings: ["utf-8", "utf-16"]`: si usa quella scelta dal server (assente
   = utf-16).
+- Timer: l'executor di iced non ne ha; `Manager::sleep` e `Manager::timeout` creano
+  il timer **dentro** il runtime tokio (`rt.spawn`), altrimenti panic "no reactor".
 - Spegnimento: `shutdown` (timeout 2 s) poi `exit`; il processo ha `kill_on_drop`.
   Chiudendo la finestra l'app aspetta `shutdown_all` e poi esce.
 
@@ -551,7 +592,13 @@ iced non permette.
 - Test: `fake-lsp` è un `[[bin]]` del crate (`test = false`), usato da
   `tests/process.rs` tramite `CARGO_BIN_EXE_fake-lsp`: pubblica come diagnostica il
   testo che ha ricostruito dai `didChange` (così i test verificano la
-  sincronizzazione), risponde a hover e definition, `--utf8` sceglie utf-8.
+  sincronizzazione), risponde a hover e definition, `--utf8` sceglie utf-8. Per il
+  M4b: completamento (`esempio` snippet con import, `voce_00..29`, `isIncomplete`
+  per le parole che iniziano con `x`, resolve con documentazione), firma di
+  `esempio` (parametro = virgole dopo l'ultima `(` della riga), formattazione (spazi
+  finali, tab iniziali → 4 spazi), riferimenti e rename per parola intera
+  (`documentChanges` con versioni; i `.rs` della radice non aperti con versione
+  `null`; `--changes` usa la forma `changes`).
   Per provare l'app senza rust-analyzer: copiarlo come `rust-analyzer.exe` in una
   cartella messa in testa al PATH.
 
@@ -580,6 +627,74 @@ iced non permette.
   codice in linea (monospace colorato), blocchi di codice colorati con `editor-syntax`
   se il linguaggio è noto (nome o estensione), grassetto, corsivo. Link e HTML
   restano testo.
+- Popup dell'editor: `EditorView::popups(Vec<Popup { anchor, below, content }>)`,
+  disegnati in un `overlay::Group`, sotto o sopra la riga dell'ancora (si scambiano
+  se manca spazio). Ordine fisso: rename (ha stato: deve restare primo), completamento,
+  firma, hover. L'overlay inoltra `operate` (focus), eventi e cursore del mouse e
+  cattura click e rotella sopra di sé, così l'editor non perde il focus.
+
+### Completamento (`completion.rs`)
+- Si apre sui caratteri di trigger del server (subito), digitando una parola (dopo
+  `DELAY` = 80 ms dal primo carattere) o con Ctrl+Space. Prima della richiesta
+  `sync_docs` manda il `didChange` del testo appena scritto.
+- Le posizioni delle voci valgono per la versione della richiesta: il range della
+  voce si converte nel testo di quella versione (`Versions::text_at`) e si applica
+  **relativo** alla parola e al cursore di allora (inizio parola → cursore, più
+  l'eventuale parte dopo per un replace). Gli `additionalTextEdits` si mappano con
+  `map_range`. `REPLACE_WORD = false`: di un `InsertReplaceEdit` si usa `insert`.
+- Filtro e ordinamento locali con nucleo (`filterText` o label; punteggio, poi
+  `sortText`, poi label; `preselect` con la parola vuota). Si richiede di nuovo solo
+  se la lista è `isIncomplete` e la parola è cambiata (`TriggerForIncompleteCompletions`);
+  una lista incompleta resta aperta (nascosta) anche se niente corrisponde.
+- Si chiude cambiando documento, con una selezione, uscendo dalla parola (o
+  cancellandola, se era aperta digitando), con Esc, con i tasti globali, con i
+  comandi che non sono digitazione, Backspace/Canc o ←/→. Le richieste superate e
+  i resolve vengono annullati con `$/cancelRequest`.
+- La documentazione della voce selezionata arriva con `completionItem/resolve`
+  (lazy, una alla volta). Invio/Tab/click accettano: se la voce non è ancora
+  risolta si aspetta il resolve (`accepting`), perché gli import di rust-analyzer
+  arrivano solo lì; poi `Command::Complete` (vedi Core). Un `command` che finisce
+  con `triggerParameterHints` apre la firma.
+- Popup sotto la parola: icona del tipo, label con i caratteri trovati, dettaglio a
+  destra, pannello della documentazione; 10 righe visibili con scroll da tastiera.
+
+### Formattazione (`format.rs`)
+- Shift+Alt+F → `textDocument/formatting` (4 spazi). Le `TextEdit` sono convertite
+  con `map_range` dalla versione della richiesta, ridotte con `diff::minimize` e
+  applicate con `ReplaceRanges` (una transazione, selezioni mappate). Una risposta
+  per un documento cambiato nel frattempo è scartata.
+- Al salvataggio (`FORMAT_ON_SAVE`, per ora solo Rust): Ctrl+S formatta e poi salva;
+  dopo `SAVE_TIMEOUT` = 1,5 s, o con un errore, salva com'è. Chiudendo (Salva del
+  modale) non si formatta.
+
+### Riferimenti e rename
+- Shift+F12 (`references.rs`): `includeDeclaration`, risultati ordinati per file e
+  riga nell'elenco di posizioni (file, riga, anteprima; i file non aperti letti una
+  volta); Invio salta.
+- F2 (`rename.rs`): `prepareRename` se il server lo supporta (range, placeholder o
+  comportamento di default = `word_at`), altrimenti la parola al cursore; campo
+  `text_input` in un popup sotto il simbolo, con il testo selezionato. Invio manda
+  `textDocument/rename`, Esc o un click nell'editor chiudono.
+- `WorkspaceEdit`: `documentChanges` (con versioni) o `changes`; le operazioni sui
+  file (create/rename/delete) rifiutano tutto. Prima si convertono **tutte** le
+  modifiche in char: per i documenti aperti con la versione della modifica o, se
+  manca, con quella che il server aveva alla richiesta (salvata per ogni documento);
+  se una versione non è più nota non si applica niente. I file non aperti si aprono
+  con `Workspace::open_background` (in fondo, senza attivarli). Una `ReplaceRanges`
+  per file; i file restano modificati e non salvati. Riepilogo nella barra di stato
+  (un file già aperto) o in un modale con l'elenco dei file.
+
+### Signature help (`signature.rs`)
+- Sui caratteri di trigger del server, con Ctrl+Shift+Space o dopo un completamento
+  che lo chiede. Mentre è aperto ogni modifica o movimento rifà la richiesta
+  (`ContentChange`, `isRetrigger`, `activeSignatureHelp`), annullando quella
+  superata; si chiude quando il server non ha più una firma, con Esc o cambiando
+  documento. Funziona anche con una selezione (un segnaposto dello snippet).
+- Popup sopra il cursore (sotto se non c'è spazio), ancorato dove si è aperto e
+  spostato dalle modifiche; `n/m` con più firme, parametro attivo colorato e
+  sottolineato (sottostringa dopo la `(` oppure offset UTF-16), documentazione del
+  parametro e della firma. Nascosto mentre la lista del completamento è visibile
+  (finivano uno sopra l'altro).
 
 ### Varie
 - `arboard` senza feature di default (solo testo, niente crate `image`). Su Linux
@@ -634,6 +749,15 @@ dopo `SetForegroundWindow`.
 
 ## TODO e limiti noti
 Da fare quando serve (non sono stub nel codice):
+- M4b: Invio non rientra la riga nuova (niente auto-indent), quindi neanche i
+  rientri degli snippet su più righe oltre il primo livello; snippet annidati: vale
+  l'ultimo; le choice (`${1|a,b|}`) inseriscono la prima senza menu; il popup del
+  completamento ha altezza fissa (10 righe) anche con poche voci; un'accettazione
+  che aspetta il resolve si perde se nel frattempo arriva una nuova lista; la
+  formattazione al salvataggio è solo per Rust (costante) e non c'è formattazione
+  di una selezione; rename senza annullamento unico tra più file (un undo per file);
+  l'elenco delle posizioni non scorre fino alla riga selezionata con ↑/↓; con molti
+  riferimenti tutte le anteprime sono costruite subito.
 - LSP: nessuna risposta a `workspace/configuration` (null: impostazioni di default
   del server); `applyEdit` rifiutato; documenti fuori dalla radice usano comunque il
   server della radice; nessun file watcher (`didChangeWatchedFiles`); il popup
@@ -707,16 +831,22 @@ Da fare quando serve (non sono stub nel codice):
   salvataggio: un nome inesistente compare solo dopo Ctrl+S) con F8 e tooltip.
   rust-analyzer manda URI con l'unità minuscola (`file:///f:/...`): `uri::to_path`
   li normalizza.
+- M4b verificato a mano (Windows) con il server finto (completamento, risposte
+  incomplete, click, snippet con Tab/Shift+Tab/Esc, multi-cursore, formattazione con
+  la selezione che resta, salvataggio formattato, riferimenti, rename su due file
+  di cui uno non aperto, firma con parametro attivo) e con rust-analyzer 1.100.1 su
+  un piccolo progetto cargo: firma, riferimenti tra file, rename su `util.rs` non
+  aperto, `HashM` → `HashMap<>` con `use std::collections::HashMap;` aggiunto in
+  cima, Ctrl+S formattato da rustfmt.
 - Nei test manuali SendKeys non produce `"` (e Maiusc+2 dà `@`): per inserire testo
   con simboli usare gli appunti e Ctrl+V. Nei campi dei dialoghi di sistema incollare
   i percorsi invece di digitarli (un carattere può andare perso).
 
 ### Agganci per le prossime milestone
-- **M4b**: le modifiche in arrivo dal server (formattazione, rename, code action,
-  `workspace/applyEdit`, oggi rifiutato) diventano `Transaction` (convertite con
-  `Versions::map_range` se hanno una versione). Le richieste si aggiungono come
-  definition/hover: capability dichiarata in `initialize_params`, `Ticket` per
-  scartare le risposte superate.
+- **Code action**: il `WorkspaceEdit` si applica come per il rename
+  (`App::apply_workspace_edit` in `rename.rs`); servirà anche per
+  `workspace/applyEdit`, oggi rifiutato. Le richieste si aggiungono come le altre:
+  capability in `initialize_params`, `Ticket` per scartare le risposte superate.
 - **M5 temi**: `SyntaxTheme` è già una tabella nome → colore con fallback; caricarla
   da file. Split: lo stato di vista per documento è nel widget (`views`), ogni
   pannello avrà il suo widget.
