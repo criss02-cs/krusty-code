@@ -1340,6 +1340,13 @@ fn global_event(event: Event, status: event::Status, _window: window::Id) -> Opt
             file_tree::set_cursor(position);
             None
         }
+        // The side buttons of the mouse: back and forward in the history.
+        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Back)) => {
+            Some(Message::Global(Global::Run(Cmd::NavBack), status))
+        }
+        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Forward)) => {
+            Some(Message::Global(Global::Run(Cmd::NavForward), status))
+        }
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             physical_key,

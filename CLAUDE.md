@@ -817,7 +817,9 @@ iced non permette.
   `Highlight` fuori da `NAMES` aggiunta agli span della riga, quindi anche la
   `LineCache` lo distingue), lo sottolinea con un quad di 1 px e mostra il cursore
   a mano (`mouse_interaction`).
-- Cronologia (`nav.rs`): ogni salto salva la posizione di partenza; le posizioni
+- Cronologia (`nav.rs`): Alt+←/→ o i pulsanti laterali del mouse (Indietro/Avanti,
+  `mouse::Button::Back`/`Forward` nella subscription → `Cmd::NavBack`/`NavForward`);
+  ogni salto salva la posizione di partenza; le posizioni
   seguono le modifiche (`map_pos`), un documento chiuso viene riaperto dal percorso,
   quelli irraggiungibili (senza file) vengono saltati. Al più 100 posizioni.
 - Hover: `markdown.rs` con `pulldown-cmark` → paragrafi, titoli (grassetto), elenchi,
