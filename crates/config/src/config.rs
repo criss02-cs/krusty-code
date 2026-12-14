@@ -1,0 +1,164 @@
+//! Le impostazioni, tipizzate e con i valori di default. Ogni campo è
+//! facoltativo nel file; un campo sconosciuto è un errore (un nome scritto
+//! male non deve passare inosservato).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Deserializer};
+
+use crate::keys::Bindings;
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// Name of the theme (built-in or in the themes folder).
+    pub theme: String,
+    pub editor: Editor,
+    /// By language: the key is the language's name, case ignored
+    /// (`rust`, `typescript`, `tsx`...).
+    pub languages: BTreeMap<String, Language>,
+    pub files: Files,
+    /// Command id → shortcuts, replacing the command's defaults.
+    pub keys: BTreeMap<String, Bindings>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            theme: DEFAULT_THEME.to_owned(),
+            editor: Editor::default(),
+            languages: BTreeMap::new(),
+            files: Files::default(),
+            keys: BTreeMap::new(),
+        }
+    }
+}
+
+pub const DEFAULT_THEME: &str = "Scuro";
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Editor {
+    /// None: the first installed among the preferred monospace fonts.
+    pub font_family: Option<String>,
+    #[serde(deserialize_with = "font_size")]
+    pub font_size: f32,
+    #[serde(deserialize_with = "tab_size")]
+    pub tab_size: u32,
+    pub insert_spaces: bool,
+    /// The indentation of the text wins over `tab_size`/`insert_spaces`
+    /// (`.editorconfig` wins over both).
+    pub detect_indentation: bool,
+    /// None: each language's default (on for Rust).
+    pub format_on_save: Option<bool>,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            font_family: None,
+            font_size: 15.0,
+            tab_size: 4,
+            insert_spaces: true,
+            detect_indentation: true,
+            format_on_save: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Language {
+    #[serde(deserialize_with = "opt_tab_size")]
+    pub tab_size: Option<u32>,
+    pub insert_spaces: Option<bool>,
+    pub format_on_save: Option<bool>,
+    pub lsp: Option<Lsp>,
+}
+
+/// The language server of a language.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lsp {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Files {
+    pub ignored: Ignored,
+}
+
+/// How the file tree shows files ignored by `.gitignore`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ignored {
+    /// In gray.
+    #[default]
+    Dim,
+    Hide,
+}
+
+/// Languages formatted on save when nothing says otherwise.
+const FORMAT_ON_SAVE: &[&str] = &["rust"];
+
+impl Config {
+    /// The settings of `language` (a name of `editor-syntax`, any case).
+    pub fn language(&self, language: &str) -> Option<&Language> {
+        self.languages
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(language))
+            .map(|(_, l)| l)
+    }
+
+    /// The language's setting, then the editor's, then the default.
+    pub fn format_on_save(&self, language: &str) -> bool {
+        self.language(language)
+            .and_then(|l| l.format_on_save)
+            .or(self.editor.format_on_save)
+            .unwrap_or_else(|| {
+                FORMAT_ON_SAVE
+                    .iter()
+                    .any(|l| l.eq_ignore_ascii_case(language))
+            })
+    }
+
+    /// `(tab size, spaces)` for `language` (None: no language).
+    pub fn indent(&self, language: Option<&str>) -> (u32, bool) {
+        let lang = language.and_then(|l| self.language(l));
+        (
+            lang.and_then(|l| l.tab_size)
+                .unwrap_or(self.editor.tab_size),
+            lang.and_then(|l| l.insert_spaces)
+                .unwrap_or(self.editor.insert_spaces),
+        )
+    }
+}
+
+fn font_size<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let size = f32::deserialize(d)?;
+    if (6.0..=72.0).contains(&size) {
+        Ok(size)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "font_size deve essere tra 6 e 72, non {size}"
+        )))
+    }
+}
+
+fn tab_size<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let size = u32::deserialize(d)?;
+    if (1..=16).contains(&size) {
+        Ok(size)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "tab_size deve essere tra 1 e 16, non {size}"
+        )))
+    }
+}
+
+fn opt_tab_size<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    tab_size(d).map(Some)
+}
