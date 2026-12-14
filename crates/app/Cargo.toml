@@ -17,6 +17,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 rfd = "0.18"
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", default-features = false, features = ["sync"] }
+toml_edit = "0.25"
 
 [lints]
 workspace = true

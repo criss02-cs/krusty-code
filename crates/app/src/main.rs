@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+mod commands;
 mod completion;
 mod diagnostics;
 mod dialog;
@@ -15,6 +16,7 @@ mod markdown;
 mod menu;
 mod modal;
 mod nav;
+mod palette;
 mod picker;
 mod popup;
 mod references;
@@ -34,6 +36,8 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use commands::Cmd;
+use editor_config::keys::Chord;
 use editor_core::grapheme::next_grapheme_boundary;
 use editor_core::workspace::find_root;
 use editor_core::{Close, Command, Ctx, DocId, Document, Movement, Workspace};
@@ -41,8 +45,9 @@ use editor_syntax::{Parsed, Syntax, language};
 use iced::futures::channel::oneshot;
 use iced::widget::{column, container, mouse_area, opaque, operation, space, stack};
 use iced::{Element, Event, Subscription, Task, event, keyboard, window};
-use keymap::{Action, Global};
+use keymap::{Action, Global, KeyPress, Keymap, Resolved};
 use modal::{Choice, Modal};
+use palette::Palette;
 use picker::Picker;
 use search_bar::SearchBar;
 use theme::AppTheme;
@@ -75,8 +80,9 @@ struct App {
     /// The in-app modal (close confirmation, error), when shown. Meanwhile
     /// the rest of the window ignores input.
     modal: Option<Modal>,
-    /// Ctrl+K was pressed: the next key completes the chord.
-    chord: bool,
+    /// The first key of a two-key shortcut: the next key completes it.
+    chord: Option<Chord>,
+    keymap: Keymap,
     /// The "File" menu is open.
     menu: bool,
     lsp: lsp::Lsp,
@@ -116,6 +122,7 @@ struct App {
 enum Overlay {
     Files(Box<Picker>),
     Locations(locations::List<goto::Jump>),
+    Palette(Box<Palette>),
 }
 
 impl Overlay {
@@ -123,6 +130,7 @@ impl Overlay {
         match self {
             Self::Files(p) => p.step(down),
             Self::Locations(l) => l.step(down),
+            Self::Palette(p) => p.step(down),
         }
     }
 }
@@ -178,9 +186,12 @@ enum Message {
     ClosePicker,
     Menu(menu::Msg),
     Tab(tabs::Msg),
+    /// A key press from the subscription (see `App::key`).
+    Key(KeyPress, event::Status),
     /// A key handled by the app wherever the focus is; the status says
     /// whether a widget (the search field, for Esc) already used it.
     Global(Global, event::Status),
+    Palette(palette::Msg),
     /// The window's close button.
     CloseWindow,
     /// Ctrl+O dialog result.
@@ -221,7 +232,8 @@ impl App {
             theme: AppTheme::dark(),
             dialogs: 0,
             modal: None,
-            chord: false,
+            chord: None,
+            keymap: Keymap::default(),
             menu: false,
             lsp: lsp::Lsp::new(),
             diagnostics: diagnostics::Diagnostics::default(),
@@ -265,6 +277,8 @@ impl App {
             | Message::Menu(_)
             | Message::Tab(_)
             | Message::Global(..)
+            | Message::Key(..)
+            | Message::Palette(_)
             | Message::CloseWindow => true,
             Message::OpenPicked(_)
             | Message::FolderPicked(_)
@@ -291,6 +305,13 @@ impl App {
         if self.dialogs > 0 && Self::is_user_input(&message) {
             return Task::none();
         }
+        let message = match message {
+            Message::Key(press, status) => match self.key(&press) {
+                Some(key) => Message::Global(key, status),
+                None => return Task::none(),
+            },
+            message => message,
+        };
         // With a modal shown only its keys (Enter, Esc) get through.
         if let (Some(modal), true) = (&self.modal, Self::is_user_input(&message)) {
             return match message {
@@ -374,11 +395,13 @@ impl App {
                 self.menu = false;
                 Task::none()
             }
-            Message::Menu(menu::Msg::Pick(item)) => {
+            Message::Menu(menu::Msg::Pick(cmd)) => {
                 self.menu = false;
-                self.menu_item(item)
+                self.run(cmd)
             }
             Message::Global(key, status) => self.global(key, status),
+            Message::Palette(msg) => self.palette_message(msg),
+            Message::Key(..) => Task::none(),
             Message::CloseWindow => self.request_close(self.ws.ids().collect(), true),
             Message::OpenPicked(path) => match path {
                 Some(path) => self.open(path),
@@ -500,41 +523,33 @@ impl App {
         })
     }
 
-    fn menu_item(&mut self, item: menu::Item) -> Task<Message> {
-        let status = event::Status::Ignored;
-        match item {
-            menu::Item::NewFile => self.global(Global::NewFile, status),
-            menu::Item::OpenFile => self.global(Global::OpenFile, status),
-            menu::Item::OpenFolder => self.open_folder(),
-            menu::Item::Save => self.save(self.ws.active_id(), false),
-            menu::Item::CloseTab => self.global(Global::CloseTab, status),
-            menu::Item::Settings => self.open_settings(false),
-            menu::Item::ProjectSettings => self.open_settings(true),
-            menu::Item::Quit => self.request_close(self.ws.ids().collect(), true),
-        }
-    }
-
     fn open_folder(&mut self) -> Task<Message> {
         let task = dialog::pick_folder(self.ws.root());
         self.dialog(task, Message::FolderPicked)
+    }
+
+    /// A key from the subscription: the app's shortcuts (two-key ones too),
+    /// then the fixed keys. None: nothing to do (a modifier, the first key
+    /// of a chord).
+    fn key(&mut self, press: &KeyPress) -> Option<Global> {
+        let Some(chord) = keymap::chord(&press.key, press.physical, press.modifiers) else {
+            return keymap::fixed(&press.key, press.modifiers);
+        };
+        match self.keymap.resolve(self.chord.take(), chord) {
+            Resolved::Run(cmd) => Some(Global::Run(cmd)),
+            Resolved::Pending(first) => {
+                self.chord = Some(first);
+                self.menu = false;
+                None
+            }
+            Resolved::None => keymap::fixed(&press.key, press.modifiers),
+        }
     }
 
     fn global(&mut self, key: Global, status: event::Status) -> Task<Message> {
         // Any key closes the menu; Esc does nothing else.
         if std::mem::take(&mut self.menu) && key == Global::Escape {
             return Task::none();
-        }
-        // Ctrl+K Ctrl+O: open folder, Ctrl+K Ctrl+I: hover. Any other key
-        // cancels the chord.
-        if std::mem::take(&mut self.chord) {
-            match key {
-                Global::OpenFile => return self.open_folder(),
-                Global::Info => {
-                    let head = self.doc().selection().primary().head;
-                    return self.show_popup(head, Vec::new());
-                }
-                _ => {}
-            }
         }
         // Keys that do something else close the completion.
         if !matches!(
@@ -543,18 +558,23 @@ impl App {
                 | Global::Arrow { .. }
                 | Global::Enter { .. }
                 | Global::Escape
-                | Global::Complete
-                | Global::SignatureHelp
-                | Global::ChordK
+                | Global::Run(Cmd::Complete | Cmd::SignatureHelp)
         ) {
             self.close_completion();
         }
         // While the picker is open its field has the keyboard.
         if let Some(overlay) = &mut self.picker {
             match key {
-                Global::Escape | Global::Picker => return self.close_picker(),
+                Global::Escape => return self.close_picker(),
+                Global::Run(Cmd::QuickOpen) if matches!(overlay, Overlay::Files(_)) => {
+                    return self.close_picker();
+                }
+                Global::Run(Cmd::Palette) if matches!(overlay, Overlay::Palette(_)) => {
+                    return self.close_picker();
+                }
                 Global::Arrow { down } => {
                     overlay.step(down);
+                    self.preview_theme();
                     return Task::none();
                 }
                 // Enter is the field's submit.
@@ -563,28 +583,7 @@ impl App {
             }
         }
         match key {
-            Global::Find | Global::FindReplace => {
-                let replace = key == Global::FindReplace;
-                let task = match &mut self.search {
-                    Some(bar) => {
-                        bar.show_replace = replace;
-                        Task::none()
-                    }
-                    None => {
-                        let mut bar = SearchBar::new(self.ws.active_doc(), replace);
-                        let task = bar.recount(self.ws.active_doc()).map(Message::Search);
-                        self.search = Some(bar);
-                        task
-                    }
-                };
-                Task::batch([
-                    task,
-                    operation::focus(search_bar::QUERY_ID),
-                    operation::select_all(search_bar::QUERY_ID),
-                ])
-            }
-            Global::Complete => self.invoke_completion(),
-            Global::Format => self.format(),
+            Global::Run(cmd) => self.run(cmd),
             Global::Escape if self.rename_open() => self.close_rename(),
             // Captured: the search field had the focus (it handles Esc).
             Global::Escape if status == event::Status::Captured => self.close_search(),
@@ -618,26 +617,64 @@ impl App {
                     Task::none()
                 }
             }
-            Global::Enter { .. } => Task::none(),
-            Global::CycleTab { forward } => {
-                self.ws.cycle(forward);
+            Global::Enter { .. } | Global::Arrow { .. } | Global::Other => Task::none(),
+        }
+    }
+
+    /// Runs a command of the registry (shortcut, palette, menu).
+    fn run(&mut self, cmd: Cmd) -> Task<Message> {
+        match cmd {
+            Cmd::Find | Cmd::FindReplace => {
+                let replace = cmd == Cmd::FindReplace;
+                let task = match &mut self.search {
+                    Some(bar) => {
+                        bar.show_replace = replace;
+                        Task::none()
+                    }
+                    None => {
+                        let mut bar = SearchBar::new(self.ws.active_doc(), replace);
+                        let task = bar.recount(self.ws.active_doc()).map(Message::Search);
+                        self.search = Some(bar);
+                        task
+                    }
+                };
+                Task::batch([
+                    task,
+                    operation::focus(search_bar::QUERY_ID),
+                    operation::select_all(search_bar::QUERY_ID),
+                ])
+            }
+            Cmd::Complete => self.invoke_completion(),
+            Cmd::Format => self.format(),
+            Cmd::TabNext | Cmd::TabPrev => {
+                self.ws.cycle(cmd == Cmd::TabNext);
                 Task::none()
             }
-            Global::CloseTab => self.request_close(vec![self.ws.active_id()], false),
-            Global::NewFile => {
+            Cmd::TabClose => self.request_close(vec![self.ws.active_id()], false),
+            Cmd::FileNew => {
                 self.ws.new_untitled();
                 operation::focus(widget::EDITOR_ID)
             }
-            Global::OpenFile => {
+            Cmd::FileOpen => {
                 let task = dialog::pick_file(self.ws.root());
                 self.dialog(task, Message::OpenPicked)
             }
-            Global::ChordK => {
-                self.chord = true;
-                Task::none()
+            Cmd::FolderOpen => self.open_folder(),
+            Cmd::FileSave => self.save(self.ws.active_id(), false),
+            Cmd::Quit => self.request_close(self.ws.ids().collect(), true),
+            Cmd::Settings => self.open_settings(false),
+            Cmd::ProjectSettings => self.open_settings(true),
+            Cmd::Palette => {
+                self.picker = Some(Overlay::Palette(Box::new(Palette::commands(&self.keymap))));
+                operation::focus(palette::INPUT_ID)
             }
-            Global::Other => Task::none(),
-            Global::Picker => {
+            Cmd::ThemeSelect => {
+                let current = self.settings.config.theme.clone();
+                let palette = Palette::themes(self.theme_names(), &current);
+                self.picker = Some(Overlay::Palette(Box::new(palette)));
+                operation::focus(palette::INPUT_ID)
+            }
+            Cmd::QuickOpen => {
                 // The active file is not offered: Ctrl+P, Enter goes back to
                 // the previous one.
                 let active = self.doc().buffer().path();
@@ -655,20 +692,81 @@ impl App {
                     operation::focus(picker::INPUT_ID),
                 ])
             }
-            Global::Arrow { .. } => Task::none(),
-            Global::Diagnostic { forward } => {
-                self.goto_diagnostic(forward);
+            Cmd::NextDiagnostic | Cmd::PrevDiagnostic => {
+                self.goto_diagnostic(cmd == Cmd::NextDiagnostic);
                 Task::none()
             }
-            Global::Navigate { back } => self.navigate(back),
-            Global::Info => Task::none(),
-            Global::Definition => {
+            Cmd::NavBack | Cmd::NavForward => self.navigate(cmd == Cmd::NavBack),
+            Cmd::Hover => {
+                let head = self.doc().selection().primary().head;
+                self.show_popup(head, Vec::new())
+            }
+            Cmd::Definition => {
                 let head = self.doc().selection().primary().head;
                 self.goto_definition(head)
             }
-            Global::References => self.find_references(),
-            Global::Rename => self.start_rename(),
-            Global::SignatureHelp => self.invoke_signature(),
+            Cmd::References => self.find_references(),
+            Cmd::Rename => self.start_rename(),
+            Cmd::SignatureHelp => self.invoke_signature(),
+            Cmd::Undo => self.edit(Action::Edit(Command::Undo)),
+            Cmd::Redo => self.edit(Action::Edit(Command::Redo)),
+            Cmd::SelectNextOccurrence => self.edit(Action::Edit(Command::SelectNextOccurrence)),
+            Cmd::SelectAllOccurrences => self.edit(Action::Edit(Command::SelectAllOccurrences)),
+            Cmd::CursorAbove | Cmd::CursorBelow => {
+                self.edit(Action::Edit(Command::AddCursorVertical {
+                    down: cmd == Cmd::CursorBelow,
+                }))
+            }
+            Cmd::Copy => {
+                self.copy();
+                Task::none()
+            }
+            Cmd::Cut => {
+                if self.copy() {
+                    self.execute(Command::DeleteSelection);
+                }
+                Task::none()
+            }
+            Cmd::Paste => {
+                self.close_completion();
+                let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
+                if let Some(text) = text.filter(|t| !t.is_empty()) {
+                    self.execute(Command::Paste(text));
+                }
+                Task::none()
+            }
+        }
+    }
+
+    /// The theme list previews the selected theme.
+    fn preview_theme(&mut self) {
+        if let Some(Overlay::Palette(p)) = &self.picker
+            && p.is_themes()
+            && let Some(palette::Value::Theme(name)) = p.selected_value().cloned()
+        {
+            self.apply_theme(&name);
+        }
+    }
+
+    fn palette_message(&mut self, msg: palette::Msg) -> Task<Message> {
+        let chosen = match &mut self.picker {
+            Some(Overlay::Palette(p)) => p.update(msg),
+            _ => return Task::none(),
+        };
+        let Some(value) = chosen else {
+            self.preview_theme();
+            return Task::none();
+        };
+        // Closed without going back to the previous theme.
+        self.picker = None;
+        let focus = operation::focus(widget::EDITOR_ID);
+        match value {
+            palette::Value::Cmd(cmd) => Task::batch([focus, self.run(cmd)]),
+            palette::Value::Theme(name) => {
+                self.apply_theme(&name);
+                self.save_theme(&name);
+                focus
+            }
         }
     }
 
@@ -717,8 +815,14 @@ impl App {
     }
 
     fn close_picker(&mut self) -> Task<Message> {
-        if self.picker.take().is_none() {
+        let Some(overlay) = self.picker.take() else {
             return Task::none();
+        };
+        // The theme list was previewing: back to the theme in use.
+        if let Overlay::Palette(p) = overlay
+            && let Some(previous) = &p.previous_theme
+        {
+            self.apply_theme(previous);
         }
         operation::focus(widget::EDITOR_ID)
     }
@@ -798,22 +902,7 @@ impl App {
                     return Task::batch([completion, self.signature_typed(&text)]);
                 }
             }
-            Action::Save => return self.save(self.ws.active_id(), false),
-            Action::Copy => {
-                self.copy();
-            }
-            Action::Cut => {
-                if self.copy() {
-                    self.execute(Command::DeleteSelection);
-                }
-            }
-            Action::Paste => {
-                self.close_completion();
-                let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
-                if let Some(text) = text.filter(|t| !t.is_empty()) {
-                    self.execute(Command::Paste(text));
-                }
-            }
+            Action::Run(cmd) => return self.run(cmd),
         }
         Task::none()
     }
@@ -1020,6 +1109,7 @@ impl App {
             .search(searcher)
             .diagnostics(self.diagnostics.of(self.ws.active_id()))
             .font(&self.settings.font)
+            .keymap(&self.keymap, self.chord.is_some())
             .syntax(syntax);
         // Always the same children: the editor keeps its state (scroll) when
         // the bar opens or closes.
@@ -1040,6 +1130,7 @@ impl App {
                 let content = match overlay {
                     Overlay::Files(picker) => picker.view(&self.theme).map(Message::Picker),
                     Overlay::Locations(list) => list.view(&self.theme).map(Message::Locations),
+                    Overlay::Palette(p) => p.view(&self.theme).map(Message::Palette),
                 };
                 let centered = container(opaque(content))
                     .center_x(iced::Length::Fill)
@@ -1055,7 +1146,7 @@ impl App {
             None => space().into(),
         };
         let menu: Element<'_, Message> = if self.menu {
-            menu::view().map(Message::Menu)
+            menu::view(&self.keymap).map(Message::Menu)
         } else {
             space().into()
         };
@@ -1113,7 +1204,14 @@ fn global_event(event: Event, status: event::Status, _window: window::Id) -> Opt
             physical_key,
             modifiers,
             ..
-        }) => keymap::global(&key, physical_key, modifiers).map(|g| Message::Global(g, status)),
+        }) => Some(Message::Key(
+            KeyPress {
+                key,
+                physical: physical_key,
+                modifiers,
+            },
+            status,
+        )),
         _ => None,
     }
 }

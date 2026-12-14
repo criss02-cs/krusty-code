@@ -1,8 +1,20 @@
 //! Traduzione dei tasti in comandi. Unico punto in cui si decide il
 //! modificatore primario (Ctrl, o Cmd su macOS).
+//!
+//! Le scorciatoie dei comandi del registro (`commands.rs`) sono in un
+//! [`Keymap`]: i default più quelle della configurazione (`[keys]`), che
+//! sostituiscono i default del comando. I comandi di ambito editor li risolve
+//! il widget (solo con il focus); gli altri, e tutti gli accordi su due tasti,
+//! l'app dalla subscription. I tasti di editing (frecce, Invio, Tab,
+//! Backspace, testo) e Esc restano fissi.
 
+use std::collections::BTreeMap;
+
+use editor_config::keys::{self, Binding, Bindings, Chord, Named as KeyName};
 use editor_core::{Command, Movement};
 use iced::keyboard::{Key, Modifiers, key::Named, key::Physical};
+
+use crate::commands::{COMMANDS, Cmd, Scope, by_id, info};
 
 /// Ctrl su Windows/Linux, Cmd su macOS.
 pub fn primary(m: Modifiers) -> bool {
@@ -19,20 +31,12 @@ fn macos_line_jump(m: Modifiers) -> bool {
     m.macos_command()
 }
 
-/// Ctrl+Alt (Cmd+Alt su macOS) + ↑/↓: aggiunge un cursore.
-fn add_cursor_modifiers(m: Modifiers) -> bool {
-    primary(m) && m.alt() && !m.shift()
-}
-
-/// Cosa fare per un tasto: un comando per il documento o un'azione che
-/// riguarda l'app (file, appunti).
+/// Cosa fare per un tasto nell'editor: un comando per il documento o un
+/// comando del registro.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Edit(Command),
-    Save,
-    Copy,
-    Cut,
-    Paste,
+    Run(Cmd),
 }
 
 impl From<Command> for Action {
@@ -41,85 +45,217 @@ impl From<Command> for Action {
     }
 }
 
-/// Tasti gestiti dall'app, ovunque sia il focus (editor o barra di ricerca).
-/// L'editor non li cattura, così arrivano alla subscription dell'app.
+/// Tasti che arrivano all'app ovunque sia il focus (l'editor non li cattura).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Global {
-    Find,
-    FindReplace,
+    /// A command of the registry (its shortcut).
+    Run(Cmd),
     Escape,
     Enter {
         shift: bool,
     },
-    /// Ctrl+Tab / Ctrl+Shift+Tab.
-    CycleTab {
-        forward: bool,
-    },
-    CloseTab,
-    NewFile,
-    OpenFile,
-    /// Ctrl+K: first key of a chord (Ctrl+K Ctrl+O opens a folder, as in
-    /// VS Code; Ctrl+Shift+O stays free for "go to symbol").
-    ChordK,
-    /// Any other key press (it cancels a pending chord).
-    Other,
-    /// Ctrl+P: fuzzy file picker.
-    Picker,
-    /// ↑/↓ without modifiers (the picker's list, when its field has the focus).
+    /// ↑/↓ without modifiers (lists of the picker and of the completion).
     Arrow {
         down: bool,
     },
-    /// F8 / Shift+F8: next or previous diagnostic.
-    Diagnostic {
-        forward: bool,
-    },
-    /// F12: go to the definition of the symbol at the cursor.
-    Definition,
-    /// Shift+F12: references to the symbol at the cursor.
-    References,
-    /// F2: rename the symbol at the cursor.
-    Rename,
-    /// Ctrl+I: second key of Ctrl+K Ctrl+I (hover at the cursor).
-    Info,
-    /// Back or forward in the history of positions.
-    Navigate {
-        back: bool,
-    },
-    /// Ctrl+Space: completion at the cursor.
-    Complete,
-    /// Ctrl+Shift+Space: signature help.
-    SignatureHelp,
-    /// Shift+Alt+F: format the document.
-    Format,
+    /// Any other key press (it cancels a pending chord, closes the menu).
+    Other,
 }
 
-/// Shift+Alt+F (also on macOS, as in VS Code): an app key, never text.
-fn is_format(key: &Key, physical: Physical, m: Modifiers) -> bool {
-    m == Modifiers::SHIFT | Modifiers::ALT
-        && key.to_latin(physical).map(|c| c.to_ascii_lowercase()) == Some('f')
+/// A key press as the subscription sees it, resolved by the app.
+#[derive(Debug, Clone)]
+pub struct KeyPress {
+    pub key: Key,
+    pub physical: Physical,
+    pub modifiers: Modifiers,
 }
 
-/// Back/forward in the history of positions: Alt+←/→, or on macOS (where
-/// Alt+arrows jump words) Ctrl+- / Ctrl+Shift+-. `Some(true)` = back.
-pub fn navigate(key: &Key, physical: Physical, m: Modifiers) -> Option<bool> {
-    if cfg!(target_os = "macos") {
-        let minus = key.to_latin(physical) == Some('-');
-        return (m.control() && !m.alt() && !m.logo() && minus).then_some(!m.shift());
-    }
-    match key {
-        Key::Named(Named::ArrowLeft) if m == Modifiers::ALT => Some(true),
-        Key::Named(Named::ArrowRight) if m == Modifiers::ALT => Some(false),
-        _ => None,
+/// What a key means for the app's shortcuts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolved {
+    Run(Cmd),
+    /// The first key of a two-key shortcut: the next one decides.
+    Pending(Chord),
+    None,
+}
+
+/// Shortcuts → commands.
+#[derive(Debug, Clone)]
+pub struct Keymap {
+    bindings: Vec<(Binding, Cmd)>,
+}
+
+impl Default for Keymap {
+    fn default() -> Self {
+        Self::new(&BTreeMap::new()).0
     }
 }
 
-pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
-    if let Some(back) = navigate(key, physical, m) {
-        return Some(Global::Navigate { back });
+impl Keymap {
+    /// The defaults, with the configured shortcuts replacing a command's
+    /// own; also the errors (unknown command ids).
+    pub fn new(overrides: &BTreeMap<String, Bindings>) -> (Self, Vec<String>) {
+        let mut errors = Vec::new();
+        for id in overrides.keys() {
+            if by_id(id).is_none() {
+                errors.push(format!("[keys]: comando sconosciuto \"{id}\""));
+            }
+        }
+        let mut bindings = Vec::new();
+        for info in COMMANDS {
+            match overrides.get(info.id) {
+                Some(Bindings(list)) => bindings.extend(list.iter().map(|b| (b.clone(), info.cmd))),
+                None => bindings.extend(
+                    info.keys
+                        .iter()
+                        .filter_map(|k| Binding::parse(k).ok())
+                        .map(|b| (b, info.cmd)),
+                ),
+            }
+        }
+        // A configured shortcut wins over a default one with the same keys.
+        let configured: Vec<Binding> = overrides
+            .values()
+            .flat_map(|b| b.0.iter().cloned())
+            .collect();
+        bindings.retain(|(b, cmd)| {
+            !configured.contains(b)
+                || overrides
+                    .get(info(*cmd).id)
+                    .is_some_and(|o| o.0.contains(b))
+        });
+        (Self { bindings }, errors)
     }
-    if is_format(key, physical, m) {
-        return Some(Global::Format);
+
+    /// The command bound to `chord` alone in the editor's scope.
+    pub fn editor_command(&self, chord: &Chord) -> Option<Cmd> {
+        self.bindings.iter().find_map(|(b, cmd)| {
+            (b.0.len() == 1 && b.0[0] == *chord && info(*cmd).scope == Scope::Editor)
+                .then_some(*cmd)
+        })
     }
+
+    /// The app's shortcuts: single keys of app commands and every two-key
+    /// shortcut. `pending` is the first key, if one was pressed.
+    pub fn resolve(&self, pending: Option<Chord>, chord: Chord) -> Resolved {
+        if let Some(first) = pending {
+            return self
+                .bindings
+                .iter()
+                .find(|(b, _)| b.0.len() == 2 && b.0[0] == first && b.0[1] == chord)
+                .map_or(Resolved::None, |(_, cmd)| Resolved::Run(*cmd));
+        }
+        for (b, cmd) in &self.bindings {
+            if b.0[0] != chord {
+                continue;
+            }
+            if b.0.len() == 2 {
+                return Resolved::Pending(chord);
+            }
+            if info(*cmd).scope == Scope::App {
+                return Resolved::Run(*cmd);
+            }
+        }
+        Resolved::None
+    }
+
+    /// `chord` starts some shortcut: it is never text or an editing key.
+    pub fn is_bound(&self, chord: &Chord) -> bool {
+        self.bindings.iter().any(|(b, _)| b.0[0] == *chord)
+    }
+
+    /// The first shortcut of `cmd`, for menus and the palette.
+    pub fn shortcut(&self, cmd: Cmd) -> Option<&Binding> {
+        self.bindings
+            .iter()
+            .find(|(_, c)| *c == cmd)
+            .map(|(b, _)| b)
+    }
+
+    pub fn shortcut_text(&self, cmd: Cmd) -> String {
+        self.shortcut(cmd)
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    }
+}
+
+/// The chord of a key press (None for modifiers alone and keys no
+/// shortcut can use). Letters come from the physical key with non-Latin
+/// layouts (`to_latin`). Ctrl+Alt with a character is AltGr on Windows:
+/// text, never a shortcut.
+pub fn chord(key: &Key, physical: Physical, m: Modifiers) -> Option<Chord> {
+    let key = match key {
+        Key::Named(named) => keys::Key::Named(match named {
+            Named::Enter => KeyName::Enter,
+            Named::Escape => KeyName::Escape,
+            Named::Tab => KeyName::Tab,
+            Named::Space => KeyName::Space,
+            Named::Backspace => KeyName::Backspace,
+            Named::Delete => KeyName::Delete,
+            Named::Insert => KeyName::Insert,
+            Named::Home => KeyName::Home,
+            Named::End => KeyName::End,
+            Named::PageUp => KeyName::PageUp,
+            Named::PageDown => KeyName::PageDown,
+            Named::ArrowUp => KeyName::Up,
+            Named::ArrowDown => KeyName::Down,
+            Named::ArrowLeft => KeyName::Left,
+            Named::ArrowRight => KeyName::Right,
+            other => KeyName::F(function_key(*other)?),
+        }),
+        Key::Character(_) => {
+            if m.control() && m.alt() {
+                return None;
+            }
+            keys::Key::Char(key.to_latin(physical)?.to_ascii_lowercase())
+        }
+        Key::Unidentified => return None,
+    };
+    Some(Chord {
+        mods: keys::Modifiers {
+            ctrl: m.control(),
+            shift: m.shift(),
+            alt: m.alt(),
+            logo: m.logo(),
+        },
+        key,
+    })
+}
+
+fn function_key(named: Named) -> Option<u8> {
+    const KEYS: [Named; 24] = [
+        Named::F1,
+        Named::F2,
+        Named::F3,
+        Named::F4,
+        Named::F5,
+        Named::F6,
+        Named::F7,
+        Named::F8,
+        Named::F9,
+        Named::F10,
+        Named::F11,
+        Named::F12,
+        Named::F13,
+        Named::F14,
+        Named::F15,
+        Named::F16,
+        Named::F17,
+        Named::F18,
+        Named::F19,
+        Named::F20,
+        Named::F21,
+        Named::F22,
+        Named::F23,
+        Named::F24,
+    ];
+    let i = KEYS.iter().position(|k| *k == named)?;
+    u8::try_from(i + 1).ok()
+}
+
+/// The fixed keys the app handles itself (no shortcut matched). None for
+/// modifiers alone.
+pub fn fixed(key: &Key, m: Modifiers) -> Option<Global> {
     match key {
         Key::Named(Named::Escape) => Some(Global::Escape),
         Key::Named(Named::Enter) if !primary(m) => Some(Global::Enter { shift: m.shift() }),
@@ -128,75 +264,40 @@ pub fn global(key: &Key, physical: Physical, m: Modifiers) -> Option<Global> {
                 down: *arrow == Named::ArrowDown,
             })
         }
-        Key::Named(Named::F8) if !primary(m) && !m.alt() => Some(Global::Diagnostic {
-            forward: !m.shift(),
-        }),
-        Key::Named(Named::F12) if m.is_empty() => Some(Global::Definition),
-        Key::Named(Named::F12) if m == Modifiers::SHIFT => Some(Global::References),
-        Key::Named(Named::F2) if m.is_empty() => Some(Global::Rename),
-        // Ctrl also on macOS, as in VS Code.
-        Key::Named(Named::Space) if m == Modifiers::CTRL => Some(Global::Complete),
-        Key::Named(Named::Space) if m == Modifiers::CTRL | Modifiers::SHIFT => {
-            Some(Global::SignatureHelp)
-        }
-        // Ctrl+Tab on every platform (Cmd+Tab belongs to macOS).
-        Key::Named(Named::Tab) if m.control() && !m.alt() => Some(Global::CycleTab {
-            forward: !m.shift(),
-        }),
-        _ if primary(m) && !(m.control() && m.alt()) => {
-            match key.to_latin(physical)?.to_ascii_lowercase() {
-                'f' => Some(Global::Find),
-                'h' => Some(Global::FindReplace),
-                'w' => Some(Global::CloseTab),
-                'n' => Some(Global::NewFile),
-                'k' => Some(Global::ChordK),
-                'o' => Some(Global::OpenFile),
-                'p' => Some(Global::Picker),
-                'i' => Some(Global::Info),
-                _ => Some(Global::Other),
-            }
-        }
         Key::Named(Named::Control | Named::Shift | Named::Alt | Named::Super) => None,
         _ => Some(Global::Other),
     }
 }
 
-/// Maps a key press to an action. `text` is the text the key would
-/// produce, as reported by the platform.
+/// Maps a key press in the editor to an action. `text` is the text the key
+/// would produce, as reported by the platform.
 pub fn map(
+    keymap: &Keymap,
     key: &Key,
     physical: Physical,
     modifiers: Modifiers,
     text: Option<&str>,
 ) -> Option<Action> {
-    if let Some(action) = shortcut(key, physical, modifiers) {
-        return Some(action);
-    }
-    if is_format(key, physical, modifiers) {
-        return None;
+    if let Some(chord) = chord(key, physical, modifiers) {
+        if let Some(cmd) = keymap.editor_command(&chord) {
+            return Some(Action::Run(cmd));
+        }
+        // The app's shortcut (Alt+←, Shift+Alt+F, Ctrl+Tab...): not an
+        // editing key, not text.
+        if keymap.is_bound(&chord) {
+            return None;
+        }
     }
     edit_command(key, modifiers, text).map(Action::Edit)
 }
 
 fn edit_command(key: &Key, modifiers: Modifiers, text: Option<&str>) -> Option<Command> {
-    // Alt+←/→ belong to the history of positions (an app key).
-    if !cfg!(target_os = "macos")
-        && modifiers == Modifiers::ALT
-        && matches!(key, Key::Named(Named::ArrowLeft | Named::ArrowRight))
-    {
-        return None;
-    }
     if let Key::Named(named) = key {
         let command = match named {
-            Named::ArrowUp | Named::ArrowDown if add_cursor_modifiers(modifiers) => {
-                Some(Command::AddCursorVertical {
-                    down: *named == Named::ArrowDown,
-                })
-            }
             Named::Enter => Some(Command::InsertNewline),
             Named::Backspace => Some(Command::DeleteBackward),
             Named::Delete => Some(Command::DeleteForward),
-            // Ctrl+Tab switches tabs (also on macOS, where Ctrl is not primary).
+            // Tab with Ctrl never inserts a tab (Ctrl+Tab switches tabs).
             Named::Tab if !modifiers.shift() && !primary(modifiers) && !modifiers.control() => {
                 Some(Command::InsertTab)
             }
@@ -212,27 +313,6 @@ fn edit_command(key: &Key, modifiers: Modifiers, text: Option<&str>) -> Option<C
         }
     }
     insert_text(modifiers, text)
-}
-
-/// Ctrl/Cmd shortcuts. `to_latin` keeps them on the same keys with non-Latin
-/// layouts (e.g. Cyrillic).
-fn shortcut(key: &Key, physical: Physical, m: Modifiers) -> Option<Action> {
-    // Ctrl+Alt is AltGr on Windows: it types text, it is never a shortcut.
-    if !primary(m) || (m.control() && m.alt()) {
-        return None;
-    }
-    Some(match key.to_latin(physical)?.to_ascii_lowercase() {
-        'd' => Action::Edit(Command::SelectNextOccurrence),
-        'l' if m.shift() => Action::Edit(Command::SelectAllOccurrences),
-        'z' if m.shift() => Action::Edit(Command::Redo),
-        'z' => Action::Edit(Command::Undo),
-        'y' => Action::Edit(Command::Redo),
-        's' => Action::Save,
-        'c' => Action::Copy,
-        'x' => Action::Cut,
-        'v' => Action::Paste,
-        _ => return None,
-    })
 }
 
 fn insert_text(m: Modifiers, text: Option<&str>) -> Option<Command> {
@@ -285,167 +365,202 @@ mod tests {
         Key::Named(n)
     }
 
+    fn keymap() -> Keymap {
+        Keymap::default()
+    }
+
+    /// What the app does with a key and no pending chord.
+    fn app(key: &Key, m: Modifiers) -> Resolved {
+        let chord = chord(key, NO_CODE, m).expect("a chord");
+        keymap().resolve(None, chord)
+    }
+
+    fn edit(key: &Key, m: Modifiers, text: Option<&str>) -> Option<Action> {
+        map(&keymap(), key, NO_CODE, m, text)
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn alt_arrows_navigate_and_do_not_move() {
         let left = named(Named::ArrowLeft);
+        assert_eq!(app(&left, Modifiers::ALT), Resolved::Run(Cmd::NavBack));
+        assert_eq!(edit(&left, Modifiers::ALT, None), None);
+        // Shift+Alt is not navigation.
         assert_eq!(
-            global(&left, NO_CODE, Modifiers::ALT),
-            Some(Global::Navigate { back: true })
+            app(&left, Modifiers::ALT | Modifiers::SHIFT),
+            Resolved::None
         );
-        assert_eq!(map(&left, NO_CODE, Modifiers::ALT, None), None);
-        // Shift+Alt and Ctrl+Alt are not navigation.
-        assert_ne!(
-            global(&left, NO_CODE, Modifiers::ALT | Modifiers::SHIFT),
-            Some(Global::Navigate { back: true })
-        );
-        assert!(map(&left, NO_CODE, NONE, None).is_some());
+        assert!(edit(&left, NONE, None).is_some());
     }
 
     #[test]
     fn typing_and_shortcuts() {
         let text = |s: &str| Some(Action::Edit(Command::InsertText(s.into())));
-        assert_eq!(map(&ch("a"), NO_CODE, NONE, Some("a")), text("a"));
-        assert_eq!(map(&ch("a"), NO_CODE, Modifiers::CTRL, Some("\u{1}")), None);
+        assert_eq!(edit(&ch("a"), NONE, Some("a")), text("a"));
+        assert_eq!(edit(&ch("a"), Modifiers::CTRL, Some("\u{1}")), None);
         // AltGr on Windows = Ctrl+Alt: still text.
         let altgr = Modifiers::CTRL | Modifiers::ALT;
-        assert_eq!(map(&ch("["), NO_CODE, altgr, Some("[")), text("["));
+        assert_eq!(edit(&ch("["), altgr, Some("[")), text("["));
+        assert_eq!(edit(&named(Named::Space), NONE, Some(" ")), text(" "));
+        // AltGr+E = € on Italian layouts: text, not a shortcut.
+        let e = Physical::Code(Code::KeyE);
         assert_eq!(
-            map(&named(Named::Space), NO_CODE, NONE, Some(" ")),
-            text(" ")
+            map(&keymap(), &ch("€"), e, altgr, Some("€")),
+            Some(Action::Edit(Command::InsertText("€".into())))
         );
     }
 
     #[test]
     fn named_keys() {
-        let enter = map(&named(Named::Enter), NO_CODE, NONE, Some("\r"));
+        let enter = edit(&named(Named::Enter), NONE, Some("\r"));
         assert_eq!(enter, Some(Action::Edit(Command::InsertNewline)));
-        let tab = map(&named(Named::Tab), NO_CODE, NONE, Some("\t"));
+        let tab = edit(&named(Named::Tab), NONE, Some("\t"));
         assert_eq!(tab, Some(Action::Edit(Command::InsertTab)));
         assert_eq!(
-            map(&named(Named::Tab), NO_CODE, Modifiers::SHIFT, Some("\t")),
+            edit(&named(Named::Tab), Modifiers::SHIFT, Some("\t")),
             Some(Action::Edit(Command::PrevTabStop))
         );
         assert_eq!(
-            map(&named(Named::ArrowLeft), NO_CODE, Modifiers::SHIFT, None),
+            edit(&named(Named::ArrowLeft), Modifiers::SHIFT, None),
             Some(Action::Edit(Command::Move {
                 movement: Movement::Left,
                 extend: true
             }))
         );
+        assert_eq!(edit(&named(Named::Tab), Modifiers::CTRL, None), None);
+        assert_eq!(edit(&named(Named::Escape), NONE, None), None);
     }
 
     #[test]
-    fn undo_redo() {
+    fn editor_commands() {
         let primary = Modifiers::COMMAND;
         let z = Physical::Code(Code::KeyZ);
+        let run = |c| Some(Action::Run(c));
+        assert_eq!(map(&keymap(), &ch("z"), z, primary, None), run(Cmd::Undo));
         assert_eq!(
-            map(&ch("z"), z, primary, None),
-            Some(Action::Edit(Command::Undo))
+            map(&keymap(), &ch("Z"), z, primary | Modifiers::SHIFT, None),
+            run(Cmd::Redo)
         );
-        assert_eq!(
-            map(&ch("Z"), z, primary | Modifiers::SHIFT, None),
-            Some(Action::Edit(Command::Redo))
-        );
-        assert_eq!(
-            map(&ch("y"), NO_CODE, primary, None),
-            Some(Action::Edit(Command::Redo))
-        );
+        assert_eq!(edit(&ch("y"), primary, None), run(Cmd::Redo));
         // Non-Latin layout: the physical key decides.
+        assert_eq!(map(&keymap(), &ch("я"), z, primary, None), run(Cmd::Undo));
+        assert_eq!(edit(&ch("v"), primary, None), run(Cmd::Paste));
         assert_eq!(
-            map(&ch("я"), z, primary, None),
-            Some(Action::Edit(Command::Undo))
+            edit(&ch("d"), primary, None),
+            run(Cmd::SelectNextOccurrence)
         );
-        assert_eq!(map(&ch("s"), NO_CODE, primary, None), Some(Action::Save));
-        assert_eq!(map(&ch("v"), NO_CODE, primary, None), Some(Action::Paste));
+        assert_eq!(
+            edit(&ch("L"), primary | Modifiers::SHIFT, None),
+            run(Cmd::SelectAllOccurrences)
+        );
+        assert_eq!(edit(&ch("l"), primary, None), None);
+        assert_eq!(
+            edit(&named(Named::ArrowDown), primary | Modifiers::ALT, None),
+            run(Cmd::CursorBelow)
+        );
+        // Editor commands are not the app's.
+        assert_eq!(app(&ch("z"), primary), Resolved::None);
     }
 
     #[test]
-    fn multi_cursor_keys() {
+    fn app_commands() {
         let primary = Modifiers::COMMAND;
+        assert_eq!(app(&ch("s"), primary), Resolved::Run(Cmd::FileSave));
+        assert_eq!(edit(&ch("s"), primary, None), None);
+        assert_eq!(app(&ch("h"), primary), Resolved::Run(Cmd::FindReplace));
+        assert_eq!(app(&ch("p"), primary), Resolved::Run(Cmd::QuickOpen));
         assert_eq!(
-            map(&ch("d"), Physical::Code(Code::KeyD), primary, None),
-            Some(Action::Edit(Command::SelectNextOccurrence))
+            app(&ch("P"), primary | Modifiers::SHIFT),
+            Resolved::Run(Cmd::Palette)
+        );
+        assert_eq!(app(&named(Named::F1), NONE), Resolved::Run(Cmd::Palette));
+        assert_eq!(
+            app(&named(Named::Tab), Modifiers::CTRL | Modifiers::SHIFT),
+            Resolved::Run(Cmd::TabPrev)
         );
         assert_eq!(
-            map(&ch("L"), NO_CODE, primary | Modifiers::SHIFT, None),
-            Some(Action::Edit(Command::SelectAllOccurrences))
+            app(&named(Named::Space), Modifiers::CTRL),
+            Resolved::Run(Cmd::Complete)
         );
-        assert_eq!(map(&ch("l"), NO_CODE, primary, None), None);
+        assert_eq!(edit(&named(Named::Space), Modifiers::CTRL, Some(" ")), None);
         assert_eq!(
-            map(
-                &named(Named::ArrowDown),
-                NO_CODE,
-                primary | Modifiers::ALT,
-                None
-            ),
-            Some(Action::Edit(Command::AddCursorVertical { down: true }))
-        );
-        // Esc and Ctrl+F are left to the app.
-        assert_eq!(map(&named(Named::Escape), NO_CODE, NONE, None), None);
-        assert_eq!(map(&ch("f"), NO_CODE, primary, Some("\u{6}")), None);
-        assert_eq!(
-            global(&named(Named::Escape), NO_CODE, NONE),
-            Some(Global::Escape)
+            app(&named(Named::F12), Modifiers::SHIFT),
+            Resolved::Run(Cmd::References)
         );
         assert_eq!(
-            global(&ch("h"), NO_CODE, primary),
-            Some(Global::FindReplace)
+            app(&named(Named::F8), NONE),
+            Resolved::Run(Cmd::NextDiagnostic)
         );
+        // Shift+Alt+F is never text (also on macOS).
+        let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
+        assert_eq!(app(&ch("F"), shift_alt), Resolved::Run(Cmd::Format));
+        assert_eq!(edit(&ch("F"), shift_alt, Some("F")), None);
+    }
+
+    #[test]
+    fn chords() {
+        let primary = Modifiers::COMMAND;
+        let k = chord(&ch("k"), NO_CODE, primary).unwrap();
+        let o = chord(&ch("o"), NO_CODE, primary).unwrap();
+        let km = keymap();
+        assert_eq!(km.resolve(None, k), Resolved::Pending(k));
+        assert_eq!(km.resolve(Some(k), o), Resolved::Run(Cmd::FolderOpen));
+        // Any other second key cancels.
+        let x = chord(&ch("x"), NO_CODE, NONE).unwrap();
+        assert_eq!(km.resolve(Some(k), x), Resolved::None);
+        // Ctrl+O alone is still "open file".
+        assert_eq!(km.resolve(None, o), Resolved::Run(Cmd::FileOpen));
+    }
+
+    #[test]
+    fn fixed_keys() {
+        assert_eq!(fixed(&named(Named::Escape), NONE), Some(Global::Escape));
         assert_eq!(
-            global(&named(Named::Enter), NO_CODE, Modifiers::SHIFT),
+            fixed(&named(Named::Enter), Modifiers::SHIFT),
             Some(Global::Enter { shift: true })
         );
-        let ctrl = Modifiers::CTRL;
-        assert_eq!(map(&named(Named::Tab), NO_CODE, ctrl, None), None);
         assert_eq!(
-            global(&named(Named::Tab), NO_CODE, ctrl | Modifiers::SHIFT),
-            Some(Global::CycleTab { forward: false })
-        );
-        assert_eq!(global(&ch("w"), NO_CODE, primary), Some(Global::CloseTab));
-        assert_eq!(global(&ch("n"), NO_CODE, primary), Some(Global::NewFile));
-        assert_eq!(global(&ch("o"), NO_CODE, primary), Some(Global::OpenFile));
-        assert_eq!(global(&ch("k"), NO_CODE, primary), Some(Global::ChordK));
-        assert_eq!(global(&ch("a"), NO_CODE, NONE), Some(Global::Other));
-        assert_eq!(global(&named(Named::Shift), NO_CODE, NONE), None);
-        assert_eq!(global(&ch("p"), NO_CODE, primary), Some(Global::Picker));
-        let space = named(Named::Space);
-        assert_eq!(
-            global(&space, NO_CODE, Modifiers::CTRL),
-            Some(Global::Complete)
-        );
-        assert_eq!(map(&space, NO_CODE, Modifiers::CTRL, Some(" ")), None);
-        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
-        assert_eq!(
-            global(&space, NO_CODE, ctrl_shift),
-            Some(Global::SignatureHelp)
-        );
-        assert_eq!(map(&space, NO_CODE, ctrl_shift, Some(" ")), None);
-        assert_eq!(
-            global(&named(Named::F12), NO_CODE, Modifiers::SHIFT),
-            Some(Global::References)
-        );
-        assert_eq!(
-            global(&named(Named::F2), NO_CODE, NONE),
-            Some(Global::Rename)
-        );
-        let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
-        assert_eq!(global(&ch("F"), NO_CODE, shift_alt), Some(Global::Format));
-        assert_eq!(map(&ch("F"), NO_CODE, shift_alt, Some("F")), None);
-        assert_eq!(
-            global(&named(Named::ArrowDown), NO_CODE, NONE),
+            fixed(&named(Named::ArrowDown), NONE),
             Some(Global::Arrow { down: true })
         );
         assert_eq!(
-            global(&named(Named::ArrowDown), NO_CODE, Modifiers::SHIFT),
+            fixed(&named(Named::ArrowDown), Modifiers::SHIFT),
             Some(Global::Other)
         );
-        // AltGr+E = € on Italian layouts: text, not a shortcut.
-        let altgr = Modifiers::CTRL | Modifiers::ALT;
-        let e = Physical::Code(Code::KeyE);
+        assert_eq!(fixed(&named(Named::Shift), NONE), None);
+        assert_eq!(fixed(&ch("a"), NONE), Some(Global::Other));
+    }
+
+    #[test]
+    fn configured_shortcuts_replace_the_defaults() {
+        let parse = |s: &[&str]| Bindings(s.iter().map(|k| Binding::parse(k).unwrap()).collect());
+        let mut keys = BTreeMap::new();
+        // Ctrl+P opens the palette; "Vai al file" loses Ctrl+P (taken).
+        keys.insert("palette.open".to_owned(), parse(&["mod+p"]));
+        // No shortcut for "save".
+        keys.insert("file.save".to_owned(), parse(&[]));
+        keys.insert("boh.mah".to_owned(), parse(&["f9"]));
+        let (km, errors) = Keymap::new(&keys);
+        assert_eq!(errors, ["[keys]: comando sconosciuto \"boh.mah\""]);
+        let primary = Modifiers::COMMAND;
+        let resolve = |key: &Key, m| km.resolve(None, chord(key, NO_CODE, m).unwrap());
+        assert_eq!(resolve(&ch("p"), primary), Resolved::Run(Cmd::Palette));
+        // The default Ctrl+Shift+P and F1 are gone.
+        assert_eq!(resolve(&named(Named::F1), NONE), Resolved::None);
+        assert_eq!(resolve(&ch("s"), primary), Resolved::None);
+        assert_eq!(km.shortcut(Cmd::QuickOpen), None);
         assert_eq!(
-            map(&ch("€"), e, altgr, Some("€")),
-            Some(Action::Edit(Command::InsertText("€".into())))
+            km.shortcut_text(Cmd::Palette),
+            Binding::parse("mod+p").unwrap().to_string()
         );
+        // An editor command moved to another key.
+        keys.clear();
+        keys.insert("edit.undo".to_owned(), parse(&["alt+z"]));
+        let (km, _) = Keymap::new(&keys);
+        assert_eq!(
+            map(&km, &ch("z"), NO_CODE, Modifiers::ALT, Some("z")),
+            Some(Action::Run(Cmd::Undo))
+        );
+        assert_eq!(map(&km, &ch("z"), NO_CODE, primary, None), None);
     }
 }

@@ -4,22 +4,12 @@
 use iced::widget::{button, column, container, mouse_area, opaque, row, rule, space, text};
 use iced::{Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
 
-/// The menu's entries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Item {
-    NewFile,
-    OpenFile,
-    OpenFolder,
-    Save,
-    CloseTab,
-    Settings,
-    ProjectSettings,
-    Quit,
-}
+use crate::commands::Cmd;
+use crate::keymap::Keymap;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Msg {
-    Pick(Item),
+    Pick(Cmd),
     /// A click outside the menu.
     Close,
 }
@@ -27,19 +17,22 @@ pub enum Msg {
 /// Height of the tab bar: the menu opens just below it.
 const TOP: f32 = 25.0;
 
-pub fn view() -> Element<'static, Msg> {
+pub fn view(keymap: &Keymap) -> Element<'static, Msg> {
+    let entry = |label, cmd| entry(label, keymap.shortcut_text(cmd), cmd);
     let entries = column![
-        entry("Nuovo file", "Ctrl+N", Item::NewFile),
-        entry("Apri file…", "Ctrl+O", Item::OpenFile),
-        entry("Apri cartella…", "Ctrl+K Ctrl+O", Item::OpenFolder),
+        entry("Nuovo file", Cmd::FileNew),
+        entry("Apri file…", Cmd::FileOpen),
+        entry("Apri cartella…", Cmd::FolderOpen),
         separator(),
-        entry("Salva", "Ctrl+S", Item::Save),
-        entry("Chiudi tab", "Ctrl+W", Item::CloseTab),
+        entry("Salva", Cmd::FileSave),
+        entry("Chiudi tab", Cmd::TabClose),
         separator(),
-        entry("Impostazioni", "", Item::Settings),
-        entry("Impostazioni del progetto", "", Item::ProjectSettings),
+        entry("Tutti i comandi…", Cmd::Palette),
+        entry("Impostazioni", Cmd::Settings),
+        entry("Impostazioni del progetto", Cmd::ProjectSettings),
+        entry("Tema…", Cmd::ThemeSelect),
         separator(),
-        entry("Esci", "", Item::Quit),
+        entry("Esci", Cmd::Quit),
     ]
     .padding(4);
     let card = container(entries).width(260).style(card_style);
@@ -51,7 +44,7 @@ pub fn view() -> Element<'static, Msg> {
     opaque(mouse_area(placed).on_press(Msg::Close))
 }
 
-fn entry(label: &'static str, shortcut: &'static str, item: Item) -> Element<'static, Msg> {
+fn entry(label: &'static str, shortcut: String, cmd: Cmd) -> Element<'static, Msg> {
     let content = row![
         text(label).size(13),
         space::horizontal(),
@@ -79,7 +72,7 @@ fn entry(label: &'static str, shortcut: &'static str, item: Item) -> Element<'st
                 ..button::Style::default()
             }
         })
-        .on_press(Msg::Pick(item))
+        .on_press(Msg::Pick(cmd))
         .into()
 }
 

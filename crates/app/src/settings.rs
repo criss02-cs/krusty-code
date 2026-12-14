@@ -11,6 +11,7 @@ use editor_lsp::servers::{self, ServerConfig};
 use editor_syntax::language;
 use iced::Task;
 
+use crate::keymap::Keymap;
 use crate::modal::Modal;
 use crate::theme::AppTheme;
 use crate::{App, Message, widget};
@@ -110,7 +111,14 @@ impl Settings {
 pub fn describe(errors: &[ConfigError]) -> String {
     let mut text = errors
         .iter()
-        .map(ToString::to_string)
+        .map(|e| {
+            // No file: an error of the merged configuration.
+            if e.path.as_os_str().is_empty() {
+                e.message.clone()
+            } else {
+                e.to_string()
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n\n");
     text.push_str("\n\nI file con errori sono ignorati: valgono gli altri e i valori di default.");
@@ -129,6 +137,15 @@ impl App {
             editor_config::theme::load_all(editor_config::theme::user_dir().as_deref());
         errors.extend(theme_errors);
         self.settings.themes = themes;
+        let (keymap, key_errors) = Keymap::new(&self.settings.config.keys);
+        self.keymap = keymap;
+        errors.extend(key_errors.into_iter().map(|message| ConfigError {
+            path: PathBuf::new(),
+            line: None,
+            column: None,
+            snippet: None,
+            message,
+        }));
         let name = self.settings.config.theme.clone();
         if !self.apply_theme(&name) {
             errors.push(ConfigError {
@@ -161,6 +178,30 @@ impl App {
         };
         self.theme = AppTheme::new(theme, self.theme.generation + 1);
         true
+    }
+
+    /// Writes `theme = "name"` in the global configuration (comments and
+    /// the rest of the file stay), creating it from the example if missing.
+    pub(crate) fn save_theme(&mut self, name: &str) {
+        self.settings.config.theme = name.to_owned();
+        let Some(path) = editor_config::global_file() else {
+            return;
+        };
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| EXAMPLE.to_owned());
+        let result = set_theme(&text, name)
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                path.parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::write(&path, text))
+                    .map_err(|e| e.to_string())
+            });
+        if let Err(e) = result {
+            self.modal = Some(Modal::Error {
+                title: "Impossibile salvare il tema".to_owned(),
+                details: format!("{}\n{e}", path.display()),
+            });
+        }
     }
 
     pub(crate) fn theme_names(&self) -> Vec<String> {
@@ -224,6 +265,13 @@ impl App {
     }
 }
 
+/// `text` with its top-level `theme` set to `name`.
+fn set_theme(text: &str, name: &str) -> Result<String, toml_edit::TomlError> {
+    let mut doc: toml_edit::DocumentMut = text.parse()?;
+    doc["theme"] = toml_edit::value(name);
+    Ok(doc.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,6 +294,19 @@ mod tests {
         let loaded = editor_config::from_sources(&[(PathBuf::from("x"), uncommented)]);
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
         assert!(loaded.config.format_on_save("Python"));
+    }
+
+    #[test]
+    fn the_theme_is_written_keeping_the_rest() {
+        let text = set_theme(EXAMPLE, "Chiaro").unwrap();
+        assert!(text.contains("# font_size = 15"));
+        let loaded = editor_config::from_sources(&[(PathBuf::from("x"), text.clone())]);
+        assert_eq!(loaded.config.theme, "Chiaro");
+        let again = set_theme(&text, "Scuro").unwrap();
+        assert_eq!(
+            again.matches("theme = ").count(),
+            text.matches("theme = ").count()
+        );
     }
 
     #[test]

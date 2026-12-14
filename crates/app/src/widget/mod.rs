@@ -23,7 +23,7 @@ use iced::{
 };
 
 use crate::diagnostics::{Diagnostic, Severity};
-use crate::keymap::{self, Action};
+use crate::keymap::{self, Action, Keymap};
 use crate::theme::{AppTheme, color};
 pub use layout::Font;
 use layout::{LineCache, LineLayout, TextStyle, lock_fonts};
@@ -98,6 +98,10 @@ pub struct EditorView<'a, Message> {
     /// Diagnostics of the document, sorted by start.
     diagnostics: &'a [Diagnostic],
     font: Option<&'a Font>,
+    keymap: Option<&'a Keymap>,
+    /// The first key of a two-key shortcut was pressed: the app takes the
+    /// next one.
+    chord_pending: bool,
 }
 
 impl<'a, Message> EditorView<'a, Message> {
@@ -108,6 +112,12 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn syntax(mut self, syntax: Option<&'a Syntax>) -> Self {
         self.syntax = syntax;
+        self
+    }
+
+    pub fn keymap(mut self, keymap: &'a Keymap, chord_pending: bool) -> Self {
+        self.keymap = Some(keymap);
+        self.chord_pending = chord_pending;
         self
     }
 
@@ -156,6 +166,8 @@ pub fn editor_view<'a, Message>(
         syntax: None,
         diagnostics: &[],
         font: None,
+        keymap: None,
+        chord_pending: false,
     }
 }
 
@@ -689,8 +701,17 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 modifiers,
                 text,
                 ..
-            }) if state.is_focused => {
-                let Some(action) = keymap::map(key, *physical_key, *modifiers, text.as_deref())
+            }) if state.is_focused && !self.chord_pending => {
+                let default_keymap;
+                let keymap = match self.keymap {
+                    Some(k) => k,
+                    None => {
+                        default_keymap = Keymap::default();
+                        &default_keymap
+                    }
+                };
+                let Some(action) =
+                    keymap::map(keymap, key, *physical_key, *modifiers, text.as_deref())
                 else {
                     return;
                 };

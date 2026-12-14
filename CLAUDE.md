@@ -100,11 +100,13 @@ crates/config (editor-config) serde, toml 1, directories; nessuna dipendenza di 
 crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
                   picker, chiusure, dialoghi), Message, update/view, subscription
-  keymap.rs       tasti → Action / Global; unico punto per il modificatore primario
+  commands.rs     registro dei comandi: Cmd, id, etichetta, ambito, tasti di default
+  keymap.rs       Keymap (default + [keys]), chord, risoluzione; modificatore primario
+  palette.rs      command palette e scelta del tema (overlay del picker)
   tabs.rs         barra delle tab
   dialog.rs       dialoghi di file rfd asincroni con la finestra come parent
   modal.rs        modale disegnato dall'app: conferma di chiusura, errori, resoconti
-  menu.rs         menu "File" disegnato dall'app (pulsante a sinistra delle tab)
+  menu.rs         menu "File" disegnato dall'app: voci = comandi del registro
   picker.rs       fuzzy file picker: scan con ignore, matching con nucleo
   theme.rs        AppTheme: palette di iced, colori di UI e diagnostiche, SyntaxTheme
   search_bar.rs   barra cerca/sostituisci (widget iced normali), conteggio asincrono
@@ -444,17 +446,17 @@ iced non permette.
 - Focus: `EditorView::operate` registra lo stato come `Focusable` con `EDITOR_ID`, così
   `widget::operation::focus(id)` sposta il focus tra editor e campi della barra
   (toglie il focus agli altri). Un click fuori dall'editor lo toglie comunque.
-- **Tasti globali** (`keymap::global`): Ctrl+F, Ctrl+H, Esc, Invio. L'editor non li
-  cattura (Invio sì: inserisce un a capo); arrivano all'app con
-  `event::listen_with`, che riceve anche lo `Status`:
+- **Tasti dell'app** (`Message::Key` → `App::key`, vedi Comandi): le scorciatoie di
+  ambito App più Esc, Invio, ↑/↓. L'editor non li cattura (Invio sì: inserisce un a
+  capo); arrivano all'app con `event::listen_with`, che riceve anche lo `Status`:
   - Esc `Captured` = l'ha usato il `text_input` della ricerca (che lo cattura e perde il
     focus) → chiude la barra e ridà il focus all'editor. Esc `Ignored` = editor: con più
     cursori `CollapseToPrimary`, altrimenti chiude la barra.
   - Invio `Ignored` con la barra aperta = dal campo di ricerca (che non ha `on_submit`)
     → successiva, Maiusc+Invio precedente. Il campo sostituisci ha `on_submit` =
     Sostituisci.
-  - Con il picker aperto Esc e Ctrl+P lo chiudono, ↑/↓ (senza modificatori, solo
-    `Ignored`) muovono la selezione, Invio è l'`on_submit` del suo campo.
+  - Con il picker (o la palette) aperto Esc e la sua scorciatoia lo chiudono, ↑/↓
+    (senza modificatori) muovono la selezione, Invio è l'`on_submit` del suo campo.
 
 ### Tab, chiusura e dialoghi
 - Lo scroll appartiene al documento: lo stato del widget tiene
@@ -470,10 +472,9 @@ iced non permette.
   lascia aperte tutte le tab. Poi `iced::exit()`.
 - Menu "File" (`menu.rs`): iced non ha menu nativi (con `muda` servirebbe codice
   `unsafe` per agganciarlo all'HWND), quindi è un overlay disegnato dall'app sotto il
-  pulsante "File" della barra delle tab. Voci: Nuovo file, Apri file…, Apri
-  cartella…, Salva, Chiudi tab, Esci (= chiusura della finestra). Ogni voce riusa
-  l'azione della scorciatoia; click fuori o Esc lo chiudono, qualsiasi tasto globale
-  anche.
+  pulsante "File" della barra delle tab. Ogni voce è un `Cmd` del registro (con la
+  scorciatoia attuale) eseguito da `App::run`; Esci = chiusura della finestra. Click
+  fuori o Esc lo chiudono, qualsiasi tasto dell'app anche.
 - Conferma ed errori (`modal.rs`): `App::modal: Option<Modal>`, disegnato
   dall'app (tema scuro, sfondo oscurato che assorbe i click). Mentre è aperto
   `update` lascia passare solo i suoi pulsanti, Invio (pulsante evidenziato: Salva,
@@ -567,34 +568,43 @@ iced non permette.
   Menlo, JetBrains Mono, DejaVu Sans Mono, Liberation Mono (`Family::Monospace` di
   fontdb su Windows è Courier New). `char_width` è misurata su "0000000000".
 
-### Keymap (`keymap.rs`)
-- `primary()` = `Modifiers::command()` (Ctrl, Cmd su macOS): **unico punto** in cui si
-  decide. Salto di parola con `jump()` (Ctrl, Alt su macOS); Cmd+frecce su macOS =
-  inizio/fine riga e documento.
-- Le scorciatoie usano `Key::to_latin(physical_key)` (minuscolo), così Ctrl+Z resta sul
-  tasto Z anche con layout non latini.
-- Accordi: Ctrl+K arma `App::chord`; il tasto successivo lo consuma (Ctrl+O →
-  Apri cartella, qualsiasi altro tasto lo annulla: per questo `keymap::global`
-  restituisce `Global::Other` per ogni tasto che non è un modificatore). Ctrl+Shift+O
-  è lasciato libero per "vai al simbolo" (M4); su questa macchina è anche un tasto
-  rapido globale di un altro programma (`RegisterHotKey` → errore 1409) e non
-  arriva mai all'app.
-- Ctrl+Tab è Ctrl su tutte le piattaforme (Cmd+Tab è di macOS); Tab con Ctrl non
-  inserisce mai una tabulazione.
-- AltGr su Windows arriva come Ctrl+Alt e deve produrre testo (es. `[` = AltGr+è sulla
-  tastiera italiana): è scorciatoia solo Ctrl **senza** Alt, o Cmd.
-- Ctrl+Alt non è mai una scorciatoia con lettere (AltGr+E = € deve scrivere); fanno
-  eccezione Ctrl+Alt+↑/↓, che non producono testo.
-- Alt+←/→ (Windows/Linux) sono la cronologia delle posizioni: `edit_command` le
-  esclude dai movimenti. Su macOS Alt+frecce saltano le parole, quindi la cronologia
-  è Ctrl+- / Ctrl+Shift+-.
-- Scorciatoie: Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, Ctrl+S, Ctrl+C/X/V, Ctrl+D, Ctrl+Shift+L,
-  Ctrl+Alt+↑/↓, Ctrl+click; globali (app) Ctrl+F, Ctrl+H, Ctrl+P, Ctrl+N, Ctrl+O,
-  Ctrl+K Ctrl+O, Ctrl+K Ctrl+I, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, F8, Shift+F8, F12,
-  Shift+F12, F2, Ctrl+Space, Ctrl+Shift+Space, Shift+Alt+F, Alt+←/→, Esc, Invio,
-  ↑/↓ (picker e completamento). Shift+Tab (editor) = segnaposto precedente.
-- Shift+Alt+F non è mai testo (`is_format`): anche su macOS, dove Option+Shift+F
-  scriverebbe un carattere.
+### Comandi, scorciatoie e palette (`commands.rs`, `keymap.rs`, `palette.rs`)
+- `commands::COMMANDS`: **unico registro** (`Cmd`, id per `[keys]`, etichetta per la
+  palette, ambito, scorciatoie di default scritte come in configurazione, `mod` =
+  Ctrl/Cmd). Lo usano palette, menu File e `Keymap`. `App::run(cmd)` è l'unico
+  punto che esegue un comando (scorciatoia, palette, menu).
+- `Keymap::new(&config.keys)`: per ogni comando i default, o quelli configurati che
+  li sostituiscono (`""` = nessuna); una combinazione configurata toglie la stessa
+  ai default degli altri comandi. Id sconosciuti → errore di configurazione.
+- Risoluzione: i comandi di ambito **Editor** (undo/redo, copia/taglia/incolla,
+  Ctrl+D, Ctrl+Shift+L, cursori sopra/sotto) li risolve il widget, solo con il
+  focus: i campi (ricerca, rename) tengono i loro Ctrl+C/V. Quelli di ambito
+  **App** e tutti gli accordi su due tasti li risolve l'app: la subscription
+  (`listen_with` accetta solo un `fn`, senza il keymap) manda `Message::Key`, e
+  `App::key` → `Keymap::resolve(pending, chord)` → `Global::Run(cmd)`, oppure
+  `Pending` (primo tasto di un accordo, in `App::chord`; il widget ignora i tasti
+  finché è armato), oppure i tasti fissi (`keymap::fixed`: Esc, Invio, ↑/↓, Other).
+- Nel widget (`keymap::map`): comando di editor → `Action::Run`; un tasto che
+  inizia una qualsiasi scorciatoia non è mai testo né tasto di editing (Alt+←/→,
+  Shift+Alt+F, Ctrl+Tab); poi i tasti fissi (frecce, Home/End, PagSu/Giù, Invio,
+  Backspace/Canc, Tab, Shift+Tab = segnaposto precedente) e il testo.
+- `keymap::chord`: le lettere vengono da `Key::to_latin(physical_key)` (minuscole),
+  così Ctrl+Z resta sul tasto Z con layout non latini. Ctrl+Alt con un carattere è
+  AltGr su Windows (es. `[` = AltGr+è, € = AltGr+E): mai una scorciatoia.
+  Ctrl+Alt+↑/↓ sì (non producono testo).
+- Default notevoli: Ctrl+Shift+P/F1 palette, Ctrl+P file, Ctrl+K Ctrl+O apri
+  cartella, Ctrl+K Ctrl+I hover, Ctrl+K Ctrl+T tema, Ctrl+, impostazioni,
+  Ctrl+Tab (Ctrl anche su macOS), Ctrl+Space, Ctrl+Shift+Space, Shift+Alt+F,
+  F2/F8/F12, Alt+←/→ cronologia (su macOS Ctrl+- / Ctrl+Shift+-).
+  Ctrl+Shift+O è lasciato libero per "vai al simbolo"; su questa macchina è anche
+  un tasto rapido globale di un altro programma (`RegisterHotKey` → errore 1409) e
+  non arriva mai all'app.
+- Palette (`Overlay::Palette` nell'overlay del picker): comandi con la scorciatoia
+  attuale, filtro nucleo su etichetta (caratteri evidenziati) e id; 14 righe che
+  scorrono con la selezione. "Tema…" apre lo stesso elenco con i temi: ↑/↓ e il
+  filtro applicano il tema in anteprima, Esc torna a quello di prima, Invio lo
+  scrive in `theme` della configurazione globale con `toml_edit` (commenti e resto
+  del file restano; il file nasce dall'esempio se manca).
 
 ## LSP (`crates/lsp`)
 

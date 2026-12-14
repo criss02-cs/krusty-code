@@ -1,0 +1,278 @@
+//! Registro dei comandi: id (per la configurazione), nome leggibile (per la
+//! palette), ambito e scorciatoie di default. È l'unico elenco: lo usano la
+//! palette, il menu e le scorciatoie personalizzate (`[keys]`).
+
+/// Every command that can be bound to a key or run from the palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Cmd {
+    FileNew,
+    FileOpen,
+    FileSave,
+    FolderOpen,
+    TabClose,
+    TabNext,
+    TabPrev,
+    Quit,
+    Settings,
+    ProjectSettings,
+    ThemeSelect,
+    Palette,
+    QuickOpen,
+    Find,
+    FindReplace,
+    Definition,
+    References,
+    Rename,
+    Hover,
+    Complete,
+    SignatureHelp,
+    Format,
+    NextDiagnostic,
+    PrevDiagnostic,
+    NavBack,
+    NavForward,
+    Undo,
+    Redo,
+    Copy,
+    Cut,
+    Paste,
+    SelectNextOccurrence,
+    SelectAllOccurrences,
+    CursorAbove,
+    CursorBelow,
+}
+
+/// Where a command's keys are handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Wherever the focus is (keys reach the app's subscription).
+    App,
+    /// Only while the editor has the focus (fields keep their own keys,
+    /// like Ctrl+C in the search field).
+    Editor,
+}
+
+pub struct Info {
+    pub cmd: Cmd,
+    /// For `[keys]` in the configuration.
+    pub id: &'static str,
+    /// For the palette.
+    pub label: &'static str,
+    pub scope: Scope,
+    /// Default shortcuts, as in the configuration (`mod` = Ctrl, Cmd on macOS).
+    pub keys: &'static [&'static str],
+}
+
+const fn app(
+    cmd: Cmd,
+    id: &'static str,
+    label: &'static str,
+    keys: &'static [&'static str],
+) -> Info {
+    Info {
+        cmd,
+        id,
+        label,
+        scope: Scope::App,
+        keys,
+    }
+}
+
+const fn editor(
+    cmd: Cmd,
+    id: &'static str,
+    label: &'static str,
+    keys: &'static [&'static str],
+) -> Info {
+    Info {
+        cmd,
+        id,
+        label,
+        scope: Scope::Editor,
+        keys,
+    }
+}
+
+/// History of positions: Alt+←/→, or on macOS (where Alt+arrows jump
+/// words) Ctrl+- / Ctrl+Shift+-.
+const NAV_BACK: &[&str] = if cfg!(target_os = "macos") {
+    &["ctrl+-"]
+} else {
+    &["alt+left"]
+};
+const NAV_FORWARD: &[&str] = if cfg!(target_os = "macos") {
+    &["ctrl+shift+-"]
+} else {
+    &["alt+right"]
+};
+
+pub static COMMANDS: &[Info] = &[
+    app(
+        Cmd::Palette,
+        "palette.open",
+        "Mostra tutti i comandi",
+        &["mod+shift+p", "f1"],
+    ),
+    app(
+        Cmd::QuickOpen,
+        "file.quick_open",
+        "Vai al file…",
+        &["mod+p"],
+    ),
+    app(Cmd::FileNew, "file.new", "File: nuovo file", &["mod+n"]),
+    app(Cmd::FileOpen, "file.open", "File: apri file…", &["mod+o"]),
+    app(
+        Cmd::FolderOpen,
+        "folder.open",
+        "File: apri cartella…",
+        &["mod+k mod+o"],
+    ),
+    app(Cmd::FileSave, "file.save", "File: salva", &["mod+s"]),
+    app(Cmd::TabClose, "tab.close", "Tab: chiudi", &["mod+w"]),
+    // Ctrl also on macOS (Cmd+Tab belongs to the system).
+    app(Cmd::TabNext, "tab.next", "Tab: successiva", &["ctrl+tab"]),
+    app(
+        Cmd::TabPrev,
+        "tab.prev",
+        "Tab: precedente",
+        &["ctrl+shift+tab"],
+    ),
+    app(Cmd::Quit, "app.quit", "Esci", &[]),
+    app(
+        Cmd::Settings,
+        "settings.open",
+        "Preferenze: apri impostazioni",
+        &["mod+,"],
+    ),
+    app(
+        Cmd::ProjectSettings,
+        "settings.open_project",
+        "Preferenze: apri impostazioni del progetto",
+        &[],
+    ),
+    app(
+        Cmd::ThemeSelect,
+        "theme.select",
+        "Preferenze: tema…",
+        &["mod+k mod+t"],
+    ),
+    app(Cmd::Find, "find", "Cerca", &["mod+f"]),
+    app(Cmd::FindReplace, "find.replace", "Sostituisci", &["mod+h"]),
+    app(
+        Cmd::Definition,
+        "lsp.definition",
+        "Vai alla definizione",
+        &["f12"],
+    ),
+    app(
+        Cmd::References,
+        "lsp.references",
+        "Trova i riferimenti",
+        &["shift+f12"],
+    ),
+    app(Cmd::Rename, "lsp.rename", "Rinomina simbolo", &["f2"]),
+    app(
+        Cmd::Hover,
+        "lsp.hover",
+        "Mostra informazioni sul simbolo",
+        &["mod+k mod+i"],
+    ),
+    // Ctrl also on macOS, as in VS Code.
+    app(
+        Cmd::Complete,
+        "lsp.complete",
+        "Suggerimenti",
+        &["ctrl+space"],
+    ),
+    app(
+        Cmd::SignatureHelp,
+        "lsp.signature_help",
+        "Suggerimenti sui parametri",
+        &["ctrl+shift+space"],
+    ),
+    app(
+        Cmd::Format,
+        "lsp.format",
+        "Formatta documento",
+        &["shift+alt+f"],
+    ),
+    app(
+        Cmd::NextDiagnostic,
+        "diagnostic.next",
+        "Problema successivo",
+        &["f8"],
+    ),
+    app(
+        Cmd::PrevDiagnostic,
+        "diagnostic.prev",
+        "Problema precedente",
+        &["shift+f8"],
+    ),
+    app(Cmd::NavBack, "nav.back", "Indietro", NAV_BACK),
+    app(Cmd::NavForward, "nav.forward", "Avanti", NAV_FORWARD),
+    editor(Cmd::Undo, "edit.undo", "Annulla", &["mod+z"]),
+    editor(Cmd::Redo, "edit.redo", "Ripeti", &["mod+shift+z", "mod+y"]),
+    editor(Cmd::Copy, "edit.copy", "Copia", &["mod+c"]),
+    editor(Cmd::Cut, "edit.cut", "Taglia", &["mod+x"]),
+    editor(Cmd::Paste, "edit.paste", "Incolla", &["mod+v"]),
+    editor(
+        Cmd::SelectNextOccurrence,
+        "edit.select_next_occurrence",
+        "Aggiungi la prossima occorrenza alla selezione",
+        &["mod+d"],
+    ),
+    editor(
+        Cmd::SelectAllOccurrences,
+        "edit.select_all_occurrences",
+        "Seleziona tutte le occorrenze",
+        &["mod+shift+l"],
+    ),
+    editor(
+        Cmd::CursorAbove,
+        "edit.cursor_above",
+        "Aggiungi un cursore sopra",
+        &["mod+alt+up"],
+    ),
+    editor(
+        Cmd::CursorBelow,
+        "edit.cursor_below",
+        "Aggiungi un cursore sotto",
+        &["mod+alt+down"],
+    ),
+];
+
+pub fn info(cmd: Cmd) -> &'static Info {
+    // Every command has its entry in the table.
+    COMMANDS
+        .iter()
+        .find(|i| i.cmd == cmd)
+        .unwrap_or(&COMMANDS[0])
+}
+
+pub fn by_id(id: &str) -> Option<&'static Info> {
+    COMMANDS.iter().find(|i| i.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use editor_config::keys::Binding;
+
+    use super::*;
+
+    #[test]
+    fn ids_are_unique_and_keys_parse() {
+        let mut ids = HashSet::new();
+        let mut cmds = HashSet::new();
+        for info in COMMANDS {
+            assert!(ids.insert(info.id), "id doppio {}", info.id);
+            assert!(cmds.insert(info.cmd), "comando doppio {:?}", info.cmd);
+            for key in info.keys {
+                Binding::parse(key).unwrap();
+            }
+        }
+        assert_eq!(info(Cmd::CursorBelow).id, "edit.cursor_below");
+        assert_eq!(by_id("file.save").map(|i| i.cmd), Some(Cmd::FileSave));
+    }
+}
