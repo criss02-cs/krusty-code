@@ -1,40 +1,134 @@
-//! Tema scuro di default per la sintassi (i temi configurabili arriveranno nel
-//! M5). Un nome non presente ricade sul genitore: `function.method` →
-//! `function`; senza colore il testo usa quello normale.
+//! Il tema dell'app, da un tema di `editor-config`: la palette di iced (che
+//! colora i widget normali: popup, picker, menu, modale), i colori
+//! dell'editor e della sintassi. Un nome non presente in `[syntax]` ricade
+//! sul genitore: `function.method` → `function`; senza colore il testo usa
+//! quello normale.
 
+use std::collections::BTreeMap;
+
+use editor_config::theme::{self as config_theme, Diagnostics, Rgba, Ui};
 use editor_syntax::{Highlight, NAMES};
 use iced::advanced::graphics::text::cosmic_text as ct;
+use iced::theme::{Palette, palette};
+use iced::{Color, Theme};
 
-/// Colori per nome di capture, ispirati a One Dark.
-const DARK: &[(&str, u32)] = &[
-    ("attribute", 0xd7ba7d),
-    ("boolean", 0xd19a66),
-    ("comment", 0x7f848e),
-    ("comment.documentation", 0x8b95a7),
-    ("constant", 0xd19a66),
-    ("constructor", 0xe5c07b),
-    ("escape", 0x56b6c2),
-    ("function", 0x61afef),
-    ("function.macro", 0x56b6c2),
-    ("keyword", 0xc678dd),
-    ("label", 0xe06c75),
-    ("number", 0xd19a66),
-    ("operator", 0x56b6c2),
-    ("property", 0xe06c75),
-    ("punctuation", 0x9da5b4),
-    ("punctuation.special", 0x56b6c2),
-    ("string", 0x98c379),
-    ("string.escape", 0x56b6c2),
-    ("string.special.key", 0xe06c75),
-    ("tag", 0xe06c75),
-    ("text.literal", 0x98c379),
-    ("text.reference", 0x61afef),
-    ("text.title", 0xe06c75),
-    ("text.uri", 0x61afef),
-    ("type", 0xe5c07b),
-    ("variable.builtin", 0xe06c75),
-    ("variable.parameter", 0xd7a0a6),
-];
+use crate::diagnostics::Severity;
+
+/// The theme in use.
+#[derive(Debug, Clone)]
+pub struct AppTheme {
+    /// For iced's widgets.
+    pub iced: Theme,
+    pub ui: Ui,
+    pub diagnostics: Diagnostics,
+    pub syntax: SyntaxTheme,
+    /// Bumped at every change: the editor's cached layouts carry colors.
+    pub generation: u64,
+}
+
+pub fn color(c: Rgba) -> Color {
+    let [r, g, b, a] = c.0;
+    Color::from_rgba8(r, g, b, f32::from(a) / 255.0)
+}
+
+impl AppTheme {
+    pub fn new(theme: &config_theme::Theme, generation: u64) -> Self {
+        let ui = theme.ui;
+        let d = theme.diagnostics;
+        let palette = Palette {
+            background: color(ui.background),
+            text: color(ui.foreground),
+            primary: color(ui.accent),
+            success: color(d.info),
+            warning: color(d.warning),
+            danger: color(d.error),
+        };
+        // iced derives the shades from the palette; the ones our views use
+        // come from the theme instead.
+        let iced = Theme::custom_with_fn(theme.name.clone(), palette, move |p| {
+            let mut extended = palette::Extended::generate(p);
+            let text = color(ui.foreground);
+            extended.background.weak = palette::Pair::new(color(ui.popup), text);
+            extended.background.weakest = palette::Pair::new(color(ui.panel), text);
+            extended.background.strong = palette::Pair::new(color(ui.border), text);
+            extended
+        });
+        Self {
+            iced,
+            ui,
+            diagnostics: d,
+            syntax: SyntaxTheme::new(&theme.syntax),
+            generation,
+        }
+    }
+
+    /// The built-in dark theme (also when nothing else can be loaded).
+    pub fn dark() -> Self {
+        let themes = config_theme::builtin();
+        match config_theme::find(&themes, editor_config::DEFAULT_THEME) {
+            Some(theme) => Self::new(theme, 0),
+            None => Self::new(&fallback(), 0),
+        }
+    }
+
+    pub fn severity(&self, severity: Severity) -> Color {
+        let d = &self.diagnostics;
+        color(match severity {
+            Severity::Error => d.error,
+            Severity::Warning => d.warning,
+            Severity::Info => d.info,
+            Severity::Hint => d.hint,
+        })
+    }
+
+    /// A syntax color as an iced color (lists, popups).
+    pub fn syntax_color(&self, name: &str) -> Color {
+        Highlight::resolve(name)
+            .and_then(|h| self.syntax.color(h))
+            .map_or_else(
+                || color(self.ui.foreground),
+                |c| Color::from_rgba8(c.r(), c.g(), c.b(), f32::from(c.a()) / 255.0),
+            )
+    }
+}
+
+/// Never used in practice: a test checks the built-in themes.
+fn fallback() -> config_theme::Theme {
+    let gray = Rgba([128, 128, 128, 255]);
+    let ui = Ui {
+        background: Rgba([30, 30, 30, 255]),
+        foreground: Rgba([220, 220, 220, 255]),
+        muted: gray,
+        accent: gray,
+        popup: gray,
+        panel: gray,
+        border: gray,
+        tab_bar: gray,
+        tab_active: gray,
+        tab_inactive: gray,
+        status_bar: gray,
+        status_bar_foreground: Rgba([220, 220, 220, 255]),
+        gutter: gray,
+        line_number: gray,
+        line_number_active: gray,
+        current_line: gray,
+        selection: gray,
+        search_match: gray,
+        cursor: gray,
+        bracket: gray,
+    };
+    config_theme::Theme {
+        name: editor_config::DEFAULT_THEME.to_owned(),
+        ui,
+        syntax: BTreeMap::new(),
+        diagnostics: Diagnostics {
+            error: gray,
+            warning: gray,
+            info: gray,
+            hint: gray,
+        },
+    }
+}
 
 /// Colore di ogni [`Highlight`], risolto una volta sola.
 #[derive(Debug, Clone)]
@@ -43,9 +137,15 @@ pub struct SyntaxTheme {
 }
 
 impl SyntaxTheme {
-    pub fn dark() -> Self {
-        let colors = NAMES.iter().map(|name| resolve(DARK, name)).collect();
+    pub fn new(syntax: &BTreeMap<String, Rgba>) -> Self {
+        let colors = NAMES.iter().map(|name| resolve(syntax, name)).collect();
         Self { colors }
+    }
+
+    /// The built-in dark theme's (tests, previews).
+    #[cfg(test)]
+    pub fn dark() -> Self {
+        AppTheme::dark().syntax
     }
 
     pub fn color(&self, h: Highlight) -> Option<ct::Color> {
@@ -54,12 +154,11 @@ impl SyntaxTheme {
 }
 
 /// The color of `name` or of its closest parent.
-fn resolve(theme: &[(&str, u32)], name: &str) -> Option<ct::Color> {
+fn resolve(theme: &BTreeMap<String, Rgba>, name: &str) -> Option<ct::Color> {
     let mut name = name;
     loop {
-        if let Some(&(_, rgb)) = theme.iter().find(|(n, _)| *n == name) {
-            let [_, r, g, b] = rgb.to_be_bytes();
-            return Some(ct::Color::rgb(r, g, b));
+        if let Some(Rgba([r, g, b, a])) = theme.get(name) {
+            return Some(ct::Color::rgba(*r, *g, *b, *a));
         }
         name = &name[..name.rfind('.')?];
     }
@@ -76,7 +175,19 @@ mod tests {
         assert_eq!(color("function.method"), color("function"));
         assert_eq!(color("type.builtin"), color("type"));
         assert_ne!(color("function.macro"), color("function"));
+        assert!(color("keyword").is_some());
         // Plain variables keep the normal text color.
         assert_eq!(color("variable"), None);
+    }
+
+    #[test]
+    fn the_palette_follows_the_theme() {
+        let themes = config_theme::builtin();
+        let light = AppTheme::new(config_theme::find(&themes, "Chiaro").unwrap(), 1);
+        let p = light.iced.extended_palette();
+        assert!(!p.is_dark);
+        assert_eq!(p.background.base.color, color(light.ui.background));
+        assert_eq!(p.background.weak.color, color(light.ui.popup));
+        assert!(AppTheme::dark().iced.extended_palette().is_dark);
     }
 }

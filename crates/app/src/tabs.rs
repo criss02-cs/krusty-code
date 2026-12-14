@@ -2,7 +2,9 @@
 
 use editor_core::{DocId, Workspace};
 use iced::widget::{button, container, mouse_area, row, scrollable, text};
-use iced::{Element, Length, Theme};
+use iced::{Element, Length};
+
+use crate::theme::{AppTheme, color};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Msg {
@@ -12,7 +14,8 @@ pub enum Msg {
     Menu,
 }
 
-pub fn view(ws: &Workspace) -> Element<'_, Msg> {
+pub fn view<'a>(ws: &'a Workspace, theme: &AppTheme) -> Element<'a, Msg> {
+    let ui = theme.ui;
     let active = ws.active_id();
     let tabs = ws.labels().into_iter().map(|(id, label)| {
         let modified = ws.get(id).is_some_and(|d| d.is_modified());
@@ -29,9 +32,14 @@ pub fn view(ws: &Workspace) -> Element<'_, Msg> {
         let content = row![text(label).size(13), close]
             .spacing(6)
             .align_y(iced::Alignment::Center);
-        let tab = container(content)
-            .padding([4, 10])
-            .style(move |theme: &Theme| tab_style(theme, is_active));
+        let tab = container(content).padding([4, 10]).style(move |_| {
+            let (bg, fg) = if is_active {
+                (ui.tab_active, ui.foreground)
+            } else {
+                (ui.tab_inactive, ui.muted)
+            };
+            container::background(color(bg)).color(color(fg))
+        });
         mouse_area(tab)
             .on_press(Msg::Activate(id))
             .on_middle_press(Msg::Close(id))
@@ -48,21 +56,6 @@ pub fn view(ws: &Workspace) -> Element<'_, Msg> {
         .on_press(Msg::Menu);
     container(row![menu, bar].align_y(iced::Alignment::Center))
         .width(Length::Fill)
-        .style(|theme: &Theme| {
-            container::background(theme.extended_palette().background.weakest.color)
-        })
+        .style(move |_| container::background(color(ui.tab_bar)).color(color(ui.foreground)))
         .into()
-}
-
-fn tab_style(theme: &Theme, is_active: bool) -> container::Style {
-    let palette = theme.extended_palette();
-    let (bg, fg) = if is_active {
-        (palette.background.base.color, palette.background.base.text)
-    } else {
-        (
-            palette.background.weak.color,
-            palette.background.strong.text,
-        )
-    };
-    container::background(bg).color(fg)
 }

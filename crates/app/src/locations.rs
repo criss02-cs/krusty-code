@@ -8,6 +8,7 @@ use nucleo::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo::{Config, Matcher, Utf32String};
 
 use crate::picker::{overlay_style, row_style};
+use crate::theme::{AppTheme, color};
 
 /// Campo di ricerca dell'elenco (per dargli il focus).
 pub const INPUT_ID: Id = Id::new("locations");
@@ -104,7 +105,7 @@ impl<T: Clone> List<T> {
         self.shown = scored.into_iter().map(|(_, i)| i).collect();
     }
 
-    pub fn view(&self) -> Element<'_, Msg> {
+    pub fn view(&self, theme: &AppTheme) -> Element<'_, Msg> {
         let input = text_input("Filtra…", &self.query)
             .id(INPUT_ID)
             .on_input(Msg::Query)
@@ -118,7 +119,7 @@ impl<T: Clone> List<T> {
                 Span::new("  "),
                 Span::new(item.preview.as_str())
                     .font(Font::MONOSPACE)
-                    .color(iced::color!(0x9da5b4)),
+                    .color(color(theme.ui.muted)),
             ];
             let content = rich_text(spans).size(14);
             button(content)

@@ -91,7 +91,7 @@ impl App {
             return;
         }
         if let Ok(Some(hover)) = result {
-            popup.hover = blocks(hover.contents, &self.theme);
+            popup.hover = blocks(hover.contents, &self.theme.syntax);
         }
     }
 }

@@ -12,6 +12,7 @@ use editor_syntax::language;
 use iced::Task;
 
 use crate::modal::Modal;
+use crate::theme::AppTheme;
 use crate::{App, Message, widget};
 
 /// Written when "Apri impostazioni" finds no file: every setting with its
@@ -19,7 +20,9 @@ use crate::{App, Message, widget};
 pub const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` davanti a una riga per cambiarla.
 # Il file `.editor/config.toml` nella radice di un progetto vince su questo.
 
-# Tema: "Scuro", "Chiaro" o il nome di un tema nella cartella `themes`.
+# Tema: "Scuro", "Chiaro" o il nome di un tema nella cartella `themes` accanto a
+# questo file (un .toml con [ui], [syntax], [diagnostics]; `inherits` per partire
+# da un altro tema).
 # theme = "Scuro"
 
 [editor]
@@ -58,6 +61,8 @@ pub struct Settings {
     generation: u64,
     /// The generation and path each document's prefs were computed for.
     applied: HashMap<DocId, (u64, Option<PathBuf>)>,
+    /// Built-in and user themes.
+    pub themes: Vec<editor_config::theme::Theme>,
 }
 
 impl Settings {
@@ -116,9 +121,27 @@ impl App {
     /// Reads the configuration of the workspace root and applies it.
     pub(crate) fn load_settings(&mut self) {
         let loaded = editor_config::load_for(self.ws.root());
-        let errors = self.settings.set(loaded);
+        let mut errors = self.settings.set(loaded);
         if let Some(manager) = self.lsp.manager_mut() {
             manager.set_registry(self.settings.servers());
+        }
+        let (themes, theme_errors) =
+            editor_config::theme::load_all(editor_config::theme::user_dir().as_deref());
+        errors.extend(theme_errors);
+        self.settings.themes = themes;
+        let name = self.settings.config.theme.clone();
+        if !self.apply_theme(&name) {
+            errors.push(ConfigError {
+                path: editor_config::global_file().unwrap_or_default(),
+                line: None,
+                column: None,
+                snippet: None,
+                message: format!(
+                    "tema \"{name}\" sconosciuto; disponibili: {}",
+                    self.theme_names().join(", ")
+                ),
+            });
+            self.apply_theme(editor_config::DEFAULT_THEME);
         }
         if !errors.is_empty() {
             for e in &errors {
@@ -129,6 +152,23 @@ impl App {
                 details: describe(&errors),
             });
         }
+    }
+
+    /// Uses the theme named `name`; false if there is none.
+    pub(crate) fn apply_theme(&mut self, name: &str) -> bool {
+        let Some(theme) = editor_config::theme::find(&self.settings.themes, name) else {
+            return false;
+        };
+        self.theme = AppTheme::new(theme, self.theme.generation + 1);
+        true
+    }
+
+    pub(crate) fn theme_names(&self) -> Vec<String> {
+        self.settings
+            .themes
+            .iter()
+            .map(|t| t.name.clone())
+            .collect()
     }
 
     /// Every document gets the indentation of the configuration (once per

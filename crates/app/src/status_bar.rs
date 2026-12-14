@@ -1,8 +1,9 @@
 //! Barra di stato: linguaggio, posizione, server LSP e progresso,
 //! diagnostiche.
 
+use crate::theme::{AppTheme, color};
 use iced::widget::{button, container, row, space, text};
-use iced::{Alignment, Element, Length, Theme};
+use iced::{Alignment, Element, Length};
 
 use crate::lsp::ServerStatus;
 
@@ -41,7 +42,8 @@ fn shorten(s: &str) -> String {
     }
 }
 
-pub fn view(info: Info<'_>) -> Element<'_, Msg> {
+pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
+    let ui = theme.ui;
     // Message and server text take what is left and are clipped: position,
     // counts and language always stay visible.
     let mut left = row![].spacing(14).align_y(Alignment::Center);
@@ -80,8 +82,8 @@ pub fn view(info: Info<'_>) -> Element<'_, Msg> {
         .padding([2, 10])
         .width(Length::Fill)
         .clip(true)
-        .style(|theme: &Theme| {
-            container::background(theme.extended_palette().background.weakest.color)
+        .style(move |_| {
+            container::background(color(ui.status_bar)).color(color(ui.status_bar_foreground))
         })
         .into()
 }

@@ -11,7 +11,9 @@ use iced::futures::channel::mpsc;
 use iced::task::Handle;
 use iced::widget::text::Span;
 use iced::widget::{Id, button, column, container, rich_text, text, text_input};
-use iced::{Element, Font, Length, Task, Theme};
+use iced::{Color, Element, Font, Length, Task, Theme};
+
+use crate::theme::{AppTheme, color};
 use ignore::{WalkBuilder, WalkState};
 use nucleo::pattern::{CaseMatching, Normalization};
 use nucleo::{Config, Matcher, Nucleo, Utf32String};
@@ -169,7 +171,7 @@ impl Picker {
         }
     }
 
-    pub fn view(&self) -> Element<'_, Msg> {
+    pub fn view(&self, theme: &AppTheme) -> Element<'_, Msg> {
         let input = text_input("Cerca un file…", &self.query)
             .id(INPUT_ID)
             .on_input(Msg::Query)
@@ -190,7 +192,7 @@ impl Picker {
             indices.sort_unstable();
             indices.dedup();
             let selected = i == self.selected;
-            button(rich_text(highlighted(&rel, &indices)).size(14))
+            button(rich_text(highlighted(&rel, &indices, color(theme.ui.accent))).size(14))
                 .width(Length::Fill)
                 .padding([3, 8])
                 .style(move |theme: &Theme, status| row_style(theme, status, selected))
@@ -223,7 +225,7 @@ fn ordered_rows(recent: &[Arc<str>], matches: impl Iterator<Item = Arc<str>>) ->
 /// `text` with the chars at `indices` (sorted) colored. Only the color: in
 /// cosmic-text 0.15 the font (and so the weight) is chosen per word, so a
 /// bold piece inside a word would make the whole word bold.
-pub fn highlighted(text: &str, indices: &[u32]) -> Vec<Span<'static, (), Font>> {
+pub fn highlighted(text: &str, indices: &[u32], accent: Color) -> Vec<Span<'static, (), Font>> {
     let mut spans = Vec::new();
     let mut piece = String::new();
     let mut piece_matched = false;
@@ -231,24 +233,20 @@ pub fn highlighted(text: &str, indices: &[u32]) -> Vec<Span<'static, (), Font>> 
     for (i, c) in text.chars().enumerate() {
         let matched = next.next_if(|&&m| m as usize == i).is_some();
         if matched != piece_matched && !piece.is_empty() {
-            spans.push(styled(std::mem::take(&mut piece), piece_matched));
+            spans.push(styled(std::mem::take(&mut piece), piece_matched, accent));
         }
         piece_matched = matched;
         piece.push(c);
     }
     if !piece.is_empty() {
-        spans.push(styled(piece, piece_matched));
+        spans.push(styled(piece, piece_matched, accent));
     }
     spans
 }
 
-fn styled(piece: String, matched: bool) -> Span<'static, (), Font> {
+fn styled(piece: String, matched: bool, accent: Color) -> Span<'static, (), Font> {
     let span = Span::new(piece);
-    if matched {
-        span.color(iced::color!(0x61afef))
-    } else {
-        span
-    }
+    if matched { span.color(accent) } else { span }
 }
 
 /// The box of the picker (and of the other lists in its overlay).
@@ -386,7 +384,7 @@ mod tests {
 
     #[test]
     fn matched_chars_are_split_into_spans() {
-        let spans = highlighted("src/main.rs", &[4, 5, 9]);
+        let spans = highlighted("src/main.rs", &[4, 5, 9], Color::WHITE);
         let texts: Vec<&str> = spans.iter().map(|s| &*s.text).collect();
         assert_eq!(texts, vec!["src/", "ma", "in.", "r", "s"]);
     }

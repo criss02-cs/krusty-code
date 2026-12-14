@@ -40,12 +40,12 @@ use editor_core::{Close, Command, Ctx, DocId, Document, Movement, Workspace};
 use editor_syntax::{Parsed, Syntax, language};
 use iced::futures::channel::oneshot;
 use iced::widget::{column, container, mouse_area, opaque, operation, space, stack};
-use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
+use iced::{Element, Event, Subscription, Task, event, keyboard, window};
 use keymap::{Action, Global};
 use modal::{Choice, Modal};
 use picker::Picker;
 use search_bar::SearchBar;
-use theme::SyntaxTheme;
+use theme::AppTheme;
 
 /// Parse time allowed on the UI thread after an edit; beyond it the parse
 /// moves to another thread and the previous highlighting (mapped onto the
@@ -68,7 +68,7 @@ struct App {
     closing: Option<Closing>,
     /// Syntax of each document, for the path it was detected from.
     syntaxes: HashMap<DocId, DocSyntax>,
-    theme: SyntaxTheme,
+    theme: AppTheme,
     /// System dialogs open. They are owned by the window but, being async
     /// (another thread), do not disable it: meanwhile input is ignored here.
     dialogs: usize,
@@ -218,7 +218,7 @@ impl App {
             page_lines: 1,
             closing: None,
             syntaxes: HashMap::new(),
-            theme: SyntaxTheme::dark(),
+            theme: AppTheme::dark(),
             dialogs: 0,
             modal: None,
             chord: false,
@@ -1002,7 +1002,7 @@ impl App {
             .map(|p| widget::Popup {
                 anchor: p.anchor,
                 below: false,
-                content: p.view(),
+                content: p.view(&self.theme),
             });
         let popups: Vec<widget::Popup<'_, Message>> = [
             self.rename_popup(),
@@ -1013,28 +1013,33 @@ impl App {
         .into_iter()
         .flatten()
         .collect();
-        let editor = widget::editor_view(self.ws.active_id(), doc, Message::Edit)
+        let editor = widget::editor_view(self.ws.active_id(), doc, &self.theme, Message::Edit)
             .on_pointer(Message::Pointer)
             .popups(popups)
             .center(self.center)
             .search(searcher)
             .diagnostics(self.diagnostics.of(self.ws.active_id()))
             .font(&self.settings.font)
-            .syntax(syntax, &self.theme);
+            .syntax(syntax);
         // Always the same children: the editor keeps its state (scroll) when
         // the bar opens or closes.
         let bar: Element<'_, Message> = match &self.search {
             Some(bar) => bar.view(doc).map(Message::Search),
             None => space().height(0).into(),
         };
-        let status = status_bar::view(self.status_info()).map(Message::Status);
-        let main = column![tabs::view(&self.ws).map(Message::Tab), bar, editor, status];
+        let status = status_bar::view(self.status_info(), &self.theme).map(Message::Status);
+        let main = column![
+            tabs::view(&self.ws, &self.theme).map(Message::Tab),
+            bar,
+            editor,
+            status
+        ];
         // Always two layers: the editor keeps its state when the picker opens.
         let overlay: Element<'_, Message> = match &self.picker {
             Some(overlay) => {
                 let content = match overlay {
-                    Overlay::Files(picker) => picker.view().map(Message::Picker),
-                    Overlay::Locations(list) => list.view().map(Message::Locations),
+                    Overlay::Files(picker) => picker.view(&self.theme).map(Message::Picker),
+                    Overlay::Locations(list) => list.view(&self.theme).map(Message::Locations),
                 };
                 let centered = container(opaque(content))
                     .center_x(iced::Length::Fill)
@@ -1152,8 +1157,7 @@ fn main() -> ExitCode {
     )
     .title(App::title)
     .subscription(App::subscription)
-    // Fixed: the syntax colors are made for a dark background.
-    .theme(|_: &App| Theme::Dark)
+    .theme(|app: &App| app.theme.iced.clone())
     .window_size((1000.0, 720.0))
     // The close button asks about unsaved changes first.
     .exit_on_close_request(false)

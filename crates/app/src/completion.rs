@@ -30,7 +30,7 @@ use nucleo::{Config, Matcher, Utf32String};
 use crate::markdown::{self, Block};
 use crate::picker::{highlighted, row_style};
 use crate::popup::markdown_block;
-use crate::theme::SyntaxTheme;
+use crate::theme::{AppTheme, SyntaxTheme, color};
 use crate::{App, Message, widget};
 
 /// Typing a word opens the completion after this pause (counted from the
@@ -247,7 +247,7 @@ impl Session {
         }
     }
 
-    pub fn view(&self) -> Element<'_, Msg> {
+    pub fn view(&self, theme: &AppTheme) -> Element<'_, Msg> {
         let rows = self
             .shown
             .iter()
@@ -256,11 +256,12 @@ impl Session {
             .take(ROWS)
             .map(|(row, (i, indices))| {
                 let item = &self.items[*i].raw;
-                let (icon, color) = kind_icon(item.kind);
-                let mut label = highlighted(&item.label, indices);
+                let (icon, icon_color) = kind_icon(item.kind, theme);
+                let muted = color(theme.ui.muted);
+                let mut label = highlighted(&item.label, indices, color(theme.ui.accent));
                 let details = item.label_details.as_ref();
                 if let Some(d) = details.and_then(|d| d.detail.as_deref()) {
-                    label.push(text::Span::new(d.to_owned()).color(iced::color!(0x8b919a)));
+                    label.push(text::Span::new(d.to_owned()).color(muted));
                 }
                 let right = details
                     .and_then(|d| d.description.as_deref())
@@ -271,13 +272,13 @@ impl Session {
                     text(icon)
                         .size(13)
                         .font(Font::MONOSPACE)
-                        .color(color)
+                        .color(icon_color)
                         .width(14),
                     rich_text(label).size(13).wrapping(Wrapping::None),
                     space::horizontal(),
                     text(first_line(right))
                         .size(12)
-                        .color(iced::color!(0x8b919a))
+                        .color(muted)
                         .wrapping(Wrapping::None),
                 ]
                 .spacing(6)
@@ -300,7 +301,8 @@ impl Session {
             .filter(|d| !d.is_empty());
         let content: Element<'_, Msg> = match docs {
             Some(blocks) => {
-                let blocks = Column::with_children(blocks.iter().map(markdown_block)).spacing(6);
+                let blocks = Column::with_children(blocks.iter().map(|b| markdown_block(b, theme)))
+                    .spacing(6);
                 let panel = container(blocks)
                     .width(DOCS_WIDTH)
                     .padding(8)
@@ -344,12 +346,12 @@ fn first_line(s: &str) -> &str {
 }
 
 /// A glyph and a color for each kind of item.
-fn kind_icon(kind: Option<CompletionItemKind>) -> (&'static str, iced::Color) {
-    let purple = iced::color!(0xc678dd);
-    let blue = iced::color!(0x61afef);
-    let orange = iced::color!(0xd19a66);
-    let green = iced::color!(0x98c379);
-    let gray = iced::color!(0x8b919a);
+fn kind_icon(kind: Option<CompletionItemKind>, theme: &AppTheme) -> (&'static str, iced::Color) {
+    let purple = theme.syntax_color("keyword");
+    let blue = theme.syntax_color("function");
+    let orange = theme.syntax_color("constant");
+    let green = theme.syntax_color("string");
+    let gray = color(theme.ui.muted);
     let Some(kind) = kind else {
         return ("·", gray);
     };
@@ -406,7 +408,7 @@ impl App {
         Some(widget::Popup {
             anchor: session.start,
             below: true,
-            content: session.view().map(Message::Completion),
+            content: session.view(&self.theme).map(Message::Completion),
         })
     }
 
@@ -697,7 +699,7 @@ impl App {
         let Some(session) = &mut self.completion else {
             return Task::none();
         };
-        session.prepare_docs(theme);
+        session.prepare_docs(&theme.syntax);
         match session.selected_item() {
             Some(index) if session.accepting.is_none() => self.resolve_item(index),
             _ => Task::none(),

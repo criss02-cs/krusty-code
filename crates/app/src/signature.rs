@@ -21,7 +21,7 @@ use iced::{Element, Font, Task, Theme};
 
 use crate::markdown::{self, Block};
 use crate::popup::markdown_block;
-use crate::theme::SyntaxTheme;
+use crate::theme::{AppTheme, SyntaxTheme, color};
 use crate::{App, Message, widget};
 
 const SIZE: u32 = 13;
@@ -91,11 +91,11 @@ impl Shown {
         })
     }
 
-    fn view<'a>(&'a self) -> Element<'a, Message> {
-        let accent = iced::color!(0x61afef);
+    fn view<'a>(&'a self, theme: &AppTheme) -> Element<'a, Message> {
+        let accent = color(theme.ui.accent);
         let mut spans: Vec<Span<'a, (), Font>> = Vec::new();
         if let Some((active, count)) = self.overload {
-            spans.push(Span::new(format!("{active}/{count}  ")).color(iced::color!(0x7f848e)));
+            spans.push(Span::new(format!("{active}/{count}  ")).color(color(theme.ui.muted)));
         }
         let code = |s: &'a str| Span::new(s).font(Font::MONOSPACE);
         match self.param {
@@ -110,7 +110,7 @@ impl Shown {
         if !self.docs.is_empty() {
             column = column.push(rule::horizontal(1));
             for block in &self.docs {
-                column = column.push(markdown_block(block));
+                column = column.push(markdown_block(block, theme));
             }
         }
         container(column)
@@ -297,7 +297,7 @@ impl App {
         };
         // The popup stays where it opened while it is open.
         let anchor = session.shown.as_ref().map_or(anchor, |s| s.anchor);
-        match Shown::new(anchor, help, &self.theme) {
+        match Shown::new(anchor, help, &self.theme.syntax) {
             Some(shown) => {
                 if let Some(session) = &mut self.signature {
                     session.shown = Some(shown);
@@ -351,7 +351,7 @@ impl App {
         Some(widget::Popup {
             anchor: shown.anchor.min(self.doc().rope().len_chars()),
             below: false,
-            content: shown.view(),
+            content: shown.view(&self.theme),
         })
     }
 }

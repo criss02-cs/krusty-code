@@ -24,7 +24,7 @@ use iced::{
 
 use crate::diagnostics::{Diagnostic, Severity};
 use crate::keymap::{self, Action};
-use crate::theme::SyntaxTheme;
+use crate::theme::{AppTheme, color};
 pub use layout::Font;
 use layout::{LineCache, LineLayout, TextStyle, lock_fonts};
 
@@ -93,7 +93,8 @@ pub struct EditorView<'a, Message> {
     /// Matches of this search are highlighted (only on the visible lines).
     search: Option<&'a Searcher>,
     /// Syntax highlighting, if the document has a language.
-    syntax: Option<(&'a Syntax, &'a SyntaxTheme)>,
+    syntax: Option<&'a Syntax>,
+    theme: &'a AppTheme,
     /// Diagnostics of the document, sorted by start.
     diagnostics: &'a [Diagnostic],
     font: Option<&'a Font>,
@@ -105,8 +106,8 @@ impl<'a, Message> EditorView<'a, Message> {
         self
     }
 
-    pub fn syntax(mut self, syntax: Option<&'a Syntax>, theme: &'a SyntaxTheme) -> Self {
-        self.syntax = syntax.map(|s| (s, theme));
+    pub fn syntax(mut self, syntax: Option<&'a Syntax>) -> Self {
+        self.syntax = syntax;
         self
     }
 
@@ -140,11 +141,13 @@ impl<'a, Message> EditorView<'a, Message> {
 pub fn editor_view<'a, Message>(
     id: DocId,
     doc: &'a Document,
+    theme: &'a AppTheme,
     on_edit: impl Fn(Edit) -> Message + 'a,
 ) -> EditorView<'a, Message> {
     EditorView {
         id,
         doc,
+        theme,
         on_edit: Box::new(on_edit),
         on_pointer: None,
         popups: Vec::new(),
@@ -197,6 +200,8 @@ impl HighlightCache {
 struct State {
     /// Initialized in `layout`, the first place with mutable access to the tree.
     style: Option<TextStyle>,
+    /// The theme the cached layouts were colored with.
+    theme_generation: u64,
     cache: RefCell<LineCache>,
     highlights: RefCell<HighlightCache>,
     /// Scroll in pixels (logical).
@@ -231,6 +236,7 @@ impl Default for State {
         let now = Instant::now();
         Self {
             style: None,
+            theme_generation: 0,
             cache: RefCell::default(),
             highlights: RefCell::default(),
             scroll: Vector::ZERO,
@@ -571,6 +577,11 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             // Layouts of another font.
             *state.cache.borrow_mut() = LineCache::default();
         }
+        if state.theme_generation != self.theme.generation {
+            // Layouts with the colors of another theme.
+            state.theme_generation = self.theme.generation;
+            *state.cache.borrow_mut() = LineCache::default();
+        }
         // `layout` runs after every rebuild of the view, before `update` and `draw`.
         state.show_doc(self.id);
         Node::new(limits.max())
@@ -803,7 +814,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         &self,
         tree: &Tree,
         renderer: &mut Renderer,
-        theme: &Theme,
+        _theme: &Theme,
         _style: &renderer::Style,
         layout: Layout<'_>,
         _cursor: mouse::Cursor,
@@ -814,14 +825,14 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         let bounds = layout.bounds();
         let rope = self.doc.rope();
         let geo = Geometry::new(bounds, style, rope.len_lines());
-        let palette = theme.extended_palette();
+        let ui = &self.theme.ui;
 
         let quad = |bounds| Quad {
             bounds,
             ..Quad::default()
         };
-        renderer.fill_quad(quad(bounds), palette.background.base.color);
-        renderer.fill_quad(quad(geo.gutter), palette.background.weakest.color);
+        renderer.fill_quad(quad(bounds), color(ui.background));
+        renderer.fill_quad(quad(geo.gutter), color(ui.gutter));
 
         let visible = state.visible_lines(bounds.height, rope.len_lines());
         // Colored layouts first: the geometry lookups below (selections,
@@ -829,10 +840,10 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         let layouts: Vec<Arc<LineLayout>> = {
             let mut highlights = state.highlights.borrow_mut();
             let spans = match self.syntax {
-                Some((syntax, _)) => highlights.lines(self.id, self.doc, syntax, visible.clone()),
+                Some(syntax) => highlights.lines(self.id, self.doc, syntax, visible.clone()),
                 None => &[],
             };
-            let theme = self.syntax.map(|(_, theme)| theme);
+            let theme = self.syntax.map(|_| &self.theme.syntax);
             let mut fonts = lock_fonts();
             let mut cache = state.cache.borrow_mut();
             visible
@@ -878,20 +889,14 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     height: style.line_height,
                     ..geo.text
                 }),
-                palette.background.weakest.color,
+                color(ui.current_line),
             );
         }
 
         // Search matches, then selections (quads are drawn below the text).
         {
-            let match_color = Color {
-                a: 0.4,
-                ..palette.warning.base.color
-            };
-            let selection_color = Color {
-                a: 0.35,
-                ..palette.primary.base.color
-            };
+            let match_color = color(ui.search_match);
+            let selection_color = color(ui.selection);
             let matches = self
                 .search
                 .map(|s| s.find_in_lines(rope, visible.clone()))
@@ -938,7 +943,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         }
 
         // The bracket at the cursor and its partner: an outline on both.
-        if let Some((syntax, _)) = self.syntax
+        if let Some(syntax) = self.syntax
             && let primary = self.doc.selection().primary()
             && primary.is_empty()
             && let Some((a, b)) = syntax.bracket_pair(rope.char_to_byte(primary.head))
@@ -961,10 +966,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                         Quad {
                             bounds,
                             border: iced::Border {
-                                color: Color {
-                                    a: 0.6,
-                                    ..palette.background.base.text
-                                },
+                                color: color(ui.bracket),
                                 width: 1.0,
                                 radius: 2.0.into(),
                             },
@@ -976,15 +978,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             }
         }
 
-        self.draw_diagnostics(
-            renderer,
-            state,
-            &geo,
-            visible.clone(),
-            text_x,
-            &line_y,
-            theme,
-        );
+        self.draw_diagnostics(renderer, state, &geo, visible.clone(), text_x, &line_y);
 
         if state.cursor_visible() {
             for r in ranges {
@@ -999,7 +993,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                             Point::new(x, line_y(line)),
                             Size::new(CURSOR_WIDTH, style.line_height),
                         )),
-                        palette.primary.base.color,
+                        color(ui.cursor),
                     );
                 }
             }
@@ -1012,7 +1006,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             renderer.fill_raw(Raw {
                 buffer: Arc::downgrade(&text.buffer),
                 position: Point::new(text_x, y),
-                color: palette.background.base.text,
+                color: color(ui.foreground),
                 clip_bounds: geo.text,
             });
 
@@ -1023,9 +1017,9 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 buffer: Arc::downgrade(&number.buffer),
                 position: Point::new(x, y),
                 color: if cursor_lines.contains(&line) {
-                    palette.background.base.text
+                    color(ui.line_number_active)
                 } else {
-                    palette.background.strong.color
+                    color(ui.line_number)
                 },
                 clip_bounds: geo.gutter,
             });
@@ -1047,7 +1041,6 @@ impl<Message> EditorView<'_, Message> {
         visible: std::ops::Range<usize>,
         text_x: f32,
         line_y: &dyn Fn(usize) -> f32,
-        theme: &Theme,
     ) {
         let (Some(style), Some(last)) = (state.style(), visible.end.checked_sub(1)) else {
             return;
@@ -1063,7 +1056,7 @@ impl<Message> EditorView<'_, Message> {
         let mut fonts = lock_fonts();
         let mut cache = state.cache.borrow_mut();
         for d in shown {
-            let color = severity_color(theme, d.severity);
+            let color = self.theme.severity(d.severity);
             let first_line = rope.char_to_line(d.start);
             if visible.contains(&first_line) {
                 match gutter.iter_mut().find(|(l, _)| *l == first_line) {
@@ -1105,19 +1098,9 @@ impl<Message> EditorView<'_, Message> {
                     },
                     ..Quad::default()
                 },
-                severity_color(theme, severity),
+                self.theme.severity(severity),
             );
         }
-    }
-}
-
-pub fn severity_color(theme: &Theme, severity: Severity) -> Color {
-    let palette = theme.extended_palette();
-    match severity {
-        Severity::Error => palette.danger.base.color,
-        Severity::Warning => palette.warning.base.color,
-        Severity::Info => palette.primary.base.color,
-        Severity::Hint => palette.background.strong.color,
     }
 }
 

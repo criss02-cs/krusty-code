@@ -95,6 +95,8 @@ crates/config (editor-config) serde, toml 1, directories; nessuna dipendenza di 
   config.rs       Config tipizzata con default (editor, languages, files, keys)
   load.rs         lettura, validazione per file, merge globale + progetto, ConfigError
   keys.rs         combinazioni di tasti: Binding, Chord, parsing e Display
+  theme.rs        temi: Rgba, Ui/Diagnostics (macro `colors!`), integrati, inherits
+  themes/         dark.toml ("Scuro") e light.toml ("Chiaro"), con include_str!
 crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
                   picker, chiusure, dialoghi), Message, update/view, subscription
@@ -104,7 +106,7 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   modal.rs        modale disegnato dall'app: conferma di chiusura, errori, resoconti
   menu.rs         menu "File" disegnato dall'app (pulsante a sinistra delle tab)
   picker.rs       fuzzy file picker: scan con ignore, matching con nucleo
-  theme.rs        SyntaxTheme: colori per nome di capture (tema scuro nel codice)
+  theme.rs        AppTheme: palette di iced, colori di UI e diagnostiche, SyntaxTheme
   search_bar.rs   barra cerca/sostituisci (widget iced normali), conteggio asincrono
   widget/mod.rs   EditorView: widget custom (disegno, input, scroll, IME)
   widget/layout.rs TextStyle (font, metriche, shaping colorato), LineLayout, LineCache
@@ -342,6 +344,28 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   con `settings::EXAMPLE` (tutto commentato; un test verifica che resti valido
   anche scommentato).
 
+## Temi (`config/src/theme.rs`, `app/src/theme.rs`)
+- Un tema è `name`, `inherits` (default "Scuro"), `[ui]`, `[syntax]` (capture →
+  colore, fallback al genitore), `[diagnostics]`; colori `#rrggbb`/`#rrggbbaa`.
+  `Ui`/`Diagnostics` e le loro versioni parziali (tutto `Option`, come nel file)
+  nascono da una sola lista di campi (macro `colors!`). I temi integrati devono
+  essere completi (test); quelli dell'utente (`config_dir/themes/*.toml`, in ordine
+  di nome: un tema può ereditare da quelli prima) prendono le chiavi mancanti dal
+  tema di `inherits`; uno con il nome di un integrato lo sostituisce.
+- `AppTheme::new`: `iced::Theme::custom_with_fn` con una `Palette` dal tema e la
+  `Extended` generata da iced con `background.weak` = popup, `weakest` = panel,
+  `strong` = border: così popup, picker, menu, modale e completamento (che usano
+  `extended_palette()`) seguono il tema senza toccarli. Editor (gutter, numeri,
+  riga corrente, selezione, occorrenze, cursore, parentesi, squiggle), tab e barra
+  di stato usano i colori di `ui` direttamente. I colori fissi di prima
+  (icone del completamento, caratteri trovati, firma) vengono dalla sintassi o da
+  `accent`/`muted`.
+- Le `LineCache` contengono layout già colorati: `AppTheme::generation` cambia a
+  ogni tema e il widget svuota la cache. I blocchi Markdown di hover e
+  documentazione sono colorati quando arrivano (un cambio di tema vale dai
+  successivi).
+- Tema sconosciuto nella configurazione → errore con l'elenco dei temi, e "Scuro".
+
 ## Syntax (`crates/syntax`)
 
 ### Linguaggi (`language.rs`)
@@ -479,8 +503,7 @@ iced non permette.
   (per x del cursore, hit-test, selezioni) restituisce un layout qualsiasi dello
   stesso testo, perché il colore non cambia la posizione dei glifi: niente shaping
   doppio.
-- Il tema dell'app è fisso `Theme::Dark` (i colori della sintassi sono pensati per
-  uno sfondo scuro). Le parentesi corrispondenti hanno un riquadro (quad con bordo).
+- Le parentesi corrispondenti hanno un riquadro (quad con bordo, colore `ui.bracket`).
 
 ### Picker (`picker.rs`)
 - `Picker::open` avvia la scansione (`ignore::WalkBuilder`, parallela, `hidden(false)`,
@@ -909,8 +932,7 @@ Da fare quando serve (non sono stub nel codice):
   (`App::apply_workspace_edit` in `rename.rs`); servirà anche per
   `workspace/applyEdit`, oggi rifiutato. Le richieste si aggiungono come le altre:
   capability in `initialize_params`, `Ticket` per scartare le risposte superate.
-- **M5 temi**: `SyntaxTheme` è già una tabella nome → colore con fallback; caricarla
-  da file. Split: lo stato di vista per documento è nel widget (`views`), ogni
+- **M5b split**: lo stato di vista per documento è nel widget (`views`), ogni
   pannello avrà il suo widget.
 
 ## Convenzioni

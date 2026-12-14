@@ -6,6 +6,7 @@
 mod config;
 pub mod keys;
 mod load;
+pub mod theme;
 
 use std::path::{Path, PathBuf};
 
