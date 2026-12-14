@@ -22,6 +22,7 @@ selection = "#0969da33"
 search_match = "#f2cc6080"
 cursor = "#24292f"
 bracket = "#24292f80"
+link = "#0969da"
 
 [diagnostics]
 error = "#cf222e"

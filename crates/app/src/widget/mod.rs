@@ -988,7 +988,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     Size::new(x2 - x1, 1.0),
                 );
                 if let Some(visible) = rect.intersection(&geo.text) {
-                    renderer.fill_quad(quad(visible), color(ui.accent));
+                    renderer.fill_quad(quad(visible), color(ui.link));
                 }
             }
         }

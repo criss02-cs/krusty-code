@@ -23,6 +23,7 @@ selection = "#5865f259"
 search_match = "#ffc14e66"
 cursor = "#7f8af7"
 bracket = "#e6e6e699"
+link = "#4fc1ff"
 
 [diagnostics]
 error = "#e5534b"

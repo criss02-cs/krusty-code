@@ -813,7 +813,7 @@ iced non permette.
   (quella superata annullata con `$/cancelRequest`); se c'è un risultato il range
   (`originSelectionRange` dei `LocationLink`, altrimenti la parola) torna al
   widget con `EditorView::link`, valido solo per il documento e la `revision`
-  della richiesta. Il widget lo colora con `accent` (`theme::LINK`, una
+  della richiesta. Il widget lo colora con `ui.link` del tema (`theme::LINK`, una
   `Highlight` fuori da `NAMES` aggiunta agli span della riga, quindi anche la
   `LineCache` lo distingue), lo sottolinea con un quad di 1 px e mostra il cursore
   a mano (`mouse_interaction`).

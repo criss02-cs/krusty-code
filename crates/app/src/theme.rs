@@ -59,7 +59,7 @@ impl AppTheme {
             diagnostics: d,
             syntax: SyntaxTheme {
                 link: {
-                    let Rgba([r, g, b, a]) = ui.accent;
+                    let Rgba([r, g, b, a]) = ui.link;
                     Some(ct::Color::rgba(r, g, b, a))
                 },
                 ..SyntaxTheme::new(&theme.syntax)
@@ -122,6 +122,7 @@ fn fallback() -> config_theme::Theme {
         search_match: gray,
         cursor: gray,
         bracket: gray,
+        link: gray,
     };
     config_theme::Theme {
         name: editor_config::DEFAULT_THEME.to_owned(),
@@ -145,7 +146,7 @@ pub struct SyntaxTheme {
 }
 
 /// Not a capture: the text under the mouse with Ctrl held that has a
-/// definition, colored with the theme's `accent`.
+/// definition, colored with the theme's `ui.link`.
 pub const LINK: Highlight = Highlight(u16::MAX);
 
 impl SyntaxTheme {

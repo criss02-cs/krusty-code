@@ -109,6 +109,8 @@ colors! {
         search_match,
         cursor,
         bracket,
+        /// Text under the mouse with Ctrl held that has a definition.
+        link,
     }
 }
 
