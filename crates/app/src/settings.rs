@@ -19,7 +19,7 @@ use crate::{App, Message, widget};
 /// Written when "Apri impostazioni" finds no file: every setting with its
 /// default, commented out.
 pub const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` davanti a una riga per cambiarla.
-# Il file `.editor/config.toml` nella radice di un progetto vince su questo.
+# Il file `.krustycode/config.toml` nella radice di un progetto vince su questo.
 
 # Tema: "Scuro", "Chiaro" o il nome di un tema nella cartella `themes` accanto a
 # questo file (un .toml con [ui], [syntax], [diagnostics]; `inherits` per partire
@@ -128,6 +128,17 @@ pub fn describe(errors: &[ConfigError]) -> String {
 impl App {
     /// Reads the configuration of the workspace root and applies it.
     pub(crate) fn load_settings(&mut self) {
+        // The folders of the old name ("editor") move to the new one, once.
+        match editor_config::migrate(self.ws.root()) {
+            Ok(moved) if !moved.is_empty() => {
+                let list: Vec<_> = moved.iter().map(|p| p.display().to_string()).collect();
+                self.lsp.message = Some(format!("Configurazione spostata in {}", list.join(", ")));
+                // The tree may have been read before the move.
+                self.sidebar.tree.refresh_all();
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("krustycode: configurazione non spostata: {e}"),
+        }
         let loaded = editor_config::load_for(self.ws.root());
         let mut errors = self.settings.set(loaded);
         if let Some(manager) = self.lsp.manager_mut() {

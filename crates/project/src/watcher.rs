@@ -80,7 +80,7 @@ impl Filter {
         match parts.next().map(|c| c.as_os_str()) {
             Some(first) if first == ".git" => return false,
             // The project's configuration, even if ignored.
-            Some(first) if first == ".editor" => return true,
+            Some(first) if first == ".krustycode" => return true,
             _ => {}
         }
         // The deepest `.gitignore` with an opinion decides.
@@ -248,7 +248,7 @@ mod tests {
             &mut filter,
             &format!(".main.rs.{}.tmp", std::process::id())
         ));
-        assert!(accepts(&mut filter, ".editor/config.toml"));
+        assert!(accepts(&mut filter, ".krustycode/config.toml"));
         // A new .gitignore is read when it changes.
         dir.file(".gitignore", "*.rs\n");
         assert!(accepts(&mut filter, ".gitignore"));

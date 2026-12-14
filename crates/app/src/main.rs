@@ -450,7 +450,7 @@ impl App {
                     self.ws.set_root(path);
                     self.sidebar.tree = editor_project::tree::Tree::new(self.ws.root());
                     self.start_watcher();
-                    // Another project, maybe another `.editor/config.toml`.
+                    // Another project, maybe another `.krustycode/config.toml`.
                     self.load_settings();
                     // The picker lists the old root's files.
                     self.picker = None;

@@ -343,9 +343,16 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   confine di grafema.
 
 ## Configurazione (`crates/config`, `app/src/settings.rs`)
-- File: globale in `ProjectDirs::config_dir()` (`%APPDATA%\editor\config\config.toml`
-  su Windows, `~/.config/editor/` su Linux), di progetto `.editor/config.toml` nella
-  radice. Il nome è `editor_config::APP_NAME` (un solo punto).
+- File: globale in `ProjectDirs::config_dir()` (`%APPDATA%\krustycode\config\config.toml`
+  su Windows, `~/.config/krustycode/` su Linux), di progetto `.krustycode/config.toml`
+  nella radice. Il nome è `editor_config::APP_NAME` (un solo punto).
+- Migrazione dal nome vecchio (`editor`): `editor_config::migrate`, chiamata da
+  `load_settings`, rinomina la cartella globale (con i temi; su Windows toglie anche
+  `%APPDATA%\editor` se resta vuota) e `.editor/` della radice, solo se contengono
+  `config.toml` o `themes/` e la nuova non esiste. Messaggio nella barra di stato,
+  albero riletto. Il test copre solo quella di progetto (la globale toccherebbe la
+  configurazione vera); la globale non è stata provata a mano (su questa macchina
+  non esisteva).
 - Ogni file è validato **da solo** con `toml::from_str::<Config>` (così l'errore ha
   file, riga, colonna, la riga incriminata e il campo: `deny_unknown_fields`, i range
   con `deserialize_with`, le combinazioni di tasti parsate in deserializzazione). Un
@@ -560,7 +567,7 @@ iced non permette.
   eliminato, rinominato con i due percorsi, `Rescan` se se ne sono persi). Il
   `Filter` scarta `.git/`, i file ignorati (il `.gitignore` più profondo che ha
   un'opinione decide; un `.gitignore` cambiato si rilegge) e i nostri file
-  temporanei `.<nome>.<pid>.tmp`; `.editor/` passa sempre. Arrivano all'app da
+  temporanei `.<nome>.<pid>.tmp`; `.krustycode/` passa sempre. Arrivano all'app da
   un canale `futures` con `Subscription::run_with` (`Message::Fs`).
 - **Salvataggi nostri**: `Buffer` tiene l'hash (FNV-1a) dei byte letti o scritti
   (`HashWriter` attorno allo scrittore di `save`). `Document::check_disk`: hash
@@ -918,8 +925,8 @@ iced non permette.
 - Nome e icona: il pacchetto resta `editor` (`cargo run -p editor`), l'eseguibile è
   `krustycode`, il titolo "file — cartella — KrustyCode". Le icone vengono da
   un'immagine 1024×1024 ritagliata sul riquadro arrotondato (angoli trasparenti);
-  rigenerarle = rifare i tre file di `assets/`. La cartella della configurazione
-  resta `editor` (`APP_NAME`: `%APPDATA%\editor`, `.editor/` nel progetto).
+  rigenerarle = rifare i tre file di `assets/`. Anche le cartelle della
+  configurazione si chiamano `krustycode` (vedi Configurazione, migrazione).
 - `arboard` senza feature di default (solo testo, niente crate `image`). Su Linux
   quindi niente `wayland-data-control`: funziona via X11/XWayland.
 - Release su Windows: `windows_subsystem = "windows"` (niente console). In debug la
