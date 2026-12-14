@@ -135,6 +135,7 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore, trash
   hover.rs        richiesta hover, annullamento, contenuti → Markdown
   markdown.rs     Markdown semplice (pulldown-cmark) → blocchi per rich_text
   goto.rs         go-to-definition, Ticket, salto centrato, cronologia
+  link.rs         Ctrl sopra un simbolo: richiesta di definizione, range del link
   locations.rs    elenco filtrabile di posizioni (nell'overlay del picker)
   nav.rs          cronologia delle posizioni (Alt+←/→)
   completion.rs   completamento: Session, filtro nucleo, resolve, accettazione
@@ -805,6 +806,17 @@ iced non permette.
   vista centrata (`EditorView::center(n)`: il widget centra quando `n` cambia). Più
   risultati: `locations::List` nell'overlay del picker (`Overlay::Locations`),
   filtrabile, con la riga di anteprima (dal documento aperto o dal disco).
+- Link con Ctrl (Cmd su macOS) premuto (`link.rs`): il widget manda
+  `Pointer::Link { pos }` quando il carattere sotto il mouse cambia con il
+  modificatore premuto (anche premendolo o rilasciandolo da fermi; `None` quando
+  finisce). Per ogni parola nuova (`word_at`) parte `textDocument/definition`
+  (quella superata annullata con `$/cancelRequest`); se c'è un risultato il range
+  (`originSelectionRange` dei `LocationLink`, altrimenti la parola) torna al
+  widget con `EditorView::link`, valido solo per il documento e la `revision`
+  della richiesta. Il widget lo colora con `accent` (`theme::LINK`, una
+  `Highlight` fuori da `NAMES` aggiunta agli span della riga, quindi anche la
+  `LineCache` lo distingue), lo sottolinea con un quad di 1 px e mostra il cursore
+  a mano (`mouse_interaction`).
 - Cronologia (`nav.rs`): ogni salto salva la posizione di partenza; le posizioni
   seguono le modifiche (`map_pos`), un documento chiuso viene riaperto dal percorso,
   quelli irraggiungibili (senza file) vengono saltati. Al più 100 posizioni.

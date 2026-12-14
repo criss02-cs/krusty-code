@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use editor_core::grapheme::{line_end, line_start, line_text};
+use editor_core::ropey::Rope;
 use editor_core::{Command, DocId, Document, Movement, Range, Searcher};
 use editor_syntax::{Span, Syntax};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
@@ -24,7 +25,7 @@ use iced::{
 
 use crate::diagnostics::{Diagnostic, Severity};
 use crate::keymap::{self, Action, Keymap};
-use crate::theme::{AppTheme, color};
+use crate::theme::{AppTheme, LINK, color};
 pub use layout::Font;
 use layout::{LineCache, LineLayout, TextStyle, lock_fonts};
 
@@ -67,6 +68,9 @@ pub enum Pointer {
     Moved,
     /// Ctrl+click (Cmd on macOS) on char `pos`: go to its definition.
     Definition { pos: usize },
+    /// The mouse is over char `pos` with Ctrl held: is it a link? `None`:
+    /// Ctrl released, or the mouse left the text.
+    Link { pos: Option<usize> },
 }
 
 /// A popup anchored at a char of the document, drawn as an overlay above
@@ -102,6 +106,8 @@ pub struct EditorView<'a, Message> {
     /// The first key of a two-key shortcut was pressed: the app takes the
     /// next one.
     chord_pending: bool,
+    /// Chars shown as a link (Ctrl over a symbol with a definition).
+    link: Option<(usize, usize)>,
 }
 
 impl<'a, Message> EditorView<'a, Message> {
@@ -141,6 +147,11 @@ impl<'a, Message> EditorView<'a, Message> {
         self
     }
 
+    pub fn link(mut self, range: Option<(usize, usize)>) -> Self {
+        self.link = range;
+        self
+    }
+
     /// Centers the view on the cursor whenever `generation` changes.
     pub fn center(mut self, generation: u64) -> Self {
         self.center = generation;
@@ -168,6 +179,7 @@ pub fn editor_view<'a, Message>(
         font: None,
         keymap: None,
         chord_pending: false,
+        link: None,
     }
 }
 
@@ -241,6 +253,8 @@ struct State {
     hover: Option<(Point, Instant, bool)>,
     /// The last `center` generation applied.
     centered: u64,
+    /// The char last sent with `Pointer::Link` (`None`: no link asked).
+    link_pos: Option<usize>,
 }
 
 impl Default for State {
@@ -263,6 +277,7 @@ impl Default for State {
             doc_id: None,
             views: HashMap::new(),
             hover: None,
+            link_pos: None,
             centered: 0,
         }
     }
@@ -527,6 +542,39 @@ impl<Message> EditorView<'_, Message> {
         }));
         shell.capture_event();
     }
+
+    /// With Ctrl (Cmd) held over the text, tells the app which char is under
+    /// the mouse (`Pointer::Link`), once per char; `None` when that ends.
+    fn update_link(
+        &self,
+        state: &mut State,
+        shell: &mut Shell<'_, Message>,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) {
+        let (Some(on_pointer), Some(style)) = (&self.on_pointer, state.style()) else {
+            return;
+        };
+        let held = keymap::primary(state.modifiers)
+            && !state.modifiers.alt()
+            && !state.modifiers.shift()
+            && !state.is_dragging;
+        let geo = Geometry::new(bounds, style, self.doc.rope().len_lines());
+        let pos = cursor
+            .position_over(geo.text)
+            .filter(|_| held)
+            .and_then(|p| state.text_at(self.doc, bounds, p));
+        if pos != state.link_pos {
+            state.link_pos = pos;
+            shell.publish(on_pointer(Pointer::Link { pos }));
+            shell.request_redraw();
+        }
+    }
+
+    /// The mouse is on the link.
+    fn on_link(&self, state: &State) -> bool {
+        matches!((self.link, state.link_pos), (Some((from, to)), Some(pos)) if from <= pos && pos < to)
+    }
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
@@ -694,7 +742,10 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 state.is_window_focused = false;
                 shell.request_redraw();
             }
-            Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => state.modifiers = *m,
+            Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
+                state.modifiers = *m;
+                self.update_link(state, shell, bounds, cursor);
+            }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 physical_key,
@@ -769,6 +820,8 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 state.is_dragging = false;
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                let text_area = Geometry::new(bounds, style, self.doc.rope().len_lines()).text;
+                self.update_link(state, shell, bounds, cursor);
                 let moved = state
                     .hover
                     .is_none_or(|(p, _, _)| p.distance(*position) > HOVER_SLOP);
@@ -778,15 +831,15 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 if let (false, Some(on_pointer)) = (self.popups.is_empty(), &self.on_pointer) {
                     shell.publish(on_pointer(Pointer::Moved));
                 }
-                let geo = Geometry::new(bounds, style, self.doc.rope().len_lines());
                 state.hover = cursor
-                    .position_over(geo.text)
+                    .position_over(text_area)
                     .map(|p| (p, Instant::now(), false));
                 if let Some((_, since, _)) = state.hover {
                     shell.request_redraw_at(since + HOVER_DELAY);
                 }
             }
             Event::Mouse(mouse::Event::CursorLeft) => {
+                self.update_link(state, shell, bounds, mouse::Cursor::Unavailable);
                 if let (false, Some(on_pointer)) = (self.popups.is_empty(), &self.on_pointer) {
                     shell.publish(on_pointer(Pointer::Moved));
                 }
@@ -824,7 +877,9 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             return mouse::Interaction::None;
         };
         let geo = Geometry::new(layout.bounds(), style, self.doc.rope().len_lines());
-        if cursor.is_over(geo.text) {
+        if cursor.is_over(geo.text) && self.on_link(state) {
+            mouse::Interaction::Pointer
+        } else if cursor.is_over(geo.text) {
             mouse::Interaction::Text
         } else {
             mouse::Interaction::None
@@ -873,13 +928,17 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     let line_spans = spans
                         .get(line - visible.start)
                         .map_or(&[][..], Vec::as_slice);
-                    cache.get_colored(
-                        fonts.raw(),
-                        style,
-                        &line_text(rope, line),
-                        line_spans,
-                        theme,
-                    )
+                    let text = line_text(rope, line);
+                    match link_bytes(rope, line, self.link.filter(|_| state.link_pos.is_some())) {
+                        Some((from, to)) => cache.get_colored(
+                            fonts.raw(),
+                            style,
+                            &text,
+                            &with_link(line_spans, from, to),
+                            Some(&self.theme.syntax),
+                        ),
+                        None => cache.get_colored(fonts.raw(), style, &text, line_spans, theme),
+                    }
                 })
                 .collect()
         };
@@ -912,6 +971,26 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 }),
                 color(ui.current_line),
             );
+        }
+
+        // The link (Ctrl over a symbol): underlined.
+        if state.link_pos.is_some() {
+            let mut fonts = lock_fonts();
+            let mut cache = state.cache.borrow_mut();
+            for line in visible.clone() {
+                let Some((from, to)) = link_bytes(rope, line, self.link) else {
+                    continue;
+                };
+                let layout = cache.get(fonts.raw(), style, &line_text(rope, line));
+                let (x1, x2) = (layout.x_for_byte(from), layout.x_for_byte(to));
+                let rect = Rectangle::new(
+                    Point::new(text_x + x1, line_y(line) + style.line_height - 2.0),
+                    Size::new(x2 - x1, 1.0),
+                );
+                if let Some(visible) = rect.intersection(&geo.text) {
+                    renderer.fill_quad(quad(visible), color(ui.accent));
+                }
+            }
         }
 
         // Search matches, then selections (quads are drawn below the text).
@@ -1127,6 +1206,47 @@ impl<Message> EditorView<'_, Message> {
 
 /// A triangle wave from `x1` to `x2` (2 px high, 4 px period) made of 1 px
 /// quads: iced has no paths in custom widgets without `canvas`.
+/// The link's part on `line`, in bytes of the line.
+fn link_bytes(rope: &Rope, line: usize, link: Option<(usize, usize)>) -> Option<(usize, usize)> {
+    let (from, to) = link?;
+    let (start, end) = (line_start(rope, line), line_end(rope, line));
+    let (from, to) = (from.max(start), to.min(end));
+    if from >= to {
+        return None;
+    }
+    let line_byte = rope.line_to_byte(line);
+    Some((
+        rope.char_to_byte(from) - line_byte,
+        rope.char_to_byte(to) - line_byte,
+    ))
+}
+
+/// `spans` with `[from, to)` (bytes) colored as [`LINK`] over them.
+fn with_link(spans: &[Span], from: usize, to: usize) -> Vec<Span> {
+    let mut out = Vec::with_capacity(spans.len() + 2);
+    for s in spans {
+        if s.start < from {
+            out.push(Span {
+                end: s.end.min(from),
+                ..*s
+            });
+        }
+        if s.end > to {
+            out.push(Span {
+                start: s.start.max(to),
+                ..*s
+            });
+        }
+    }
+    out.push(Span {
+        start: from,
+        end: to,
+        highlight: LINK,
+    });
+    out.sort_by_key(|s| s.start);
+    out
+}
+
 fn squiggle(renderer: &mut Renderer, x1: f32, x2: f32, y: f32, color: Color, clip: Rectangle) {
     const OFFSETS: [f32; 4] = [0.0, 1.0, 2.0, 1.0];
     let (x1, x2) = (x1.round().max(clip.x), x2.round().min(clip.x + clip.width));
@@ -1261,5 +1381,48 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for PopupOverlay<'_, '_
 impl<'a, Message: 'a> From<EditorView<'a, Message>> for Element<'a, Message, Theme, Renderer> {
     fn from(view: EditorView<'a, Message>) -> Self {
         Element::new(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use editor_syntax::Highlight;
+
+    use super::*;
+
+    fn span(start: usize, end: usize, h: u16) -> Span {
+        Span {
+            start,
+            end,
+            highlight: Highlight(h),
+        }
+    }
+
+    #[test]
+    fn the_link_covers_the_syntax_colors() {
+        // `let valore = calcola(1);` with the link on "calcola" (13..20).
+        let spans = [
+            span(0, 3, 1),
+            span(13, 20, 2),
+            span(20, 21, 3),
+            span(21, 22, 4),
+        ];
+        assert_eq!(
+            with_link(&spans, 13, 20),
+            [
+                span(0, 3, 1),
+                span(13, 20, LINK.0),
+                span(20, 21, 3),
+                span(21, 22, 4)
+            ]
+        );
+        // A span cut on both sides keeps its two ends.
+        assert_eq!(
+            with_link(&[span(0, 10, 1)], 4, 6),
+            [span(0, 4, 1), span(4, 6, LINK.0), span(6, 10, 1)]
+        );
+        let rope = Rope::from_str("uno\nè due\n");
+        assert_eq!(link_bytes(&rope, 1, Some((6, 9))), Some((3, 6)));
+        assert_eq!(link_bytes(&rope, 0, Some((6, 9))), None);
     }
 }

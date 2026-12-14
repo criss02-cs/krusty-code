@@ -57,7 +57,13 @@ impl AppTheme {
             iced,
             ui,
             diagnostics: d,
-            syntax: SyntaxTheme::new(&theme.syntax),
+            syntax: SyntaxTheme {
+                link: {
+                    let Rgba([r, g, b, a]) = ui.accent;
+                    Some(ct::Color::rgba(r, g, b, a))
+                },
+                ..SyntaxTheme::new(&theme.syntax)
+            },
             generation,
         }
     }
@@ -134,12 +140,18 @@ fn fallback() -> config_theme::Theme {
 #[derive(Debug, Clone)]
 pub struct SyntaxTheme {
     colors: Vec<Option<ct::Color>>,
+    /// The color of [`LINK`] (Ctrl over a symbol).
+    link: Option<ct::Color>,
 }
+
+/// Not a capture: the text under the mouse with Ctrl held that has a
+/// definition, colored with the theme's `accent`.
+pub const LINK: Highlight = Highlight(u16::MAX);
 
 impl SyntaxTheme {
     pub fn new(syntax: &BTreeMap<String, Rgba>) -> Self {
         let colors = NAMES.iter().map(|name| resolve(syntax, name)).collect();
-        Self { colors }
+        Self { colors, link: None }
     }
 
     /// The built-in dark theme's (tests, previews).
@@ -149,6 +161,9 @@ impl SyntaxTheme {
     }
 
     pub fn color(&self, h: Highlight) -> Option<ct::Color> {
+        if h == LINK {
+            return self.link;
+        }
         self.colors.get(usize::from(h.0)).copied().flatten()
     }
 }

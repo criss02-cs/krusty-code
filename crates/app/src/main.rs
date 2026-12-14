@@ -11,6 +11,7 @@ mod format;
 mod goto;
 mod hover;
 mod keymap;
+mod link;
 mod locations;
 mod lsp;
 mod markdown;
@@ -120,6 +121,7 @@ struct App {
     signature: Option<signature::Session>,
     settings: settings::Settings,
     sidebar: file_tree::Sidebar,
+    link: link::Link,
     watch: watch::Watch,
     project_search: project_search::ProjectSearch,
 }
@@ -178,6 +180,12 @@ enum Message {
     Hover(goto::Ticket, Box<hover::HoverResult>),
     /// The answer to a go-to-definition.
     Definition(
+        goto::Ticket,
+        editor_lsp::Encoding,
+        Box<goto::DefinitionResult>,
+    ),
+    /// The answer to the definition request of a link (Ctrl over a symbol).
+    Link(
         goto::Ticket,
         editor_lsp::Encoding,
         Box<goto::DefinitionResult>,
@@ -263,6 +271,7 @@ impl App {
             signature: None,
             settings: settings::Settings::default(),
             sidebar,
+            link: link::Link::default(),
             watch: watch::Watch::default(),
             project_search: project_search::ProjectSearch::default(),
         }
@@ -302,6 +311,7 @@ impl App {
             | Message::SavePicked { .. }
             | Message::Modal(_)
             | Message::Definition(..)
+            | Message::Link(..)
             | Message::Hover(..)
             | Message::Parsed(..)
             | Message::Formatted(..)
@@ -398,6 +408,10 @@ impl App {
             }
             Message::Definition(ticket, encoding, result) => {
                 self.definition_result(ticket, encoding, *result)
+            }
+            Message::Link(ticket, encoding, result) => {
+                self.link_result(ticket, encoding, *result);
+                Task::none()
             }
             Message::ClosePicker => self.close_picker(),
             Message::Tab(tabs::Msg::Activate(id)) => {
@@ -847,8 +861,10 @@ impl App {
     fn pointer(&mut self, pointer: widget::Pointer) -> Task<Message> {
         match pointer {
             widget::Pointer::Moved => self.hide_popup(),
+            widget::Pointer::Link { pos } => return self.link_at(pos),
             widget::Pointer::Definition { pos } => {
                 self.hide_popup();
+                self.clear_link();
                 self.execute(Command::SetCursor { pos, extend: false });
                 return self.goto_definition(pos);
             }
@@ -1193,6 +1209,7 @@ impl App {
         .collect();
         let editor = widget::editor_view(self.ws.active_id(), doc, &self.theme, Message::Edit)
             .on_pointer(Message::Pointer)
+            .link(self.link_range())
             .popups(popups)
             .center(self.center)
             .search(searcher)
