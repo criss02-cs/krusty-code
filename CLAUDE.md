@@ -97,13 +97,18 @@ crates/config (editor-config) serde, toml 1, directories; nessuna dipendenza di 
   keys.rs         combinazioni di tasti: Binding, Chord, parsing e Display
   theme.rs        temi: Rgba, Ui/Diagnostics (macro `colors!`), integrati, inherits
   themes/         dark.toml ("Scuro") e light.toml ("Chiaro"), con include_str!
-crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
+crates/project (editor-project) ignore; nessuna dipendenza di UI
+  tree.rs         Tree: albero dei file (cartelle lette quando si aprono, ignorati
+                  marcati, tastiera, reveal, refresh, rename di cartelle)
+crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore, trash
   main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
                   picker, chiusure, dialoghi), Message, update/view, subscription
   commands.rs     registro dei comandi: Cmd, id, etichetta, ambito, tasti di default
   keymap.rs       Keymap (default + [keys]), chord, risoluzione; modificatore primario
   palette.rs      command palette e scelta del tema (overlay del picker)
   tabs.rs         barra delle tab
+  file_tree.rs    barra laterale: albero, splitter, menu contestuale, operazioni
+                  sui file (nuovo, rinomina, cestino, copia percorso)
   dialog.rs       dialoghi di file rfd asincroni con la finestra come parent
   modal.rs        modale disegnato dall'app: conferma di chiusura, errori, resoconti
   menu.rs         menu "File" disegnato dall'app: voci = comandi del registro
@@ -506,6 +511,33 @@ iced non permette.
   doppio.
 - Le parentesi corrispondenti hanno un riquadro (quad con bordo, colore `ui.bracket`).
 
+### Albero dei file (`project/src/tree.rs`, `app/src/file_tree.rs`)
+- Barra laterale a sinistra (Ctrl+B, `view.toggle_sidebar`), visibile all'avvio,
+  larghezza 150–600 px trascinando lo splitter: durante il trascinamento un layer
+  dello `stack` (sopra tutto) segue il mouse con `on_move`. La `view` ha sempre gli
+  stessi figli (`row![pannello o space, splitter o space, colonna dell'editor]`).
+- `Tree`: le cartelle si leggono quando si aprono (`list_dir`: `read_dir` per tutto,
+  `ignore::WalkBuilder` a profondità 1 per sapere cosa è ignorato, con i
+  `.gitignore` dei genitori; `.git` escluso). Prima le cartelle, poi i file, per
+  nome senza maiuscole. Ignorati in grigio o nascosti (`[files] ignored =
+  "dim"|"hide"`). Cambiando tab il file attivo viene rivelato e selezionato.
+- Tastiera: l'albero ha la tastiera dopo un click su di esso (`Sidebar::focused`,
+  tolto da un click nell'editor, Esc, Ctrl+F/P...). I tasti arrivano come
+  `Global` (↑/↓, ←/→ = `Global::Side`, Invio, F2 = `Cmd::Rename`, Esc) solo se
+  nessun campo li ha usati (`Status::Ignored`); Invio apre il file e passa
+  all'editor, il click apre il file e lascia la tastiera all'albero.
+- Menu contestuale (click destro su una riga o sul vuoto = radice): overlay dello
+  `stack` alla posizione del mouse, che la subscription salva in un `AtomicU64`
+  (un messaggio per ogni movimento ricostruirebbe la vista). Nuovo file/cartella
+  (campo nella cartella, anche `a/b.rs`), Rinomina (campo al posto della riga,
+  anche F2), Elimina (modale, poi `trash::delete`), copia percorso assoluto o
+  relativo.
+- Rinomina: `fs::rename` (rifiutato se la destinazione esiste),
+  `Workspace::rename_path` sposta i documenti aperti sotto il vecchio percorso
+  (anche una cartella intera) e i recenti, `sync_lsp` vede il percorso nuovo e fa
+  didClose + didOpen; `workspace/didRenameFiles` ai server che lo dichiarano
+  (`fileOperations.didRename`). `Tree::renamed` sposta cartelle aperte e selezione.
+
 ### Picker (`picker.rs`)
 - `Picker::open` avvia la scansione (`ignore::WalkBuilder`, parallela, `hidden(false)`,
   `require_git(false)` perché `.gitignore` valga anche fuori da git, `.git/` e
@@ -896,6 +928,11 @@ Da fare quando serve (non sono stub nel codice):
 - Picker: una sola colonna (percorso relativo), al più 15 risultati visibili, nessuno
   scroll della lista; riscansione completa a ogni apertura; file fuori dalla radice
   non compaiono.
+- Albero dei file: niente `workspace/willRenameFiles` (le modifiche che il server
+  proporrebbe prima di un rename, es. i `mod` di Rust), niente trascinamento di file,
+  niente selezione multipla, eliminazione senza annullamento (resta il cestino).
+  Il crate `trash` è segnato "unmaintained" su crates.io (scelto con l'utente:
+  l'alternativa era codice COM `unsafe` nostro).
 - Barra delle tab: nessun riordino, nessun menu; con molte tab si scorre in
   orizzontale ma la tab attiva non viene portata in vista.
 - Il click centrale chiude una tab solo se lo riceve la tab (non la barra vuota).

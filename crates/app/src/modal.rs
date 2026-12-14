@@ -17,6 +17,11 @@ pub enum Modal {
         title: String,
         details: String,
     },
+    /// "Move `name` to the trash?" (from the file tree).
+    ConfirmDelete {
+        path: std::path::PathBuf,
+        name: String,
+    },
     /// A report with only OK (e.g. the files a rename changed).
     Info {
         title: String,
@@ -37,7 +42,7 @@ impl Modal {
     /// Enter: the highlighted button.
     pub fn default_choice(&self) -> Choice {
         match self {
-            Self::ConfirmClose { .. } => Choice::Save,
+            Self::ConfirmClose { .. } | Self::ConfirmDelete { .. } => Choice::Save,
             Self::Error { .. } | Self::Info { .. } => Choice::Dismiss,
         }
     }
@@ -52,6 +57,17 @@ impl Modal {
                     space::horizontal(),
                     action("Annulla", Choice::Dismiss, secondary),
                     action("Salva", Choice::Save, button::primary),
+                ]
+                .spacing(8)
+                .into(),
+            ),
+            Self::ConfirmDelete { name, .. } => (
+                "Elimina",
+                format!("Spostare {name} nel cestino?"),
+                row![
+                    space::horizontal(),
+                    action("Annulla", Choice::Dismiss, secondary),
+                    action("Sposta nel cestino", Choice::Save, button::danger),
                 ]
                 .spacing(8)
                 .into(),

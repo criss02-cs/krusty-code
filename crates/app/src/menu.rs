@@ -14,10 +14,11 @@ pub enum Msg {
     Close,
 }
 
-/// Height of the tab bar: the menu opens just below it.
+/// Height of the tab bar: the menu opens just below it, at `left` (the
+/// start of the tab bar, after the side panel).
 const TOP: f32 = 25.0;
 
-pub fn view(keymap: &Keymap) -> Element<'static, Msg> {
+pub fn view(keymap: &Keymap, left: f32) -> Element<'static, Msg> {
     let entry = |label, cmd| entry(label, keymap.shortcut_text(cmd), cmd);
     let entries = column![
         entry("Nuovo file", Cmd::FileNew),
@@ -37,7 +38,7 @@ pub fn view(keymap: &Keymap) -> Element<'static, Msg> {
     .padding(4);
     let card = container(entries).width(260).style(card_style);
     let placed = container(opaque(card))
-        .padding(Padding::ZERO.top(TOP).left(2))
+        .padding(Padding::ZERO.top(TOP).left(left + 2.0))
         .width(Length::Fill)
         .height(Length::Fill);
     // Clicks outside the menu close it and never reach what is behind.

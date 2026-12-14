@@ -40,6 +40,7 @@ pub enum Cmd {
     SelectAllOccurrences,
     CursorAbove,
     CursorBelow,
+    ToggleSidebar,
 }
 
 /// Where a command's keys are handled.
@@ -155,6 +156,12 @@ pub static COMMANDS: &[Info] = &[
         "theme.select",
         "Preferenze: tema…",
         &["mod+k mod+t"],
+    ),
+    app(
+        Cmd::ToggleSidebar,
+        "view.toggle_sidebar",
+        "Vista: mostra/nascondi la barra laterale",
+        &["mod+b"],
     ),
     app(Cmd::Find, "find", "Cerca", &["mod+f"]),
     app(Cmd::FindReplace, "find.replace", "Sostituisci", &["mod+h"]),

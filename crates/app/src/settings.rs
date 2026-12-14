@@ -137,6 +137,8 @@ impl App {
             editor_config::theme::load_all(editor_config::theme::user_dir().as_deref());
         errors.extend(theme_errors);
         self.settings.themes = themes;
+        self.sidebar.tree.hide_ignored =
+            self.settings.config.files.ignored == editor_config::Ignored::Hide;
         let (keymap, key_errors) = Keymap::new(&self.settings.config.keys);
         self.keymap = keymap;
         errors.extend(key_errors.into_iter().map(|message| ConfigError {

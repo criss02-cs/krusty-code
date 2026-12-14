@@ -425,6 +425,38 @@ impl Manager {
     }
 
     /// Documents attached to some server.
+    /// Files or folders renamed by the user: `workspace/didRenameFiles` to
+    /// the running servers that want it and whose root contains them. (The
+    /// open documents are reopened under their new paths by `open`.)
+    pub fn did_rename_files(&self, renames: &[(PathBuf, PathBuf)]) {
+        for server in &self.servers {
+            let wants = server
+                .capabilities
+                .as_ref()
+                .and_then(|c| c.workspace.as_ref())
+                .and_then(|w| w.file_operations.as_ref())
+                .is_some_and(|f| f.did_rename.is_some());
+            let Some(client) = server.client().filter(|_| wants) else {
+                continue;
+            };
+            let files: Vec<lsp_types::FileRename> = renames
+                .iter()
+                .filter(|(old, _)| uri::normalize(old).starts_with(&server.root))
+                .filter_map(|(old, new)| {
+                    Some(lsp_types::FileRename {
+                        old_uri: uri::from_path(old)?.to_string(),
+                        new_uri: uri::from_path(new)?.to_string(),
+                    })
+                })
+                .collect();
+            if !files.is_empty() {
+                client.notify::<lsp_types::notification::DidRenameFiles>(
+                    lsp_types::RenameFilesParams { files },
+                );
+            }
+        }
+    }
+
     pub fn docs(&self) -> impl Iterator<Item = DocId> + '_ {
         self.docs.keys().copied()
     }
@@ -598,7 +630,8 @@ fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> Initia
                 "configuration": true,
                 "workspaceFolders": true,
                 // Text edits only: no file creation, renaming or deletion.
-                "workspaceEdit": { "documentChanges": true }
+                "workspaceEdit": { "documentChanges": true },
+                "fileOperations": { "didRename": true }
             }
         }
     });

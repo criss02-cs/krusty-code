@@ -6,6 +6,7 @@ mod commands;
 mod completion;
 mod diagnostics;
 mod dialog;
+mod file_tree;
 mod format;
 mod goto;
 mod hover;
@@ -116,6 +117,7 @@ struct App {
     /// The signature help popup, while the cursor is in a call.
     signature: Option<signature::Session>,
     settings: settings::Settings,
+    sidebar: file_tree::Sidebar,
 }
 
 /// What the overlay of the picker shows.
@@ -192,6 +194,7 @@ enum Message {
     /// whether a widget (the search field, for Esc) already used it.
     Global(Global, event::Status),
     Palette(palette::Msg),
+    Tree(file_tree::Msg),
     /// The window's close button.
     CloseWindow,
     /// Ctrl+O dialog result.
@@ -219,6 +222,7 @@ enum Message {
 
 impl App {
     fn new(ws: Workspace) -> Self {
+        let sidebar = file_tree::Sidebar::new(ws.root());
         Self {
             ws,
             clipboard: arboard::Clipboard::new()
@@ -251,6 +255,7 @@ impl App {
             rename_request: None,
             signature: None,
             settings: settings::Settings::default(),
+            sidebar,
         }
     }
 
@@ -280,6 +285,7 @@ impl App {
             | Message::Key(..)
             | Message::Palette(_)
             | Message::CloseWindow => true,
+            Message::Tree(msg) => !matches!(msg, file_tree::Msg::Scrolled { .. }),
             Message::OpenPicked(_)
             | Message::FolderPicked(_)
             | Message::SavePicked { .. }
@@ -340,6 +346,7 @@ impl App {
                 self.page_lines = edit.page_lines;
                 // The editor has the focus again (a click): the field goes.
                 self.rename = None;
+                self.sidebar.focused = false;
                 self.edit(edit.action)
             }
             Message::Search(msg) => self.search_message(msg),
@@ -401,6 +408,7 @@ impl App {
             }
             Message::Global(key, status) => self.global(key, status),
             Message::Palette(msg) => self.palette_message(msg),
+            Message::Tree(msg) => self.tree_message(msg),
             Message::Key(..) => Task::none(),
             Message::CloseWindow => self.request_close(self.ws.ids().collect(), true),
             Message::OpenPicked(path) => match path {
@@ -410,6 +418,7 @@ impl App {
             Message::FolderPicked(path) => {
                 if let Some(path) = path {
                     self.ws.set_root(path);
+                    self.sidebar.tree = editor_project::tree::Tree::new(self.ws.root());
                     // Another project, maybe another `.editor/config.toml`.
                     self.load_settings();
                     // The picker lists the old root's files.
@@ -440,6 +449,13 @@ impl App {
             Message::Completion(msg) => self.completion_message(msg),
             Message::Signature(msg) => self.signature_message(msg),
         };
+        // Another tab: the tree shows its file.
+        if self.ws.active_id() != before.0
+            && self.sidebar.visible
+            && let Some(path) = self.ws.active_doc().buffer().path()
+        {
+            self.sidebar.tree.reveal(path);
+        }
         let parse = self.sync_docs();
         let completion = self.sync_completion();
         let signature = self.sync_signature();
@@ -556,6 +572,7 @@ impl App {
             key,
             Global::Other
                 | Global::Arrow { .. }
+                | Global::Side { .. }
                 | Global::Enter { .. }
                 | Global::Escape
                 | Global::Run(Cmd::Complete | Cmd::SignatureHelp)
@@ -582,8 +599,27 @@ impl App {
                 _ => {}
             }
         }
+        // The file tree has the keyboard (Ignored: no field used the key).
+        if self.picker.is_none() && status == event::Status::Ignored {
+            let tree_key = match key {
+                Global::Arrow { down } => Some(file_tree::TreeKey::Step { down }),
+                Global::Side { right } => Some(file_tree::TreeKey::Side { right }),
+                Global::Enter { shift: false } => Some(file_tree::TreeKey::Enter),
+                Global::Escape => Some(file_tree::TreeKey::Escape),
+                Global::Run(Cmd::Rename) => Some(file_tree::TreeKey::Rename),
+                _ => None,
+            };
+            if let Some(task) = tree_key.and_then(|k| self.tree_key(k)) {
+                return task;
+            }
+        }
         match key {
             Global::Run(cmd) => self.run(cmd),
+            // The tree's name field (it captures Esc).
+            Global::Escape if self.sidebar.editing.is_some() => {
+                self.sidebar.editing = None;
+                Task::none()
+            }
             Global::Escape if self.rename_open() => self.close_rename(),
             // Captured: the search field had the focus (it handles Esc).
             Global::Escape if status == event::Status::Captured => self.close_search(),
@@ -617,13 +653,23 @@ impl App {
                     Task::none()
                 }
             }
-            Global::Enter { .. } | Global::Arrow { .. } | Global::Other => Task::none(),
+            Global::Enter { .. } | Global::Arrow { .. } | Global::Side { .. } | Global::Other => {
+                Task::none()
+            }
         }
     }
 
     /// Runs a command of the registry (shortcut, palette, menu).
     fn run(&mut self, cmd: Cmd) -> Task<Message> {
+        // These move the keyboard elsewhere.
+        if matches!(
+            cmd,
+            Cmd::Find | Cmd::FindReplace | Cmd::QuickOpen | Cmd::Palette | Cmd::ThemeSelect
+        ) {
+            self.sidebar.focused = false;
+        }
         match cmd {
+            Cmd::ToggleSidebar => self.toggle_sidebar(),
             Cmd::Find | Cmd::FindReplace => {
                 let replace = cmd == Cmd::FindReplace;
                 let task = match &mut self.search {
@@ -1054,6 +1100,12 @@ impl App {
         let Some(modal) = self.modal.take() else {
             return Task::none();
         };
+        if let Modal::ConfirmDelete { path, .. } = &modal {
+            return match choice {
+                Choice::Save => self.delete_file(path),
+                _ => Task::none(),
+            };
+        }
         let Modal::ConfirmClose { id, .. } = modal else {
             return operation::focus(widget::EDITOR_ID);
         };
@@ -1124,6 +1176,26 @@ impl App {
             editor,
             status
         ];
+        // Always the same children: the editor keeps its state when the
+        // panel is shown or hidden.
+        let (side, splitter): (Element<'_, Message>, Element<'_, Message>) = if self.sidebar.visible
+        {
+            let active = self.doc().buffer().path();
+            (
+                self.sidebar.view(active, &self.theme).map(Message::Tree),
+                self.sidebar.splitter(&self.theme).map(Message::Tree),
+            )
+        } else {
+            (space().width(0).into(), space().width(0).into())
+        };
+        let main = iced::widget::row![side, splitter, main];
+        let side_layer: Element<'_, Message> = if self.sidebar.resizing {
+            file_tree::Sidebar::resize_layer().map(Message::Tree)
+        } else if let Some(menu) = self.sidebar.menu_layer(&self.theme) {
+            menu.map(Message::Tree)
+        } else {
+            space().into()
+        };
         // Always two layers: the editor keeps its state when the picker opens.
         let overlay: Element<'_, Message> = match &self.picker {
             Some(overlay) => {
@@ -1146,11 +1218,11 @@ impl App {
             None => space().into(),
         };
         let menu: Element<'_, Message> = if self.menu {
-            menu::view(&self.keymap).map(Message::Menu)
+            menu::view(&self.keymap, self.sidebar.offset()).map(Message::Menu)
         } else {
             space().into()
         };
-        stack![main, overlay, menu, modal].into()
+        stack![main, side_layer, overlay, menu, modal].into()
     }
 
     fn status_info(&self) -> status_bar::Info<'_> {
@@ -1199,6 +1271,10 @@ impl App {
 fn global_event(event: Event, status: event::Status, _window: window::Id) -> Option<Message> {
     match event {
         Event::Window(window::Event::CloseRequested) => Some(Message::CloseWindow),
+        Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            file_tree::set_cursor(position);
+            None
+        }
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             physical_key,

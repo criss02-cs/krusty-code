@@ -58,6 +58,10 @@ pub enum Global {
     Arrow {
         down: bool,
     },
+    /// ←/→ without modifiers (the file tree).
+    Side {
+        right: bool,
+    },
     /// Any other key press (it cancels a pending chord, closes the menu).
     Other,
 }
@@ -262,6 +266,11 @@ pub fn fixed(key: &Key, m: Modifiers) -> Option<Global> {
         Key::Named(arrow @ (Named::ArrowUp | Named::ArrowDown)) if m.is_empty() => {
             Some(Global::Arrow {
                 down: *arrow == Named::ArrowDown,
+            })
+        }
+        Key::Named(arrow @ (Named::ArrowLeft | Named::ArrowRight)) if m.is_empty() => {
+            Some(Global::Side {
+                right: *arrow == Named::ArrowRight,
             })
         }
         Key::Named(Named::Control | Named::Shift | Named::Alt | Named::Super) => None,

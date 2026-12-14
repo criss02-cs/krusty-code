@@ -149,6 +149,11 @@ impl Document {
         self.history.break_group();
     }
 
+    /// The file was moved on disk: the document follows it (nothing saved).
+    pub fn set_path(&mut self, path: PathBuf) {
+        self.buffer.set_path(path);
+    }
+
     pub fn buffer(&self) -> &Buffer {
         &self.buffer
     }

@@ -216,6 +216,38 @@ impl Workspace {
             .collect()
     }
 
+    /// Files moved on disk from `from` to `to` (a file, or a folder and
+    /// everything in it): open documents and recent files follow. Returns
+    /// the documents that moved, with their old paths.
+    pub fn rename_path(&mut self, from: &Path, to: &Path) -> Vec<(DocId, PathBuf)> {
+        let (from, to) = (absolute(from), absolute(to));
+        let moved = |p: &Path| {
+            p.strip_prefix(&from).ok().map(|rest| {
+                if rest.as_os_str().is_empty() {
+                    to.clone()
+                } else {
+                    to.join(rest)
+                }
+            })
+        };
+        let mut changed = Vec::new();
+        for e in &mut self.entries {
+            let Some(old) = e.doc.buffer().path().map(Path::to_path_buf) else {
+                continue;
+            };
+            if let Some(new) = moved(&old) {
+                e.doc.set_path(new);
+                changed.push((e.id, old));
+            }
+        }
+        for p in &mut self.recent {
+            if let Some(new) = moved(p) {
+                *p = new;
+            }
+        }
+        changed
+    }
+
     /// Recently opened or activated files, most recent first.
     pub fn recent(&self) -> &[PathBuf] {
         &self.recent
@@ -334,6 +366,39 @@ fn absolute(path: &Path) -> PathBuf {
 /// Key to compare paths: canonical if the file exists.
 fn path_key(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| absolute(path))
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+
+    #[test]
+    fn open_documents_follow_a_rename() {
+        let dir = std::env::temp_dir().join(format!("editor-ws-rename-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a/x.txt"), "x").unwrap();
+        std::fs::write(dir.join("y.txt"), "y").unwrap();
+        let mut ws = Workspace::new(&dir);
+        let x = ws.open(dir.join("a/x.txt")).unwrap();
+        let y = ws.open(dir.join("y.txt")).unwrap();
+        // A folder: everything in it moves.
+        let changed = ws.rename_path(&dir.join("a"), &dir.join("b"));
+        assert_eq!(changed, [(x, dir.join("a/x.txt"))]);
+        assert_eq!(
+            ws.get(x).unwrap().buffer().path(),
+            Some(dir.join("b/x.txt").as_path())
+        );
+        assert!(ws.recent().contains(&dir.join("b/x.txt")));
+        // A file.
+        ws.rename_path(&dir.join("y.txt"), &dir.join("z.txt"));
+        assert_eq!(
+            ws.get(y).unwrap().buffer().path(),
+            Some(dir.join("z.txt").as_path())
+        );
+        // Not a prefix by name: "a" does not move "ab".
+        assert!(ws.rename_path(&dir.join("z"), &dir.join("w")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]
