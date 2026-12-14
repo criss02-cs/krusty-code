@@ -243,12 +243,19 @@ impl Client {
                         params,
                     }) => {
                         let result = answer(&method, &params, &folders);
-                        // Shown to the user like `window/showMessage`.
-                        if method == "window/showMessageRequest" {
+                        // Shown to the user like `window/showMessage`;
+                        // registrations are kept by the manager (watched files).
+                        let forwarded = match method.as_str() {
+                            "window/showMessageRequest" => Some("window/showMessage"),
+                            "client/registerCapability" => Some("client/registerCapability"),
+                            "client/unregisterCapability" => Some("client/unregisterCapability"),
+                            _ => None,
+                        };
+                        if let Some(method) = forwarded {
                             let _ = events.send(ServerEvent {
                                 server: id,
                                 event: Event::Notification {
-                                    method: "window/showMessage".to_owned(),
+                                    method: method.to_owned(),
                                     params,
                                 },
                             });
@@ -608,7 +615,11 @@ pub(crate) mod tests {
         assert_eq!(answers[1], (json!(2), Ok(Value::Null)));
         assert_eq!(answers[2], (json!(3), Ok(Value::Null)));
         assert!(matches!(&answers[3].1, Err(e) if e.code == METHOD_NOT_FOUND));
-        // Notifications go to the UI.
+        // Registrations go to the manager, notifications to the UI.
+        let ev = events.recv().await.unwrap();
+        assert!(
+            matches!(ev.event, Event::Notification { method, .. } if method == "client/registerCapability")
+        );
         server
             .send(json!({ "jsonrpc": "2.0", "method": "$/progress", "params": { "token": "t" } }))
             .await;

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use editor_core::{Command, Ctx, DocId, Document, Range, Selection, Workspace};
+use editor_lsp::lsp_types::FileChangeType;
 use editor_lsp::manager::{Manager, Status};
 use editor_lsp::servers::ServerConfig;
 use editor_lsp::{Event, ServerEvent};
@@ -197,6 +198,55 @@ async fn missing_program_is_reported_and_nothing_breaks() {
             .open(next, &file(), "TOML", doc.rope(), root)
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn watched_files_go_to_servers_that_registered() {
+    let mut manager = Manager::with_registry(registry(&["--watch"])).unwrap();
+    let mut events = manager.take_events().unwrap();
+    let doc = Document::from_text("x");
+    let id = start(&mut manager, &doc).await;
+    // The registration arrives as an event for the manager (before or
+    // after the first publication).
+    loop {
+        if let Event::Notification { method, params } = next(&mut events).await
+            && method == "client/registerCapability"
+        {
+            manager.register_capability(id, params);
+            break;
+        }
+    }
+    let root = std::env::current_dir().unwrap();
+    let (txt, rs) = (root.join("a.txt"), root.join("b.rs"));
+    manager.did_change_watched_files(&[
+        // Not wanted: a change (only create and delete), another extension.
+        (txt.clone(), FileChangeType::CHANGED),
+        (rs, FileChangeType::CREATED),
+        (txt.clone(), FileChangeType::DELETED),
+    ]);
+    // Skips the publication of the opened document ("x").
+    let mut text = published_text(&mut events).await;
+    if text == "x" {
+        text = published_text(&mut events).await;
+    }
+    assert_eq!(text, "watched 3");
+    // Nothing else was sent: the next publication is for the next change.
+    manager.did_change_watched_files(&[(txt, FileChangeType::CREATED)]);
+    assert_eq!(published_text(&mut events).await, "watched 1");
+}
+
+/// The message of the next publication (with or without version).
+async fn published_text(events: &mut UnboundedReceiver<ServerEvent>) -> String {
+    loop {
+        if let Event::Notification { method, params } = next(events).await
+            && method == "textDocument/publishDiagnostics"
+        {
+            return params["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        }
+    }
 }
 
 fn temp_root(name: &str) -> PathBuf {

@@ -1,0 +1,235 @@
+//! The file changed on disk (file watcher): reload, conflict, deleted.
+
+use std::io;
+use std::time::Instant;
+
+use super::Document;
+use crate::buffer::ContentHash;
+use crate::diff;
+use crate::line_ending::{self, LineEnding};
+
+/// What [`Document::check_disk`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskChange {
+    /// Same content as we know (our own save, or a touch).
+    Unchanged,
+    /// The document had no changes: it now holds the new content.
+    Reloaded,
+    /// Changed on disk and here: the user chooses ([`Document::reload_from_disk`]
+    /// or [`Document::keep_mine`] with this hash).
+    Conflict(u64),
+    /// The file is gone: the document stays, marked.
+    Deleted,
+}
+
+impl Document {
+    /// Compares the file with what we know of it and reloads it if the
+    /// document has no changes of its own.
+    pub fn check_disk(&mut self, now: Instant) -> io::Result<DiskChange> {
+        let Some(path) = self.buffer.path().map(ToOwned::to_owned) else {
+            return Ok(DiskChange::Unchanged);
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if self.deleted {
+                    return Ok(DiskChange::Unchanged);
+                }
+                self.deleted = true;
+                self.buffer.set_disk_hash(None);
+                return Ok(DiskChange::Deleted);
+            }
+            Err(e) => return Err(e),
+        };
+        self.deleted = false;
+        let hash = ContentHash::of(&bytes);
+        if self.buffer.disk_hash() == Some(hash) {
+            return Ok(DiskChange::Unchanged);
+        }
+        let text =
+            String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let normalized = line_ending::normalize(&text);
+        if self.rope() == normalized.as_str() {
+            self.buffer.set_disk_hash(Some(hash));
+            return Ok(DiskChange::Unchanged);
+        }
+        if self.is_modified() {
+            return Ok(DiskChange::Conflict(hash));
+        }
+        self.replace_with(&text, hash, now);
+        Ok(DiskChange::Reloaded)
+    }
+
+    /// "Reload": the file's content replaces ours (one undo step).
+    pub fn reload_from_disk(&mut self, now: Instant) -> io::Result<()> {
+        let Some(path) = self.buffer.path().map(ToOwned::to_owned) else {
+            return Ok(());
+        };
+        let text = std::fs::read_to_string(&path)?;
+        let hash = ContentHash::of(text.as_bytes());
+        self.deleted = false;
+        self.replace_with(&text, hash, now);
+        Ok(())
+    }
+
+    /// "Keep mine": the file with this hash is known; ours stays modified.
+    pub fn keep_mine(&mut self, hash: u64) {
+        self.buffer.set_disk_hash(Some(hash));
+    }
+
+    /// The file was deleted on disk (and not saved again since).
+    pub fn is_deleted(&self) -> bool {
+        self.deleted
+    }
+
+    /// The smallest edits from our text to `text`, as one transaction:
+    /// cursors outside the changed parts stay where they are.
+    fn replace_with(&mut self, text: &str, hash: u64, now: Instant) {
+        let normalized = line_ending::normalize(text);
+        let edits = diff::minimize(self.rope(), vec![(0, self.rope().len_chars(), normalized)]);
+        self.history.break_group();
+        self.replace_ranges(edits, now);
+        self.buffer.set_line_ending(LineEnding::detect(text));
+        self.buffer.set_disk_hash(Some(hash));
+        self.mark_saved();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::command::Command;
+    use crate::document::Ctx;
+
+    struct TempFile(PathBuf);
+
+    impl TempFile {
+        fn new(name: &str, text: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("editor-disk-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            Self(path)
+        }
+
+        fn write(&self, text: &str) {
+            std::fs::write(&self.0, text).unwrap();
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn ctx() -> Ctx {
+        Ctx {
+            page_lines: 10,
+            now: Instant::now(),
+        }
+    }
+
+    fn text(doc: &Document) -> String {
+        doc.rope().to_string()
+    }
+
+    #[test]
+    fn unmodified_documents_reload_keeping_the_cursor() {
+        let file = TempFile::new("reload.txt", "uno\ndue\ntre\n");
+        let mut doc = Document::open(&file.0).unwrap();
+        // The cursor on "tre".
+        doc.execute(
+            Command::SetCursor {
+                pos: 9,
+                extend: false,
+            },
+            &ctx(),
+        );
+        file.write("zero\nuno\ndue\ntre\n");
+        assert_eq!(
+            doc.check_disk(Instant::now()).unwrap(),
+            DiskChange::Reloaded
+        );
+        assert_eq!(text(&doc), "zero\nuno\ndue\ntre\n");
+        assert!(!doc.is_modified());
+        // Moved with its line.
+        assert_eq!(doc.selection().primary().head, 14);
+        // The same content again: nothing to do.
+        assert_eq!(
+            doc.check_disk(Instant::now()).unwrap(),
+            DiskChange::Unchanged
+        );
+        // Undo goes back to the old text (and the document is modified).
+        doc.execute(Command::Undo, &ctx());
+        assert_eq!(text(&doc), "uno\ndue\ntre\n");
+        assert!(doc.is_modified());
+    }
+
+    #[test]
+    fn local_changes_make_a_conflict() {
+        let file = TempFile::new("conflict.txt", "a\n");
+        let mut doc = Document::open(&file.0).unwrap();
+        doc.execute(Command::InsertText("mio ".into()), &ctx());
+        file.write("b\n");
+        let DiskChange::Conflict(hash) = doc.check_disk(Instant::now()).unwrap() else {
+            panic!("expected a conflict");
+        };
+        assert_eq!(text(&doc), "mio a\n");
+        // Keep mine: asked once, not again for the same content.
+        doc.keep_mine(hash);
+        assert!(doc.is_modified());
+        assert_eq!(
+            doc.check_disk(Instant::now()).unwrap(),
+            DiskChange::Unchanged
+        );
+        // A newer content asks again; reload takes it.
+        file.write("c\n");
+        assert!(matches!(
+            doc.check_disk(Instant::now()).unwrap(),
+            DiskChange::Conflict(_)
+        ));
+        doc.reload_from_disk(Instant::now()).unwrap();
+        assert_eq!(text(&doc), "c\n");
+        assert!(!doc.is_modified());
+    }
+
+    #[test]
+    fn own_saves_are_not_changes() {
+        let file = TempFile::new("own.txt", "x\r\ny\r\n");
+        let mut doc = Document::open(&file.0).unwrap();
+        doc.execute(Command::InsertText("z".into()), &ctx());
+        doc.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&file.0).unwrap(), "zx\r\ny\r\n");
+        assert_eq!(
+            doc.check_disk(Instant::now()).unwrap(),
+            DiskChange::Unchanged
+        );
+        // Same text with other line endings: no reload, nothing modified.
+        file.write("zx\ny\n");
+        assert_eq!(
+            doc.check_disk(Instant::now()).unwrap(),
+            DiskChange::Unchanged
+        );
+        assert!(!doc.is_modified());
+    }
+
+    #[test]
+    fn deleted_files_stay_open_and_marked() {
+        let file = TempFile::new("deleted.txt", "testo\n");
+        let mut doc = Document::open(&file.0).unwrap();
+        std::fs::remove_file(&file.0).unwrap();
+        assert_eq!(doc.check_disk(Instant::now()).unwrap(), DiskChange::Deleted);
+        assert!(doc.is_deleted());
+        assert_eq!(text(&doc), "testo\n");
+        // Saving brings it back.
+        doc.save().unwrap();
+        assert!(!doc.is_deleted());
+        assert_eq!(
+            doc.check_disk(Instant::now()).unwrap(),
+            DiskChange::Unchanged
+        );
+    }
+}

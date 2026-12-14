@@ -21,10 +21,11 @@ use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
 };
 use lsp_types::{
-    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    DidSaveTextDocumentParams, InitializeParams, InitializeResult, ServerCapabilities,
-    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri,
-    VersionedTextDocumentIdentifier, WorkspaceFolder,
+    DidChangeTextDocumentParams, DidChangeWatchedFilesParams, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, DidSaveTextDocumentParams, FileChangeType, FileEvent,
+    InitializeParams, InitializeResult, ServerCapabilities, TextDocumentIdentifier,
+    TextDocumentItem, TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier,
+    WorkspaceFolder,
 };
 use serde_json::json;
 use tokio::runtime::Runtime;
@@ -36,6 +37,7 @@ use crate::position::{Encoding, to_lsp};
 use crate::servers::{self, ServerConfig};
 use crate::sync::{SyncOptions, Versions, content_changes};
 use crate::uri;
+use crate::watch::Watchers;
 
 pub type InitFuture = Pin<Box<dyn Future<Output = Result<InitializeResult, Error>> + Send>>;
 
@@ -68,6 +70,8 @@ pub struct Server {
     pub capabilities: Option<ServerCapabilities>,
     pub encoding: Encoding,
     sync: SyncOptions,
+    /// Registered with `client/registerCapability`.
+    watchers: Watchers,
 }
 
 impl Server {
@@ -219,6 +223,7 @@ impl Manager {
                     capabilities: None,
                     encoding: Encoding::default(),
                     sync: SyncOptions::from_capabilities(&ServerCapabilities::default()),
+                    watchers: Watchers::default(),
                 });
                 (id, self.start(id))
             }
@@ -425,6 +430,39 @@ impl Manager {
     }
 
     /// Documents attached to some server.
+    /// `client/registerCapability` from server `id` (watched files only).
+    pub fn register_capability(&mut self, id: ServerId, params: serde_json::Value) {
+        if let (Some(server), Ok(params)) = (self.server_mut(id), serde_json::from_value(params)) {
+            server.watchers.register(params);
+        }
+    }
+
+    pub fn unregister_capability(&mut self, id: ServerId, params: serde_json::Value) {
+        if let (Some(server), Ok(params)) = (self.server_mut(id), serde_json::from_value(params)) {
+            server.watchers.unregister(&params);
+        }
+    }
+
+    /// Files changed on disk (file watcher): `didChangeWatchedFiles` with
+    /// the events each server asked for.
+    pub fn did_change_watched_files(&self, changes: &[(PathBuf, FileChangeType)]) {
+        for server in &self.servers {
+            let Some(client) = server.client().filter(|_| !server.watchers.is_empty()) else {
+                continue;
+            };
+            let changes: Vec<FileEvent> = changes
+                .iter()
+                .filter(|(path, typ)| server.watchers.wants(path, *typ))
+                .filter_map(|(path, typ)| Some(FileEvent::new(uri::from_path(path)?, *typ)))
+                .collect();
+            if !changes.is_empty() {
+                client.notify::<lsp_types::notification::DidChangeWatchedFiles>(
+                    DidChangeWatchedFilesParams { changes },
+                );
+            }
+        }
+    }
+
     /// Files or folders renamed by the user: `workspace/didRenameFiles` to
     /// the running servers that want it and whose root contains them. (The
     /// open documents are reopened under their new paths by `open`.)
@@ -467,6 +505,8 @@ impl Manager {
             return;
         };
         server.client = None;
+        // A new process registers again.
+        server.watchers = Watchers::default();
         server.status = if expected {
             Status::Stopped
         } else {
@@ -631,7 +671,11 @@ fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> Initia
                 "workspaceFolders": true,
                 // Text edits only: no file creation, renaming or deletion.
                 "workspaceEdit": { "documentChanges": true },
-                "fileOperations": { "didRename": true }
+                "fileOperations": { "didRename": true },
+                "didChangeWatchedFiles": {
+                    "dynamicRegistration": true,
+                    "relativePatternSupport": true
+                }
             }
         }
     });

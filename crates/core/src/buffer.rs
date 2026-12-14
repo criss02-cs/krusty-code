@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -12,6 +13,53 @@ pub struct Buffer {
     rope: Rope,
     path: Option<PathBuf>,
     line_ending: LineEnding,
+    /// Hash of the file's bytes as we last read or wrote them: a change on
+    /// disk with this hash is ours (a save) or no change at all.
+    disk: Option<u64>,
+}
+
+/// FNV-1a over the file's bytes, fed in pieces: only to notice changes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ContentHash(u64);
+
+impl ContentHash {
+    pub(crate) fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    pub(crate) fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    pub(crate) fn finish(self) -> u64 {
+        self.0
+    }
+
+    pub(crate) fn of(bytes: &[u8]) -> u64 {
+        let mut h = Self::new();
+        h.write(bytes);
+        h.finish()
+    }
+}
+
+/// Passes the bytes on and hashes them.
+struct HashWriter<'a> {
+    inner: &'a mut dyn Write,
+    hash: ContentHash,
+}
+
+impl Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hash.write(&buf[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 impl Buffer {
@@ -24,6 +72,7 @@ impl Buffer {
             rope: Rope::from_str(&line_ending::normalize(text)),
             path: None,
             line_ending: LineEnding::detect(text),
+            disk: None,
         }
     }
 
@@ -32,7 +81,11 @@ impl Buffer {
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
         let mut buffer = match fs::read_to_string(&path) {
-            Ok(text) => Self::from_text(&text),
+            Ok(text) => {
+                let mut buffer = Self::from_text(&text);
+                buffer.disk = Some(ContentHash::of(text.as_bytes()));
+                buffer
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Self::new(),
             Err(e) => return Err(e),
         };
@@ -41,16 +94,42 @@ impl Buffer {
     }
 
     /// Saves to the bound path.
-    pub fn save(&self) -> io::Result<()> {
-        match &self.path {
-            Some(path) => self.save_to(path),
+    pub fn save(&mut self) -> io::Result<()> {
+        match self.path.clone() {
+            Some(path) => self.save_to(&path),
             None => Err(io::Error::other("buffer has no file path")),
         }
     }
 
     /// Writes the buffer to `path` safely: see [`crate::save`].
-    pub fn save_to(&self, path: &Path) -> io::Result<()> {
-        crate::save::save(path, |w| self.write_content(w))
+    pub fn save_to(&mut self, path: &Path) -> io::Result<()> {
+        // `save` may write twice (fallback in place): the last one counts.
+        let written = Cell::new(None);
+        crate::save::save(path, |w| {
+            let mut w = HashWriter {
+                inner: w,
+                hash: ContentHash::new(),
+            };
+            self.write_content(&mut w)?;
+            written.set(Some(w.hash.finish()));
+            Ok(())
+        })?;
+        self.disk = written.get();
+        Ok(())
+    }
+
+    /// Hash of the file's content as we last read or wrote it (`None`: the
+    /// file did not exist, or the buffer has no file).
+    pub fn disk_hash(&self) -> Option<u64> {
+        self.disk
+    }
+
+    pub(crate) fn set_disk_hash(&mut self, hash: Option<u64>) {
+        self.disk = hash;
+    }
+
+    pub(crate) fn set_line_ending(&mut self, line_ending: LineEnding) {
+        self.line_ending = line_ending;
     }
 
     /// Text with the original line endings restored.
@@ -120,7 +199,7 @@ mod tests {
         let path = dir.join("a.txt");
         fs::write(&path, "one\r\ntwo\r\nthree")?;
 
-        let buf = Buffer::open(&path)?;
+        let mut buf = Buffer::open(&path)?;
         assert_eq!(buf.line_ending(), LineEnding::CrLf);
         assert_eq!(buf.rope().to_string(), "one\ntwo\nthree");
         assert_eq!(buf.rope().len_lines(), 3);
@@ -148,7 +227,7 @@ mod tests {
     fn missing_file_opens_empty() -> io::Result<()> {
         let dir = temp_dir("missing");
         let path = dir.join("new.txt");
-        let buf = Buffer::open(&path)?;
+        let mut buf = Buffer::open(&path)?;
         assert_eq!(buf.rope().len_chars(), 0);
         assert_eq!(buf.display_name(), "new.txt");
         buf.save()?;

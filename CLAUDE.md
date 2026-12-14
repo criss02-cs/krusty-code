@@ -68,6 +68,7 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
   search.rs       SearchQuery, Searcher: ricerca riga per riga sul rope (regex)
   command.rs      enum Command
   document.rs     Document::execute: unico punto con logica di editing
+  document/disk.rs  check_disk, reload_from_disk, keep_mine: file cambiato sul disco
   byte_edit.rs    ByteEdit/Point (byte, riga+colonna in byte) da Transaction
   workspace.rs    Workspace (tab, DocId, radice, recenti, etichette), find_root
 crates/syntax (editor-syntax) tree-sitter 0.27 + grammatiche
@@ -86,6 +87,7 @@ crates/lsp   (editor-lsp) lsp-types 0.97, serde_json, tokio (runtime proprio)
   client.rs       Client: processo o stream, richieste con ID, risposte al server,
                   cancel, initialize, shutdown
   sync.rs         SyncOptions, content_changes (didChange), Versions (risposte vecchie)
+  watch.rs        Watchers: registrazioni di didChangeWatchedFiles (globset)
   servers.rs      registro SERVERS (comando, linguaggi → languageId), find_program
   manager.rs      Manager: un server per linguaggio e radice, documenti aperti, stato
   bin/fake-lsp.rs server finto per i test (e per provare l'app a mano): anche
@@ -97,9 +99,11 @@ crates/config (editor-config) serde, toml 1, directories; nessuna dipendenza di 
   keys.rs         combinazioni di tasti: Binding, Chord, parsing e Display
   theme.rs        temi: Rgba, Ui/Diagnostics (macro `colors!`), integrati, inherits
   themes/         dark.toml ("Scuro") e light.toml ("Chiaro"), con include_str!
-crates/project (editor-project) ignore; nessuna dipendenza di UI
+crates/project (editor-project) ignore, notify-debouncer-full; nessuna dipendenza di UI
   tree.rs         Tree: albero dei file (cartelle lette quando si aprono, ignorati
                   marcati, tastiera, reveal, refresh, rename di cartelle)
+  watcher.rs      Watcher (notify con debounce), FsEvent, Filter (.gitignore, .git,
+                  file temporanei dei salvataggi)
 crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore, trash
   main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
                   picker, chiusure, dialoghi), Message, update/view, subscription
@@ -107,6 +111,7 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore, trash
   keymap.rs       Keymap (default + [keys]), chord, risoluzione; modificatore primario
   palette.rs      command palette e scelta del tema (overlay del picker)
   tabs.rs         barra delle tab
+  watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
   file_tree.rs    barra laterale: albero, splitter, menu contestuale, operazioni
                   sui file (nuovo, rinomina, cestino, copia percorso)
   dialog.rs       dialoghi di file rfd asincroni con la finestra come parent
@@ -538,6 +543,35 @@ iced non permette.
   didClose + didOpen; `workspace/didRenameFiles` ai server che lo dichiarano
   (`fileOperations.didRename`). `Tree::renamed` sposta cartelle aperte e selezione.
 
+### File watcher (`project/src/watcher.rs`, `core/src/document/disk.rs`, `app/src/watch.rs`)
+- `Watcher::new(radice, extra, callback)`: `notify-debouncer-full` (200 ms) sulla
+  radice e sulla cartella della configurazione globale (se esiste: viene aggiunta
+  quando l'app la crea). Eventi semplificati in `FsEvent` (creato, cambiato,
+  eliminato, rinominato con i due percorsi, `Rescan` se se ne sono persi). Il
+  `Filter` scarta `.git/`, i file ignorati (il `.gitignore` più profondo che ha
+  un'opinione decide; un `.gitignore` cambiato si rilegge) e i nostri file
+  temporanei `.<nome>.<pid>.tmp`; `.editor/` passa sempre. Arrivano all'app da
+  un canale `futures` con `Subscription::run_with` (`Message::Fs`).
+- **Salvataggi nostri**: `Buffer` tiene l'hash (FNV-1a) dei byte letti o scritti
+  (`HashWriter` attorno allo scrittore di `save`). `Document::check_disk`: hash
+  uguale → niente; testo uguale (anche con altri fine riga) → aggiorna l'hash;
+  documento senza modifiche → ricarica; altrimenti `Conflict(hash)`. File
+  mancante → `Deleted` (tab "(eliminato)" in rosso; il documento resta, salvarlo
+  lo ricrea). La ricarica è `diff::minimize` + una transazione (un undo, cursori
+  fuori dalle parti cambiate fermi), poi segnata come salvata.
+- Conflitto: modale "Mantieni la mia" (Esc; l'hash diventa quello noto, non si
+  richiede per lo stesso contenuto) / "Ricarica" (Invio, annullabile). I
+  conflitti aspettano in coda finché non ci sono altri modali o dialoghi.
+- Rinominati: le tab seguono il file (`Workspace::rename_path`). Albero: si rilegge
+  la cartella. Config globale, di progetto o un tema cambiati → `load_settings`.
+  Picker: riscansiona già a ogni apertura.
+- LSP: `client/registerCapability` è inoltrato come evento al `Manager`
+  (`register_capability`), che tiene i watcher per server (`watch.rs`: glob con
+  `globset`, `*` non attraversa `/`, pattern relativi a `baseUri`, `kind`);
+  `did_change_watched_files` manda a ogni server solo gli eventi che ha chiesto
+  (anche quelli dei nostri salvataggi, come VS Code). Capability
+  `didChangeWatchedFiles` con `dynamicRegistration` e `relativePatternSupport`.
+
 ### Picker (`picker.rs`)
 - `Picker::open` avvia la scansione (`ignore::WalkBuilder`, parallela, `hidden(false)`,
   `require_git(false)` perché `.gitignore` valga anche fuori da git, `.git/` e
@@ -883,7 +917,7 @@ Da fare quando serve (non sono stub nel codice):
   toglie rientro.
 - LSP: nessuna risposta a `workspace/configuration` (null: impostazioni di default
   del server); `applyEdit` rifiutato; documenti fuori dalla radice usano comunque il
-  server della radice; nessun file watcher (`didChangeWatchedFiles`); il popup
+  server della radice; il popup
   dell'hover non scorre (contenuto lungo tagliato); diagnostiche dei file non aperti
   ignorate; un server che non risponde a `shutdown` viene ucciso dopo 2 s.
 - La conversione utf-16 di `from_lsp` legge la riga dal rope: costa O(lunghezza della
@@ -926,8 +960,11 @@ Da fare quando serve (non sono stub nel codice):
 - Il parse in background non è annullabile: su un file enorme il thread lavora fino
   alla fine anche se la tab viene chiusa.
 - Picker: una sola colonna (percorso relativo), al più 15 risultati visibili, nessuno
-  scroll della lista; riscansione completa a ogni apertura; file fuori dalla radice
-  non compaiono.
+  scroll della lista; riscansione completa a ogni apertura (un picker aperto non vede
+  i file creati nel frattempo); file fuori dalla radice non compaiono.
+- File watcher: i file aperti fuori dalla radice non sono osservati; un file
+  modificato mentre la sua tab è in conflitto aggiorna solo l'hash da chiedere;
+  nessuna ricarica dei `.editorconfig` modificati.
 - Albero dei file: niente `workspace/willRenameFiles` (le modifiche che il server
   proporrebbe prima di un rename, es. i `mod` di Rust), niente trascinamento di file,
   niente selezione multipla, eliminazione senza annullamento (resta il cestino).

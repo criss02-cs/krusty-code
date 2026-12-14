@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 ignore = "0.4"
+notify-debouncer-full = "0.8.0"
 
 [lints]
 workspace = true

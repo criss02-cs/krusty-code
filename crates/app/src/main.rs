@@ -28,6 +28,7 @@ mod signature;
 mod status_bar;
 mod tabs;
 mod theme;
+mod watch;
 mod widget;
 
 use std::cell::Cell;
@@ -118,6 +119,7 @@ struct App {
     signature: Option<signature::Session>,
     settings: settings::Settings,
     sidebar: file_tree::Sidebar,
+    watch: watch::Watch,
 }
 
 /// What the overlay of the picker shows.
@@ -195,6 +197,8 @@ enum Message {
     Global(Global, event::Status),
     Palette(palette::Msg),
     Tree(file_tree::Msg),
+    /// Changes on disk (file watcher).
+    Fs(Vec<editor_project::watcher::FsEvent>),
     /// The window's close button.
     CloseWindow,
     /// Ctrl+O dialog result.
@@ -256,6 +260,7 @@ impl App {
             signature: None,
             settings: settings::Settings::default(),
             sidebar,
+            watch: watch::Watch::default(),
         }
     }
 
@@ -288,6 +293,7 @@ impl App {
             Message::Tree(msg) => !matches!(msg, file_tree::Msg::Scrolled { .. }),
             Message::OpenPicked(_)
             | Message::FolderPicked(_)
+            | Message::Fs(_)
             | Message::SavePicked { .. }
             | Message::Modal(_)
             | Message::Definition(..)
@@ -409,6 +415,10 @@ impl App {
             Message::Global(key, status) => self.global(key, status),
             Message::Palette(msg) => self.palette_message(msg),
             Message::Tree(msg) => self.tree_message(msg),
+            Message::Fs(events) => {
+                self.fs_events(events);
+                Task::none()
+            }
             Message::Key(..) => Task::none(),
             Message::CloseWindow => self.request_close(self.ws.ids().collect(), true),
             Message::OpenPicked(path) => match path {
@@ -419,6 +429,7 @@ impl App {
                 if let Some(path) = path {
                     self.ws.set_root(path);
                     self.sidebar.tree = editor_project::tree::Tree::new(self.ws.root());
+                    self.start_watcher();
                     // Another project, maybe another `.editor/config.toml`.
                     self.load_settings();
                     // The picker lists the old root's files.
@@ -456,6 +467,7 @@ impl App {
         {
             self.sidebar.tree.reveal(path);
         }
+        self.show_conflict();
         let parse = self.sync_docs();
         let completion = self.sync_completion();
         let signature = self.sync_signature();
@@ -1100,6 +1112,10 @@ impl App {
         let Some(modal) = self.modal.take() else {
             return Task::none();
         };
+        if let Modal::DiskConflict { id, hash, .. } = modal {
+            self.resolve_conflict(id, hash, choice == Choice::Save);
+            return operation::focus(widget::EDITOR_ID);
+        }
         if let Modal::ConfirmDelete { path, .. } = &modal {
             return match choice {
                 Choice::Save => self.delete_file(path),
@@ -1252,7 +1268,11 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([event::listen_with(global_event), self.lsp.subscription()])
+        Subscription::batch([
+            event::listen_with(global_event),
+            self.lsp.subscription(),
+            self.watch.subscription(),
+        ])
     }
 
     fn title(&self) -> String {
@@ -1322,6 +1342,7 @@ fn main() -> ExitCode {
         move || {
             let mut app = App::new(ws.take().unwrap_or_else(|| Workspace::new(".")));
             app.load_settings();
+            app.start_watcher();
             // The file given on the command line starts parsing right away.
             let task = app.sync_docs();
             (app, task)

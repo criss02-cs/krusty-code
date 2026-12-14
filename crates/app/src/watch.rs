@@ -1,0 +1,233 @@
+//! File watcher nell'app: eventi del disco → albero, tab (ricarica,
+//! conflitto, file eliminati), configurazione e temi, server LSP.
+
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use editor_core::{DiskChange, DocId};
+use editor_lsp::lsp_types::FileChangeType;
+use editor_project::watcher::{FsEvent, Watcher};
+use iced::Subscription;
+use iced::futures::Stream;
+use iced::futures::StreamExt;
+use iced::futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+
+use crate::modal::Modal;
+use crate::{App, Message};
+
+type Receiver = Arc<Mutex<Option<UnboundedReceiver<Vec<FsEvent>>>>>;
+
+/// The receiving end, taken by the subscription once.
+#[derive(Clone)]
+struct Events(Receiver);
+
+impl Hash for Events {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // One subscription for the whole life of the app.
+        "fs-events".hash(state);
+    }
+}
+
+pub struct Watch {
+    watcher: Option<Watcher>,
+    sender: UnboundedSender<Vec<FsEvent>>,
+    events: Events,
+    /// Whether the global configuration folder is watched (it may not
+    /// exist yet).
+    global: bool,
+    /// Documents changed on disk and here, waiting for the modal (with the
+    /// hash of the file's content).
+    pub conflicts: Vec<(DocId, u64)>,
+}
+
+impl Default for Watch {
+    fn default() -> Self {
+        let (sender, receiver) = unbounded();
+        Self {
+            watcher: None,
+            sender,
+            events: Events(Arc::new(Mutex::new(Some(receiver)))),
+            global: false,
+            conflicts: Vec::new(),
+        }
+    }
+}
+
+impl Watch {
+    pub fn subscription(&self) -> Subscription<Message> {
+        Subscription::run_with(self.events.clone(), stream)
+    }
+}
+
+fn stream(events: &Events) -> impl Stream<Item = Message> + use<> {
+    let receiver = events.0.lock().ok().and_then(|mut r| r.take());
+    iced::futures::stream::unfold(receiver, |receiver| async move {
+        let mut receiver = receiver?;
+        let events = receiver.next().await?;
+        Some((Message::Fs(events), Some(receiver)))
+    })
+}
+
+impl App {
+    /// Watches the root and the global configuration (again: after
+    /// "open folder", or once the configuration folder exists).
+    pub(crate) fn start_watcher(&mut self) {
+        let global = editor_config::global_dir();
+        let extra: Vec<PathBuf> = global.iter().filter(|d| d.is_dir()).cloned().collect();
+        let sender = self.watch.sender.clone();
+        // The old one stops first (dropped).
+        self.watch.watcher = None;
+        match Watcher::new(self.ws.root(), &extra, move |events| {
+            let _ = sender.unbounded_send(events);
+        }) {
+            Ok(w) => {
+                self.watch.watcher = Some(w);
+                self.watch.global = !extra.is_empty();
+            }
+            Err(e) => eprintln!("editor: file watcher non disponibile: {e}"),
+        }
+    }
+
+    /// The configuration folder was just created: watch it too.
+    pub(crate) fn watch_global_dir(&mut self) {
+        if !self.watch.global {
+            self.start_watcher();
+        }
+    }
+
+    pub(crate) fn fs_events(&mut self, events: Vec<FsEvent>) {
+        let mut config = false;
+        let mut lsp: Vec<(PathBuf, FileChangeType)> = Vec::new();
+        let mut check: Vec<PathBuf> = Vec::new();
+        let mut rescan = false;
+        for event in events {
+            match event {
+                FsEvent::Created(path) => {
+                    self.refresh_parent(&path);
+                    lsp.push((path.clone(), FileChangeType::CREATED));
+                    check.push(path);
+                }
+                FsEvent::Changed(path) => {
+                    // Folders "change" when what is inside does.
+                    if path.is_dir() {
+                        continue;
+                    }
+                    lsp.push((path.clone(), FileChangeType::CHANGED));
+                    check.push(path);
+                }
+                FsEvent::Removed(path) => {
+                    self.refresh_parent(&path);
+                    lsp.push((path.clone(), FileChangeType::DELETED));
+                    check.push(path);
+                }
+                FsEvent::Renamed(from, to) => {
+                    if to.is_dir() {
+                        self.sidebar.tree.renamed(&from, &to);
+                    } else {
+                        self.refresh_parent(&from);
+                        self.refresh_parent(&to);
+                    }
+                    // Open documents follow the file (already done if the
+                    // rename was ours).
+                    self.ws.rename_path(&from, &to);
+                    lsp.push((from.clone(), FileChangeType::DELETED));
+                    lsp.push((to.clone(), FileChangeType::CREATED));
+                    check.push(to);
+                }
+                FsEvent::Rescan => rescan = true,
+            }
+        }
+        config |= rescan || check.iter().any(|p| self.is_config_path(p));
+        if rescan {
+            self.sidebar.tree.refresh_all();
+            check = self
+                .ws
+                .ids()
+                .filter_map(|id| self.ws.get(id)?.buffer().path().map(Path::to_path_buf))
+                .collect();
+        }
+        self.check_docs(&check);
+        if let Some(manager) = self.lsp.manager() {
+            manager.did_change_watched_files(&lsp);
+        }
+        if config {
+            self.load_settings();
+        }
+    }
+
+    fn refresh_parent(&mut self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            self.sidebar.tree.refresh(parent);
+        }
+    }
+
+    fn is_config_path(&self, path: &Path) -> bool {
+        let project = editor_config::project_file(self.ws.root());
+        path == project
+            || editor_config::global_file().is_some_and(|g| path == g)
+            || editor_config::theme::user_dir().is_some_and(|d| path.starts_with(d))
+    }
+
+    /// The open documents at these paths (or inside these folders) compare
+    /// themselves with the disk.
+    fn check_docs(&mut self, paths: &[PathBuf]) {
+        let ids: Vec<DocId> = self
+            .ws
+            .ids()
+            .filter(|&id| {
+                self.ws
+                    .get(id)
+                    .and_then(|d| d.buffer().path())
+                    .is_some_and(|p| paths.iter().any(|changed| p.starts_with(changed)))
+            })
+            .collect();
+        for id in ids {
+            let Some(doc) = self.ws.get_mut(id) else {
+                continue;
+            };
+            match doc.check_disk(Instant::now()) {
+                Ok(DiskChange::Conflict(hash)) => {
+                    self.watch.conflicts.retain(|(c, _)| *c != id);
+                    self.watch.conflicts.push((id, hash));
+                }
+                Ok(DiskChange::Unchanged | DiskChange::Reloaded | DiskChange::Deleted) => {}
+                Err(e) => eprintln!("editor: rilettura non riuscita: {e}"),
+            }
+        }
+    }
+
+    /// After each message: the next conflict, when nothing else is open.
+    pub(crate) fn show_conflict(&mut self) {
+        if self.modal.is_some() || self.dialogs > 0 || self.closing.is_some() {
+            return;
+        }
+        while !self.watch.conflicts.is_empty() {
+            let (id, hash) = self.watch.conflicts.remove(0);
+            if let Some(doc) = self.ws.get(id) {
+                self.modal = Some(Modal::DiskConflict {
+                    id,
+                    name: doc.buffer().display_name(),
+                    hash,
+                });
+                return;
+            }
+        }
+    }
+
+    /// The answer to the conflict modal.
+    pub(crate) fn resolve_conflict(&mut self, id: DocId, hash: u64, reload: bool) {
+        let Some(doc) = self.ws.get_mut(id) else {
+            return;
+        };
+        if !reload {
+            doc.keep_mine(hash);
+        } else if let Err(e) = doc.reload_from_disk(Instant::now()) {
+            self.modal = Some(Modal::Error {
+                title: "Impossibile ricaricare il file".to_owned(),
+                details: e.to_string(),
+            });
+        }
+    }
+}

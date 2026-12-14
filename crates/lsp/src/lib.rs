@@ -12,6 +12,7 @@ pub mod servers;
 pub mod sync;
 pub mod transport;
 pub mod uri;
+pub mod watch;
 
 pub use client::{Client, Error, Event, ServerEvent, ServerId};
 pub use lsp_types;

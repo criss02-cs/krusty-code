@@ -1,3 +1,5 @@
+mod disk;
+
 use std::io;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -43,7 +45,11 @@ pub struct Document {
     settings: Settings,
     /// The configured indentation (see `indent::Settings::for_file`).
     prefs: Prefs,
+    /// The file was deleted on disk (see `check_disk`).
+    deleted: bool,
 }
+
+pub use disk::DiskChange;
 
 /// The tab stops of an inserted snippet, kept in step with every edit.
 #[derive(Debug, Clone)]
@@ -99,6 +105,7 @@ impl Document {
             tab_stops: None,
             settings: Settings::default(),
             prefs: Prefs::default(),
+            deleted: false,
         }
     }
 
@@ -144,6 +151,7 @@ impl Document {
     }
 
     fn mark_saved(&mut self) {
+        self.deleted = false;
         self.saved_state = self.history.state_id();
         // Typing after a save must not merge into the saved undo entry.
         self.history.break_group();

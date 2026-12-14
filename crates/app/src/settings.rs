@@ -198,6 +198,9 @@ impl App {
                     .and_then(|()| std::fs::write(&path, text))
                     .map_err(|e| e.to_string())
             });
+        if result.is_ok() {
+            self.watch_global_dir();
+        }
         if let Err(e) = result {
             self.modal = Some(Modal::Error {
                 title: "Impossibile salvare il tema".to_owned(),
@@ -263,6 +266,7 @@ impl App {
                 return Task::none();
             }
         }
+        self.watch_global_dir();
         self.open(path)
     }
 }

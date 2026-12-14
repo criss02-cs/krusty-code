@@ -1,6 +1,6 @@
 //! Barra delle tab: una per documento, con `●` per le modifiche non salvate.
 
-use editor_core::{DocId, Workspace};
+use editor_core::{DocId, Document, Workspace};
 use iced::widget::{button, container, mouse_area, row, scrollable, text};
 use iced::{Element, Length};
 
@@ -19,17 +19,25 @@ pub fn view<'a>(ws: &'a Workspace, theme: &AppTheme) -> Element<'a, Msg> {
     let active = ws.active_id();
     let tabs = ws.labels().into_iter().map(|(id, label)| {
         let modified = ws.get(id).is_some_and(|d| d.is_modified());
+        // Deleted on disk (file watcher): still open, marked.
+        let deleted = ws.get(id).is_some_and(Document::is_deleted);
         let is_active = id == active;
-        let label = if modified {
-            format!("{label} ●")
-        } else {
-            label
+        let label = match (deleted, modified) {
+            (true, _) => format!("{label} (eliminato){}", if modified { " ●" } else { "" }),
+            (false, true) => format!("{label} ●"),
+            (false, false) => label,
         };
+        let error = color(theme.diagnostics.error);
+        let label = text(label)
+            .size(13)
+            .style(move |_: &iced::Theme| iced::widget::text::Style {
+                color: deleted.then_some(error),
+            });
         let close = button(text("×").size(13))
             .padding([0, 4])
             .style(button::text)
             .on_press(Msg::Close(id));
-        let content = row![text(label).size(13), close]
+        let content = row![label, close]
             .spacing(6)
             .align_y(iced::Alignment::Center);
         let tab = container(content).padding([4, 10]).style(move |_| {

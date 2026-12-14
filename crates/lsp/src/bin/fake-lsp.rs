@@ -19,6 +19,9 @@
 //!   della parola (intera) nei documenti aperti e, per il rename, anche nei
 //!   file `.rs` della radice non aperti (`documentChanges` con le versioni;
 //!   `--changes` usa `changes`);
+//! - con `--watch` registra un watcher per `**/*.txt` (solo creazione e
+//!   cancellazione) e per ogni `didChangeWatchedFiles` pubblica una
+//!   diagnostica sul file con messaggio `watched <tipo>`;
 //! - la notifica `test/crash` lo fa uscire con codice 3.
 
 use std::collections::HashMap;
@@ -36,6 +39,7 @@ fn main() {
     let opts = Opts {
         utf8: args.iter().any(|a| a == "--utf8"),
         changes: args.iter().any(|a| a == "--changes"),
+        watch: args.iter().any(|a| a == "--watch"),
     };
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -49,6 +53,8 @@ struct Opts {
     utf8: bool,
     /// Rename answers with `changes` instead of `documentChanges`.
     changes: bool,
+    /// Registers a file watcher after `initialized`.
+    watch: bool,
 }
 
 struct Doc {
@@ -94,6 +100,27 @@ async fn serve(opts: Opts) {
                         jsonrpc::request(999, "workspace/configuration", &params),
                     )
                     .await;
+                    if opts.watch {
+                        let params = json!({ "registrations": [{
+                            "id": "txt",
+                            "method": "workspace/didChangeWatchedFiles",
+                            "registerOptions": { "watchers": [
+                                { "globPattern": "**/*.txt", "kind": 5 }
+                            ] }
+                        }] });
+                        send(
+                            &mut out,
+                            jsonrpc::request(998, "client/registerCapability", &params),
+                        )
+                        .await;
+                    }
+                }
+                "workspace/didChangeWatchedFiles" => {
+                    for change in params["changes"].as_array().into_iter().flatten() {
+                        let uri = change["uri"].as_str().unwrap_or_default();
+                        let text = format!("watched {}", change["type"]);
+                        publish(&mut out, uri, &text, &Value::Null).await;
+                    }
                 }
                 "textDocument/didOpen" => {
                     let doc = &params["textDocument"];

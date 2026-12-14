@@ -22,6 +22,12 @@ pub enum Modal {
         path: std::path::PathBuf,
         name: String,
     },
+    /// The file changed on disk and here: "Reload" (undoable) or "Keep mine".
+    DiskConflict {
+        id: editor_core::DocId,
+        name: String,
+        hash: u64,
+    },
     /// A report with only OK (e.g. the files a rename changed).
     Info {
         title: String,
@@ -42,7 +48,9 @@ impl Modal {
     /// Enter: the highlighted button.
     pub fn default_choice(&self) -> Choice {
         match self {
-            Self::ConfirmClose { .. } | Self::ConfirmDelete { .. } => Choice::Save,
+            Self::ConfirmClose { .. } | Self::ConfirmDelete { .. } | Self::DiskConflict { .. } => {
+                Choice::Save
+            }
             Self::Error { .. } | Self::Info { .. } => Choice::Dismiss,
         }
     }
@@ -57,6 +65,20 @@ impl Modal {
                     space::horizontal(),
                     action("Annulla", Choice::Dismiss, secondary),
                     action("Salva", Choice::Save, button::primary),
+                ]
+                .spacing(8)
+                .into(),
+            ),
+            Self::DiskConflict { name, .. } => (
+                "File modificato sul disco",
+                format!(
+                    "{name} è stato modificato da un altro programma e ha modifiche non salvate \
+                     qui. Ricaricarlo dal disco? (Ricarica si può annullare con Ctrl+Z.)"
+                ),
+                row![
+                    space::horizontal(),
+                    action("Mantieni la mia", Choice::Dismiss, secondary),
+                    action("Ricarica", Choice::Save, button::primary),
                 ]
                 .spacing(8)
                 .into(),
