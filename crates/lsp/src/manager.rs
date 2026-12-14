@@ -557,9 +557,12 @@ fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> Initia
                         "insertReplaceSupport": true,
                         "documentationFormat": ["markdown", "plaintext"],
                         "labelDetailsSupport": true,
-                        // Not `additionalTextEdits`: servers then send the
-                        // imports with the items (rust-analyzer does).
-                        "resolveSupport": { "properties": ["documentation", "detail"] }
+                        // With `additionalTextEdits` rust-analyzer offers
+                        // items to import (flyimport): their imports come
+                        // with the resolve, before the item is applied.
+                        "resolveSupport": {
+                            "properties": ["documentation", "detail", "additionalTextEdits"]
+                        }
                     },
                     "contextSupport": true
                 },

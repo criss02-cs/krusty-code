@@ -125,6 +125,9 @@ pub struct Session {
     pending: Option<Pending>,
     /// The resolve in flight: request id, generation, item.
     resolving: Option<(i64, u64, usize)>,
+    /// The item accepted before it was resolved: applied (in one
+    /// transaction with its imports) when the resolve answers.
+    accepting: Option<usize>,
 }
 
 fn is_word(c: char) -> bool {
@@ -536,6 +539,7 @@ impl App {
                     offset: 0,
                     pending: Some(pending),
                     resolving: None,
+                    accepting: None,
                 });
             }
         }
@@ -586,6 +590,8 @@ impl App {
                 if let Some((id, _, _)) = session.resolving.take() {
                     self.lsp.cancel(session.server, id);
                 }
+                // New items: an accept still waiting refers to the old ones.
+                session.accepting = None;
                 session.items = items.into_iter().map(Item::new).collect();
                 session.incomplete = incomplete;
                 session.at = pending.at;
@@ -616,6 +622,9 @@ impl App {
                         }
                         item.docs = None;
                     }
+                }
+                if session.accepting == Some(index) {
+                    return self.apply_completion(index);
                 }
                 self.resolve_selected()
             }
@@ -689,7 +698,16 @@ impl App {
             return Task::none();
         };
         session.prepare_docs(theme);
-        let Some(index) = session.selected_item() else {
+        match session.selected_item() {
+            Some(index) if session.accepting.is_none() => self.resolve_item(index),
+            _ => Task::none(),
+        }
+    }
+
+    /// Asks the server for item `index`'s details (documentation, imports),
+    /// cancelling the resolve of another item.
+    fn resolve_item(&mut self, index: usize) -> Task<Message> {
+        let Some(session) = &mut self.completion else {
             return Task::none();
         };
         if !session.resolve || session.items[index].resolved {
@@ -744,6 +762,21 @@ impl App {
 
     /// Applies shown item `row` (the selected one if `None`) at every cursor.
     fn accept_completion(&mut self, row: Option<usize>) -> Task<Message> {
+        let Some(session) = &mut self.completion else {
+            return Task::none();
+        };
+        let Some(&(index, _)) = session.shown.get(row.unwrap_or(session.selected)) else {
+            return Task::none();
+        };
+        // Its imports (additionalTextEdits) may come only with the resolve.
+        if session.resolve && !session.items[index].resolved {
+            session.accepting = Some(index);
+            return self.resolve_item(index);
+        }
+        self.apply_completion(index)
+    }
+
+    fn apply_completion(&mut self, index: usize) -> Task<Message> {
         let Some(session) = self.completion.take() else {
             return Task::none();
         };
@@ -753,13 +786,13 @@ impl App {
         if let Some((id, _, _)) = session.resolving {
             self.lsp.cancel(session.server, id);
         }
-        let Some(&(index, _)) = session.shown.get(row.unwrap_or(session.selected)) else {
+        let Some(item) = session.items.get(index) else {
             return Task::none();
         };
         if session.doc != self.ws.active_id() {
             return Task::none();
         }
-        let item = &session.items[index].raw;
+        let item = &item.raw;
         let head = self.doc().selection().primary().head;
         let versions = self.lsp.manager().and_then(|m| m.versions(session.doc));
         let at = session.at;
@@ -864,6 +897,7 @@ mod tests {
             offset: 0,
             pending: None,
             resolving: None,
+            accepting: None,
         }
     }
 
