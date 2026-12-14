@@ -60,7 +60,9 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
   movement.rs     Movement e move_head (grafemi, parole, righe, pagine), word_at
   snippet.rs      Snippet LSP: testo con i valori di default, tab stop, $0, rientro
   diff.rs         minimize: modifiche ridotte al minimo (diff di righe, poi di char)
-  indent.rs       detect: rientro del documento (tab o N spazi) dal testo
+  indent.rs       Indent, Settings (rientro e opzioni di formattazione del documento),
+                  detect (dal testo)
+  editorconfig.rs proprietà di .editorconfig per un file (sezioni, glob, root)
   search.rs       SearchQuery, Searcher: ricerca riga per riga sul rope (regex)
   command.rs      enum Command
   document.rs     Document::execute: unico punto con logica di editing
@@ -288,8 +290,23 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   a inizio/fine riga attraversano il `\n`.
 - Sinistra/destra senza Shift su una selezione la chiudono sul bordo.
 - Backspace/Canc cancellano un grafema intero (anche `e` + accento combinante).
-- Tab inserisce `TAB_TEXT` (4 spazi). Il testo inserito (incolla, IME) è normalizzato:
-  CRLF e CR → LF.
+- Tab inserisce il rientro del documento (`Document::settings`): una tabulazione,
+  oppure spazi fino al livello successivo della colonna visiva (2 spazi a colonna 3
+  con rientro 2 → 1 spazio), come VS Code; su una selezione la sostituisce.
+  Il testo inserito (incolla, IME) è normalizzato: CRLF e CR → LF.
+- Rientro del documento (`indent::Settings::for_file`), calcolato in
+  `Document::open` e a ogni `save_as`: `.editorconfig` (`indent_style`,
+  `indent_size`, anche `tab`, `tab_width`) dove lo dice, il resto dal testo
+  (`indent::detect`: tab se prevalgono, altrimenti la variazione di rientro più
+  frequente tra righe consecutive, 2..8 spazi, a pari merito 4; senza righe
+  rientrate 4 spazi). Con solo `indent_size` lo stile viene dal testo. Lo usano Tab,
+  il rientro delle righe degli snippet e la formattazione.
+- `.editorconfig` (`editorconfig.rs`): file letti dalla cartella del file verso
+  l'alto fino a `root = true`, i più vicini vincono, nello stesso file l'ultima
+  sezione; glob `*` `**` `?` `[..]` `[!..]` `{a,b}` `{1..3}` tradotti in `Regex`
+  (senza `/` valgono a ogni livello; maiuscole ignorate su Windows); `unset`
+  toglie una proprietà. Letti solo all'apertura: modificarli vale per i file
+  aperti dopo.
 - `SetCursor` (click) riduce la selezione a un solo range e aggancia la posizione al
   confine di grafema.
 
@@ -660,9 +677,8 @@ iced non permette.
   destra, pannello della documentazione; 10 righe visibili con scroll da tastiera.
 
 ### Formattazione (`format.rs`)
-- Shift+Alt+F → `textDocument/formatting` con il rientro **del documento**
-  (`indent::detect`: tab se prevalgono, altrimenti la variazione di rientro più
-  frequente tra righe consecutive, 2..8 spazi; senza righe rientrate 4 spazi).
+- Shift+Alt+F → `textDocument/formatting` con il rientro **del documento** (vedi
+  Core) e, da `.editorconfig`, `trimTrailingWhitespace` e `insertFinalNewline`.
   Con un valore fisso typescript-language-server rientrava a 4 un progetto a 2
   (rustfmt invece ignora queste opzioni e usa la sua configurazione). Le `TextEdit` sono convertite
   con `map_range` dalla versione della richiesta, ridotte con `diff::minimize` e
@@ -762,8 +778,12 @@ Da fare quando serve (non sono stub nel codice):
   formattazione al salvataggio è solo per Rust (costante) e non c'è formattazione
   di una selezione; rename senza annullamento unico tra più file (un undo per file);
   l'elenco delle posizioni non scorre fino alla riga selezionata con ↑/↓; con molti
-  riferimenti tutte le anteprime sono costruite subito. Il rientro rilevato vale solo
-  per la formattazione: Tab inserisce sempre 4 spazi; `.editorconfig` non è letto.
+  riferimenti tutte le anteprime sono costruite subito. Del `.editorconfig` si usano
+  solo rientro, `trim_trailing_whitespace` e `insert_final_newline` (questi due solo
+  verso il server, non al salvataggio); `end_of_line`, `charset`,
+  `max_line_length` sono ignorati. La larghezza visiva della tabulazione resta 4
+  (`TAB_WIDTH`) anche con `tab_width` diverso. Shift+Tab fuori da uno snippet non
+  toglie rientro.
 - LSP: nessuna risposta a `workspace/configuration` (null: impostazioni di default
   del server); `applyEdit` rifiutato; documenti fuori dalla radice usano comunque il
   server della radice; nessun file watcher (`didChangeWatchedFiles`); il popup

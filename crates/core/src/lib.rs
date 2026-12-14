@@ -8,6 +8,7 @@ pub mod byte_edit;
 pub mod command;
 pub mod diff;
 pub mod document;
+pub mod editorconfig;
 pub mod grapheme;
 pub mod history;
 pub mod indent;

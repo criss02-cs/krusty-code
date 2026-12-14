@@ -6,16 +6,14 @@ use ropey::Rope;
 
 use crate::buffer::Buffer;
 use crate::command::{Command, Completion};
-use crate::grapheme::{next_grapheme_boundary, prev_grapheme_boundary};
+use crate::grapheme::{next_grapheme_boundary, prev_grapheme_boundary, visual_col};
 use crate::history::{EditKind, History};
+use crate::indent::Settings;
 use crate::movement::{self, Movement};
 use crate::search::{SearchQuery, Searcher};
 use crate::selection::{Range, Selection};
 use crate::snippet::Snippet;
 use crate::transaction::{AppliedTxn, Assoc, Transaction};
-
-/// Testo inserito da Tab (configurabile in futuro).
-pub const TAB_TEXT: &str = "    ";
 
 /// Informazioni dal mondo esterno necessarie ad alcuni comandi.
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +38,9 @@ pub struct Document {
     changes: Option<Vec<AppliedTxn>>,
     /// I tab stop dello snippet inserito per ultimo, finché ci si lavora.
     tab_stops: Option<TabStops>,
+    /// Rientro (Tab, snippet) e opzioni di formattazione: da `.editorconfig`
+    /// o dal testo, all'apertura e a ogni "salva con nome".
+    settings: Settings,
 }
 
 /// The tab stops of an inserted snippet, kept in step with every edit.
@@ -94,6 +95,7 @@ impl Document {
             revision: 0,
             changes: None,
             tab_stops: None,
+            settings: Settings::default(),
         }
     }
 
@@ -101,8 +103,19 @@ impl Document {
         Self::from_buffer(Buffer::from_text(text))
     }
 
+    /// Opens the file; its indentation comes from `.editorconfig` or the text.
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
-        Buffer::open(path).map(Self::from_buffer)
+        let mut doc = Buffer::open(path).map(Self::from_buffer)?;
+        doc.settings = Settings::for_file(doc.buffer.path(), doc.rope());
+        Ok(doc)
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings
+    }
+
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.settings = settings;
     }
 
     pub fn save(&mut self) -> io::Result<()> {
@@ -115,6 +128,8 @@ impl Document {
     pub fn save_as(&mut self, path: PathBuf) -> io::Result<()> {
         self.buffer.save_to(&path)?;
         self.buffer.set_path(path);
+        // Another name, maybe another `.editorconfig` section.
+        self.settings = Settings::for_file(self.buffer.path(), self.rope());
         self.mark_saved();
         Ok(())
     }
@@ -248,7 +263,7 @@ impl Document {
             Command::Paste(text) => self.paste(&normalize_input(&text), ctx.now),
             Command::InsertNewline => self.insert("\n", ctx.now),
             Command::InsertTab if self.tab_stops.is_some() => self.tab_stop(true),
-            Command::InsertTab => self.insert(TAB_TEXT, ctx.now),
+            Command::InsertTab => self.insert_tab(ctx.now),
             Command::PrevTabStop => self.tab_stop(false),
             Command::LeaveSnippet => self.tab_stops = None,
             Command::Complete(c) => self.complete(c, ctx.now),
@@ -489,6 +504,20 @@ impl Document {
         }
     }
 
+    /// Tab: the document's indentation, up to the next level (spaces) or a
+    /// tab, at every cursor; a selection is replaced.
+    fn insert_tab(&mut self, now: Instant) {
+        if self.selection.ranges().iter().any(|r| !r.is_empty()) {
+            self.history.break_group();
+        }
+        let indent = self.settings.indent;
+        self.edit(EditKind::Insert, now, |rope, _, r| {
+            let text = indent.tab_text(visual_col(rope, r.from()));
+            Some((r.from(), r.to(), text))
+        });
+        self.history.break_group();
+    }
+
     fn delete(&mut self, forward: bool, now: Instant) {
         let kind = if self.selection.ranges().iter().any(|r| !r.is_empty()) {
             EditKind::Other
@@ -538,7 +567,8 @@ impl Document {
                 .chars()
                 .take_while(|c| *c == ' ' || *c == '\t')
                 .collect();
-            edits.push((from, to, c.snippet.indented(&indent, TAB_TEXT), Some(i)));
+            let unit = self.settings.indent.unit();
+            edits.push((from, to, c.snippet.indented(&indent, &unit), Some(i)));
         }
         for (from, to, text) in c.extra {
             let (from, to) = (from.min(len), to.min(len));
@@ -1312,8 +1342,9 @@ mod tests {
         );
         assert_eq!(sel(&t), [(11, 11), (23, 23), (36, 36)]);
         assert!(!t.doc.in_snippet());
+        // Outside the snippet Tab indents again: column 11 → 12.
         t.run(Command::InsertTab);
-        assert!(t.doc.rope().to_string().starts_with("esempio(bb)    \n"));
+        assert!(t.doc.rope().to_string().starts_with("esempio(bb) \n"));
     }
 
     #[test]

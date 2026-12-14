@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use editor_core::indent::{self, Indent};
+use editor_core::indent::Indent;
 use editor_core::{Command, Ctx, DocId, diff};
 use editor_lsp::lsp_types::request::Formatting;
 use editor_lsp::lsp_types::{
@@ -23,9 +23,6 @@ const FORMAT_ON_SAVE: &[&str] = &["Rust"];
 
 /// Format on save waits at most this long, then saves as it is.
 const SAVE_TIMEOUT: Duration = Duration::from_millis(1500);
-
-/// Width of a tab sent to the server for documents indented with tabs.
-const TAB_SIZE: u32 = 4;
 
 /// A formatting request waiting for its answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,10 +78,13 @@ impl App {
         let Some(revision) = self.ws.get(doc).map(|d| d.revision()) else {
             return flush;
         };
-        // The document's own indentation (a project with 2 spaces stays so).
-        let (tab_size, insert_spaces) = match self.ws.get(doc).map(|d| indent::detect(d.rope())) {
-            Some(Indent::Spaces(n)) => (n, true),
-            Some(Indent::Tabs) | None => (TAB_SIZE, false),
+        // The document's indentation (`.editorconfig` or its text).
+        let Some(settings) = self.ws.get(doc).map(|d| d.settings()) else {
+            return flush;
+        };
+        let (tab_size, insert_spaces) = match settings.indent {
+            Indent::Spaces(n) => (n, true),
+            Indent::Tabs => (settings.tab_width, false),
         };
         let Some(manager) = self.lsp.manager() else {
             return flush;
@@ -101,6 +101,8 @@ impl App {
                 options: FormattingOptions {
                     tab_size,
                     insert_spaces,
+                    trim_trailing_whitespace: settings.trim_trailing_whitespace,
+                    insert_final_newline: settings.insert_final_newline,
                     ..Default::default()
                 },
                 work_done_progress_params: Default::default(),
