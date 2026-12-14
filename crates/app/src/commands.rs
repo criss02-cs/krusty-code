@@ -41,6 +41,8 @@ pub enum Cmd {
     CursorAbove,
     CursorBelow,
     ToggleSidebar,
+    ShowExplorer,
+    ProjectSearch,
 }
 
 /// Where a command's keys are handled.
@@ -162,6 +164,18 @@ pub static COMMANDS: &[Info] = &[
         "view.toggle_sidebar",
         "Vista: mostra/nascondi la barra laterale",
         &["mod+b"],
+    ),
+    app(
+        Cmd::ShowExplorer,
+        "view.explorer",
+        "Vista: esplora file",
+        &["mod+shift+e"],
+    ),
+    app(
+        Cmd::ProjectSearch,
+        "search.project",
+        "Cerca nel progetto",
+        &["mod+shift+f"],
     ),
     app(Cmd::Find, "find", "Cerca", &["mod+f"]),
     app(Cmd::FindReplace, "find.replace", "Sostituisci", &["mod+h"]),

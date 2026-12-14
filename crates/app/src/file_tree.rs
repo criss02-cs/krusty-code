@@ -76,8 +76,16 @@ pub enum MenuAction {
     CopyRelativePath,
 }
 
+/// The view of the side panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Files,
+    Search,
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
+    Mode(Mode),
     Click(PathBuf),
     /// On a row, or on the empty part of the panel (the root).
     RightClick(Option<PathBuf>),
@@ -101,6 +109,7 @@ pub struct Sidebar {
     /// The tree has the keyboard (it was clicked last).
     pub focused: bool,
     pub resizing: bool,
+    pub mode: Mode,
     pub menu: Option<ContextMenu>,
     pub editing: Option<Editing>,
     /// The list's scroll and height, to keep the selection in view.
@@ -115,6 +124,7 @@ impl Sidebar {
             tree: Tree::new(root),
             focused: false,
             resizing: false,
+            mode: Mode::Files,
             menu: None,
             editing: None,
             scroll: (0.0, 0.0),
@@ -253,12 +263,32 @@ impl Sidebar {
                 height: v.bounds().height,
             })
             .height(Length::Fill);
-        let panel = container(column![header, list])
+        mouse_area(container(column![header, list]).height(Length::Fill))
+            .on_right_press(Msg::RightClick(None))
+            .into()
+    }
+
+    /// The panel: the two views' tabs and the current view.
+    pub fn frame<'a>(
+        &self,
+        content: Element<'a, Message>,
+        theme: &AppTheme,
+    ) -> Element<'a, Message> {
+        let ui = theme.ui;
+        let tab = |label: &'static str, mode: Mode| -> Element<'a, Message> {
+            let active = self.mode == mode;
+            let fg = color(if active { ui.foreground } else { ui.muted });
+            button(text(label).size(11).color(fg))
+                .padding([6, 10])
+                .style(|_: &Theme, _| button::Style::default())
+                .on_press(Message::Tree(Msg::Mode(mode)))
+                .into()
+        };
+        let tabs = row![tab("ESPLORA", Mode::Files), tab("CERCA", Mode::Search)];
+        container(column![tabs, rule::horizontal(1), content])
             .width(self.width)
             .height(Length::Fill)
-            .style(move |_| container::background(color(ui.panel)).color(color(ui.foreground)));
-        mouse_area(panel)
-            .on_right_press(Msg::RightClick(None))
+            .style(move |_| container::background(color(ui.panel)).color(color(ui.foreground)))
             .into()
     }
 
@@ -352,6 +382,16 @@ impl App {
     pub(crate) fn tree_message(&mut self, msg: Msg) -> Task<Message> {
         let sidebar = &mut self.sidebar;
         match msg {
+            Msg::Mode(mode) => {
+                sidebar.mode = mode;
+                sidebar.menu = None;
+                sidebar.editing = None;
+                sidebar.focused = false;
+                if mode == Mode::Search {
+                    return operation::focus(crate::project_search::QUERY_ID);
+                }
+                Task::none()
+            }
             Msg::Click(path) => {
                 sidebar.focused = true;
                 sidebar.menu = None;
@@ -584,7 +624,11 @@ impl App {
     /// Keys while the tree has the keyboard; None if the key is not its.
     pub(crate) fn tree_key(&mut self, key: TreeKey) -> Option<Task<Message>> {
         let sidebar = &mut self.sidebar;
-        if !sidebar.visible || !sidebar.focused || sidebar.editing.is_some() {
+        if !sidebar.visible
+            || sidebar.mode != Mode::Files
+            || !sidebar.focused
+            || sidebar.editing.is_some()
+        {
             return None;
         }
         Some(match key {

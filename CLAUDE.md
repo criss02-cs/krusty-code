@@ -18,8 +18,10 @@ piccolo Zed/Lapce). Si lavora per milestone.
   nucleo, `isIncomplete`, snippet con tab stop, import automatici, multi-cursore),
   formattazione (Shift+Alt+F e al salvataggio), riferimenti (Shift+F12), rename (F2,
   anche su file non aperti), signature help.
-- **M5a (in corso):** configurazione TOML (globale + progetto), temi, command palette,
-  albero dei file, file watcher, ricerca nel progetto.
+- **M5a (fatto):** configurazione TOML (globale + progetto, ricaricata a caldo), temi,
+  command palette con scorciatoie configurabili, albero dei file (Ctrl+B), file
+  watcher (ricarica, conflitti, file eliminati, `didChangeWatchedFiles`), ricerca e
+  sostituzione nel progetto (Ctrl+Shift+F).
 - Da fare: code action, semantic tokens, inlay hint, debug (DAP) · M5b: split,
   terminale integrato, integrazione git.
 
@@ -104,6 +106,8 @@ crates/project (editor-project) ignore, notify-debouncer-full; nessuna dipendenz
                   marcati, tastiera, reveal, refresh, rename di cartelle)
   watcher.rs      Watcher (notify con debounce), FsEvent, Filter (.gitignore, .git,
                   file temporanei dei salvataggi)
+  search.rs       ricerca nei file: overrides (include/escludi), search (ignore
+                  parallelo + grep-searcher + Searcher del core), MAX_MATCHES
 crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore, trash
   main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
                   picker, chiusure, dialoghi), Message, update/view, subscription
@@ -112,6 +116,8 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore, trash
   palette.rs      command palette e scelta del tema (overlay del picker)
   tabs.rs         barra delle tab
   watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
+  project_search.rs  vista "Cerca" della barra laterale: risultati in streaming,
+                  anteprima della sostituzione, Sostituisci tutto
   file_tree.rs    barra laterale: albero, splitter, menu contestuale, operazioni
                   sui file (nuovo, rinomina, cestino, copia percorso)
   dialog.rs       dialoghi di file rfd asincroni con la finestra come parent
@@ -572,6 +578,35 @@ iced non permette.
   (anche quelli dei nostri salvataggi, come VS Code). Capability
   `didChangeWatchedFiles` con `dynamicRegistration` e `relativePatternSupport`.
 
+### Ricerca nel progetto (`project/src/search.rs`, `app/src/project_search.rs`)
+- La barra laterale ha due viste (`file_tree::Mode`): ESPLORA (albero) e CERCA.
+  Ctrl+Shift+F apre CERCA con il testo selezionato (se è su una riga) e il focus
+  sul campo; Ctrl+Shift+E torna all'albero.
+- Campi: query con Aa / parola intera / regex (stessa `SearchQuery` della barra di
+  ricerca), sostituisci, file da includere, file da escludere (glob separati da
+  virgole, sintassi gitignore relativa alla radice; un include `src` vale anche
+  `src/**`, perché le override di `ignore` non guardano le cartelle genitrici).
+- `search(root, query, aperti, cancel, on_file)`: `WalkBuilder::build_parallel`
+  (`.gitignore`, `hidden(false)`, `.git` escluso, override), poi per ogni file
+  `grep-searcher` (rilevamento binari: si ferma al primo NUL; UTF-8 lossy) con un
+  `RegexMatcher` costruito da `Searcher::pattern()`, solo per trovare le righe
+  candidate; le occorrenze vere vengono da `Searcher::find_in_line` (parola intera
+  come nella barra, colonne in char). I documenti aperti si cercano nel loro rope
+  (testo non salvato). Si ferma a `MAX_MATCHES` = 10.000 occorrenze; righe oltre
+  1000 char tagliate nell'anteprima.
+- Nell'app: un thread per ricerca; i file trovati arrivano su un canale `futures`
+  letto con `Task::run(rx.ready_chunks(256))` (un messaggio per gruppo pronto) e
+  ordinati per percorso. Ogni modifica di query, opzioni o filtri riparte:
+  la precedente viene fermata (`AtomicBool` + `Handle::abort`) e i messaggi con
+  una generazione vecchia scartati. Al più 1000 righe mostrate.
+- Click su una riga: apre il file, seleziona l'occorrenza, vista centrata, posizione
+  di partenza nella cronologia (Alt+←).
+- Sostituisci: con il campo pieno l'elenco mostra l'anteprima (vecchio barrato in
+  rosso, nuovo in `accent`, con `$1` espansi). "Tutto" → modale di conferma →
+  per ogni file dei risultati `open_background` e `Searcher::replace_all_edits` sul
+  testo attuale come una `ReplaceRanges` (un undo per file); niente viene salvato;
+  riepilogo in un modale e nuova ricerca.
+
 ### Picker (`picker.rs`)
 - `Picker::open` avvia la scansione (`ignore::WalkBuilder`, parallela, `hidden(false)`,
   `require_git(false)` perché `.gitignore` valga anche fuori da git, `.git/` e
@@ -661,7 +696,8 @@ iced non permette.
 - Default notevoli: Ctrl+Shift+P/F1 palette, Ctrl+P file, Ctrl+K Ctrl+O apri
   cartella, Ctrl+K Ctrl+I hover, Ctrl+K Ctrl+T tema, Ctrl+, impostazioni,
   Ctrl+Tab (Ctrl anche su macOS), Ctrl+Space, Ctrl+Shift+Space, Shift+Alt+F,
-  F2/F8/F12, Alt+←/→ cronologia (su macOS Ctrl+- / Ctrl+Shift+-).
+  F2/F8/F12, Alt+←/→ cronologia (su macOS Ctrl+- / Ctrl+Shift+-), Ctrl+B barra
+  laterale, Ctrl+Shift+E esplora file, Ctrl+Shift+F cerca nel progetto.
   Ctrl+Shift+O è lasciato libero per "vai al simbolo"; su questa macchina è anche
   un tasto rapido globale di un altro programma (`RegisterHotKey` → errore 1409) e
   non arriva mai all'app.
@@ -944,7 +980,13 @@ Da fare quando serve (non sono stub nel codice):
 - Nessun doppio/triplo click (parola/riga), Ctrl+A, Ctrl+Backspace, Shift+Tab,
   copia della riga intera senza selezione: non erano nel perimetro.
 - Ricerca: niente occorrenze su più righe (servirebbe `regex-automata` con un cursore
-  sui chunk del rope), occorrenze vuote ignorate, nessuna ricerca su più file.
+  sui chunk del rope), occorrenze vuote ignorate.
+- Ricerca nel progetto: nessuna esclusione di singoli file o righe prima di
+  sostituire; i risultati non si aggiornano quando i file cambiano (solo alla
+  prossima modifica della query); nessuna navigazione da tastiera nell'elenco
+  (F4); i file fuori dalla radice e i buffer senza file non sono cercati; Esc in un
+  campo della barra laterale torna all'editor ma chiude anche la barra di ricerca
+  se è aperta.
 - Le selezioni che si toccano si uniscono: Ctrl+Shift+L su `a` in `aaaa` dà **una**
   selezione `0..4` (VS Code le terrebbe separate).
 - Ctrl+D è sempre esatto (maiuscole, non parola intera); non usa le opzioni della barra.

@@ -28,6 +28,12 @@ pub enum Modal {
         name: String,
         hash: u64,
     },
+    /// "Replace N matches in M files?" (project search).
+    ConfirmReplace {
+        count: usize,
+        files: usize,
+        replacement: String,
+    },
     /// A report with only OK (e.g. the files a rename changed).
     Info {
         title: String,
@@ -48,9 +54,10 @@ impl Modal {
     /// Enter: the highlighted button.
     pub fn default_choice(&self) -> Choice {
         match self {
-            Self::ConfirmClose { .. } | Self::ConfirmDelete { .. } | Self::DiskConflict { .. } => {
-                Choice::Save
-            }
+            Self::ConfirmClose { .. }
+            | Self::ConfirmDelete { .. }
+            | Self::DiskConflict { .. }
+            | Self::ConfirmReplace { .. } => Choice::Save,
             Self::Error { .. } | Self::Info { .. } => Choice::Dismiss,
         }
     }
@@ -79,6 +86,24 @@ impl Modal {
                     space::horizontal(),
                     action("Mantieni la mia", Choice::Dismiss, secondary),
                     action("Ricarica", Choice::Save, button::primary),
+                ]
+                .spacing(8)
+                .into(),
+            ),
+            Self::ConfirmReplace {
+                count,
+                files,
+                replacement,
+            } => (
+                "Sostituisci nei file",
+                format!(
+                    "Sostituire {count} occorrenze in {files} file con «{replacement}»? I file \
+                     non aperti si aprono in background; niente viene salvato."
+                ),
+                row![
+                    space::horizontal(),
+                    action("Annulla", Choice::Dismiss, secondary),
+                    action("Sostituisci", Choice::Save, button::primary),
                 ]
                 .spacing(8)
                 .into(),

@@ -20,6 +20,7 @@ mod nav;
 mod palette;
 mod picker;
 mod popup;
+mod project_search;
 mod references;
 mod rename;
 mod search_bar;
@@ -120,6 +121,7 @@ struct App {
     settings: settings::Settings,
     sidebar: file_tree::Sidebar,
     watch: watch::Watch,
+    project_search: project_search::ProjectSearch,
 }
 
 /// What the overlay of the picker shows.
@@ -197,6 +199,7 @@ enum Message {
     Global(Global, event::Status),
     Palette(palette::Msg),
     Tree(file_tree::Msg),
+    ProjectSearch(project_search::Msg),
     /// Changes on disk (file watcher).
     Fs(Vec<editor_project::watcher::FsEvent>),
     /// The window's close button.
@@ -261,6 +264,7 @@ impl App {
             settings: settings::Settings::default(),
             sidebar,
             watch: watch::Watch::default(),
+            project_search: project_search::ProjectSearch::default(),
         }
     }
 
@@ -291,6 +295,7 @@ impl App {
             | Message::Palette(_)
             | Message::CloseWindow => true,
             Message::Tree(msg) => !matches!(msg, file_tree::Msg::Scrolled { .. }),
+            Message::ProjectSearch(msg) => !matches!(msg, project_search::Msg::Results(..)),
             Message::OpenPicked(_)
             | Message::FolderPicked(_)
             | Message::Fs(_)
@@ -415,6 +420,7 @@ impl App {
             Message::Global(key, status) => self.global(key, status),
             Message::Palette(msg) => self.palette_message(msg),
             Message::Tree(msg) => self.tree_message(msg),
+            Message::ProjectSearch(msg) => self.project_search_message(msg),
             Message::Fs(events) => {
                 self.fs_events(events);
                 Task::none()
@@ -682,6 +688,16 @@ impl App {
         }
         match cmd {
             Cmd::ToggleSidebar => self.toggle_sidebar(),
+            Cmd::ProjectSearch => self.open_project_search(),
+            Cmd::ShowExplorer => {
+                self.sidebar.visible = true;
+                self.sidebar.mode = file_tree::Mode::Files;
+                self.sidebar.focused = true;
+                if let Some(path) = self.ws.active_doc().buffer().path() {
+                    self.sidebar.tree.reveal(path);
+                }
+                Task::none()
+            }
             Cmd::Find | Cmd::FindReplace => {
                 let replace = cmd == Cmd::FindReplace;
                 let task = match &mut self.search {
@@ -898,10 +914,9 @@ impl App {
         }
     }
 
+    /// Also Esc in the other fields (project search): back to the editor.
     fn close_search(&mut self) -> Task<Message> {
-        if self.search.take().is_none() {
-            return Task::none();
-        }
+        self.search = None;
         operation::focus(widget::EDITOR_ID)
     }
 
@@ -1116,6 +1131,12 @@ impl App {
             self.resolve_conflict(id, hash, choice == Choice::Save);
             return operation::focus(widget::EDITOR_ID);
         }
+        if let Modal::ConfirmReplace { .. } = modal {
+            return match choice {
+                Choice::Save => self.replace_in_files(),
+                _ => Task::none(),
+            };
+        }
         if let Modal::ConfirmDelete { path, .. } = &modal {
             return match choice {
                 Choice::Save => self.delete_file(path),
@@ -1197,8 +1218,15 @@ impl App {
         let (side, splitter): (Element<'_, Message>, Element<'_, Message>) = if self.sidebar.visible
         {
             let active = self.doc().buffer().path();
+            let content = match self.sidebar.mode {
+                file_tree::Mode::Files => self.sidebar.view(active, &self.theme).map(Message::Tree),
+                file_tree::Mode::Search => self
+                    .project_search
+                    .view(self.ws.root(), &self.theme)
+                    .map(Message::ProjectSearch),
+            };
             (
-                self.sidebar.view(active, &self.theme).map(Message::Tree),
+                self.sidebar.frame(content, &self.theme),
                 self.sidebar.splitter(&self.theme).map(Message::Tree),
             )
         } else {

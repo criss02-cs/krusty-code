@@ -64,6 +64,26 @@ impl Searcher {
         self.query.text.is_empty()
     }
 
+    /// The compiled pattern (escaped text or the regex), for other engines
+    /// that look for candidate lines (`grep-searcher` in project search).
+    pub fn pattern(&self) -> &str {
+        self.re.as_str()
+    }
+
+    /// Matches in `line` (no `\n`), in chars of the line.
+    pub fn find_in_line(&self, line: &str) -> Vec<Match> {
+        let mut out = Vec::new();
+        let (mut last_byte, mut last_char) = (0, 0);
+        self.for_each_in_line(line, |from, to| {
+            last_char += line[last_byte..from].chars().count();
+            let start = last_char;
+            last_char += line[from..to].chars().count();
+            last_byte = to;
+            out.push((start, last_char));
+        });
+        out
+    }
+
     /// Calls `f(byte_from, byte_to)` for each match in `line` (no `\n`).
     fn for_each_in_line(&self, line: &str, mut f: impl FnMut(usize, usize)) {
         let mut at = 0;

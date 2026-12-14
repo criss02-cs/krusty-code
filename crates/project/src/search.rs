@@ -1,0 +1,424 @@
+//! Ricerca nei file del progetto: `ignore` (parallelo, `.gitignore`, filtri
+//! glob include/escludi) + `grep-searcher` per trovare le righe candidate, poi
+//! il `Searcher` dell'editor per le occorrenze (stessa semantica della barra di
+//! ricerca: parola intera, regex). I documenti aperti si cercano in memoria.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use editor_core::ropey::Rope;
+use editor_core::search::{SearchQuery, Searcher};
+use grep_regex::RegexMatcherBuilder;
+use grep_searcher::sinks::Lossy;
+use grep_searcher::{BinaryDetection, SearcherBuilder};
+use ignore::overrides::{Override, OverrideBuilder};
+use ignore::{WalkBuilder, WalkState};
+
+/// More matches than this: the search stops (the panel says so).
+pub const MAX_MATCHES: usize = 10_000;
+/// Longer lines are cut in the preview.
+const MAX_LINE_CHARS: usize = 1000;
+
+#[derive(Debug, Clone, Default)]
+pub struct Query {
+    pub search: SearchQuery,
+    /// Comma-separated globs: only matching files (`*.rs, src`).
+    pub include: String,
+    /// Comma-separated globs: these files and folders are skipped.
+    pub exclude: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineMatch {
+    /// From 0.
+    pub line: usize,
+    /// The line without `\n` (cut after `MAX_LINE_CHARS`).
+    pub text: String,
+    /// Matches in chars of `text`.
+    pub ranges: Vec<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileMatches {
+    pub path: PathBuf,
+    pub lines: Vec<LineMatch>,
+}
+
+impl FileMatches {
+    pub fn count(&self) -> usize {
+        self.lines.iter().map(|l| l.ranges.len()).sum()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Outcome {
+    /// Stopped at `MAX_MATCHES`.
+    pub truncated: bool,
+    pub cancelled: bool,
+}
+
+fn split_globs(text: &str) -> impl Iterator<Item = &str> {
+    text.split(',').map(str::trim).filter(|g| !g.is_empty())
+}
+
+/// The include and exclude globs, with gitignore syntax relative to the
+/// root; a folder includes what is inside it.
+pub fn overrides(root: &Path, include: &str, exclude: &str) -> Result<Override, String> {
+    let mut builder = OverrideBuilder::new(root);
+    let mut add = |glob: &str| {
+        builder
+            .add(glob)
+            .map(drop)
+            .map_err(|e| format!("filtro non valido \"{glob}\": {e}"))
+    };
+    for glob in split_globs(include) {
+        let glob = glob.trim_end_matches('/');
+        add(glob)?;
+        // A folder: its files (an override does not look at parents).
+        add(&format!("{glob}/**"))?;
+    }
+    for glob in split_globs(exclude) {
+        add(&format!("!{}", glob.trim_end_matches('/')))?;
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// The matching lines of `text`, a document open in the editor.
+fn search_rope(searcher: &Searcher, rope: &Rope, cancel: &AtomicBool) -> Vec<LineMatch> {
+    let Some(matches) = searcher.find_all(rope, || cancel.load(Ordering::Relaxed)) else {
+        return Vec::new();
+    };
+    let mut lines: Vec<LineMatch> = Vec::new();
+    for (from, to) in matches {
+        let line = rope.char_to_line(from);
+        let start = rope.line_to_char(line);
+        let range = (from - start, to - start);
+        match lines.last_mut() {
+            Some(last) if last.line == line => last.ranges.push(range),
+            _ => {
+                let text: String = rope.line(line).chars().filter(|&c| c != '\n').collect();
+                lines.push(LineMatch {
+                    line,
+                    text,
+                    ranges: vec![range],
+                });
+            }
+        }
+    }
+    lines
+}
+
+fn cut(mut line: LineMatch) -> LineMatch {
+    if let Some((byte, _)) = line.text.char_indices().nth(MAX_LINE_CHARS) {
+        line.text.truncate(byte);
+        line.ranges.retain(|&(_, to)| to <= MAX_LINE_CHARS);
+    }
+    line
+}
+
+/// Searches every file under `root` (in parallel), calling `on_file` for
+/// each file with matches, as soon as it is done. `open` holds the
+/// documents open in the editor (their text may differ from the disk's).
+pub fn search(
+    root: &Path,
+    query: &Query,
+    open: &HashMap<PathBuf, Rope>,
+    cancel: &AtomicBool,
+    on_file: &(dyn Fn(FileMatches) + Sync),
+) -> Result<Outcome, String> {
+    let searcher = Searcher::new(query.search.clone()).map_err(|e| e.to_string())?;
+    if searcher.is_empty() {
+        return Ok(Outcome::default());
+    }
+    let matcher = RegexMatcherBuilder::new()
+        .case_insensitive(!query.search.case_sensitive)
+        .line_terminator(Some(b'\n'))
+        .build(searcher.pattern())
+        .map_err(|e| e.to_string())?;
+    let overrides = overrides(root, &query.include, &query.exclude)?;
+    let found = AtomicUsize::new(0);
+    let truncated = AtomicBool::new(false);
+    let error: Mutex<Option<String>> = Mutex::new(None);
+    WalkBuilder::new(root)
+        .hidden(false)
+        .require_git(false)
+        .overrides(overrides)
+        .filter_entry(|e| e.file_name() != ".git")
+        .build_parallel()
+        .run(|| {
+            let mut grep = SearcherBuilder::new()
+                .line_number(true)
+                .binary_detection(BinaryDetection::quit(0))
+                .build();
+            let (matcher, searcher) = (&matcher, &searcher);
+            let (found, truncated, error) = (&found, &truncated, &error);
+            Box::new(move |entry| {
+                if cancel.load(Ordering::Relaxed) || truncated.load(Ordering::Relaxed) {
+                    return WalkState::Quit;
+                }
+                let Ok(entry) = entry else {
+                    return WalkState::Continue;
+                };
+                if !entry.file_type().is_some_and(|t| t.is_file()) {
+                    return WalkState::Continue;
+                }
+                let path = entry.path();
+                let lines = if let Some(rope) = open.get(path) {
+                    search_rope(searcher, rope, cancel)
+                } else {
+                    let mut lines = Vec::new();
+                    let result = grep.search_path(
+                        matcher,
+                        path,
+                        Lossy(|number, line| {
+                            let text = line.trim_end_matches(['\n', '\r']);
+                            let ranges = searcher.find_in_line(text);
+                            if !ranges.is_empty() {
+                                lines.push(LineMatch {
+                                    line: usize::try_from(number).unwrap_or(1).saturating_sub(1),
+                                    text: text.to_owned(),
+                                    ranges,
+                                });
+                            }
+                            Ok(!cancel.load(Ordering::Relaxed))
+                        }),
+                    );
+                    if let Err(e) = result
+                        && let Ok(mut error) = error.lock()
+                    {
+                        // Unreadable files are skipped; the first error is kept.
+                        error.get_or_insert_with(|| format!("{}: {e}", path.display()));
+                    }
+                    lines
+                };
+                if lines.is_empty() {
+                    return WalkState::Continue;
+                }
+                let file = FileMatches {
+                    path: path.to_path_buf(),
+                    lines: lines.into_iter().map(cut).collect(),
+                };
+                let total = found.fetch_add(file.count(), Ordering::Relaxed) + file.count();
+                on_file(file);
+                if total >= MAX_MATCHES {
+                    truncated.store(true, Ordering::Relaxed);
+                    return WalkState::Quit;
+                }
+                WalkState::Continue
+            })
+        });
+    Ok(Outcome {
+        truncated: truncated.load(Ordering::Relaxed),
+        cancelled: cancel.load(Ordering::Relaxed),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("editor-search-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn file(&self, rel: &str, text: &str) {
+            let path = self.0.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn project(name: &str) -> TempDir {
+        let dir = TempDir::new(name);
+        dir.file(".gitignore", "target/\n");
+        dir.file("a.rs", "fn foo() {}\nlet foo_bar = 1;\n");
+        dir.file("b.txt", "foo\r\nFOO\r\n");
+        dir.file("src/c.rs", "// foo foo\n");
+        dir.file("src/deep/d.md", "foo\n");
+        dir.file("target/e.rs", "foo\n");
+        dir.file("bin.dat", "foo\0\0\0");
+        dir
+    }
+
+    fn query(text: &str, include: &str, exclude: &str) -> Query {
+        Query {
+            search: SearchQuery {
+                text: text.to_owned(),
+                case_sensitive: true,
+                ..SearchQuery::default()
+            },
+            include: include.to_owned(),
+            exclude: exclude.to_owned(),
+        }
+    }
+
+    /// Relative paths with their match counts, sorted.
+    fn run(dir: &TempDir, q: &Query, open: &HashMap<PathBuf, Rope>) -> Vec<(String, usize)> {
+        let found = Mutex::new(Vec::new());
+        let outcome = search(&dir.0, q, open, &AtomicBool::new(false), &|f| {
+            let rel = f
+                .path
+                .strip_prefix(&dir.0)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            found.lock().unwrap().push((rel, f.count()));
+        })
+        .unwrap();
+        assert_eq!(outcome, Outcome::default());
+        let mut found = found.into_inner().unwrap();
+        found.sort();
+        found
+    }
+
+    fn pairs(list: &[(&str, usize)]) -> Vec<(String, usize)> {
+        list.iter().map(|(p, n)| ((*p).to_owned(), *n)).collect()
+    }
+
+    #[test]
+    fn glob_filters() {
+        let dir = project("glob");
+        let none = HashMap::new();
+        // Ignored folders and binary files are skipped.
+        assert_eq!(
+            run(&dir, &query("foo", "", ""), &none),
+            pairs(&[
+                ("a.rs", 2),
+                ("b.txt", 1),
+                ("src/c.rs", 2),
+                ("src/deep/d.md", 1)
+            ])
+        );
+        assert_eq!(
+            run(&dir, &query("foo", "*.rs", ""), &none),
+            pairs(&[("a.rs", 2), ("src/c.rs", 2)])
+        );
+        // A folder includes what is inside; several globs with commas.
+        assert_eq!(
+            run(&dir, &query("foo", "src, *.txt", ""), &none),
+            pairs(&[("b.txt", 1), ("src/c.rs", 2), ("src/deep/d.md", 1)])
+        );
+        assert_eq!(
+            run(&dir, &query("foo", "src/**/*.md", ""), &none),
+            pairs(&[("src/deep/d.md", 1)])
+        );
+        assert_eq!(
+            run(&dir, &query("foo", "", "src/, *.txt"), &none),
+            pairs(&[("a.rs", 2)])
+        );
+        assert_eq!(
+            run(&dir, &query("foo", "*.rs", "deep, c.rs"), &none),
+            pairs(&[("a.rs", 2)])
+        );
+        let bad = search(
+            &dir.0,
+            &query("foo", "[", ""),
+            &none,
+            &AtomicBool::new(false),
+            &|_| {},
+        );
+        assert!(bad.unwrap_err().contains("filtro non valido"));
+    }
+
+    #[test]
+    fn options_and_open_documents() {
+        let dir = project("options");
+        let none = HashMap::new();
+        let mut q = query("foo", "", "");
+        q.search.whole_word = true;
+        q.search.case_sensitive = false;
+        // foo_bar is not a whole word; FOO is a match without case.
+        assert_eq!(
+            run(&dir, &q, &none),
+            pairs(&[
+                ("a.rs", 1),
+                ("b.txt", 2),
+                ("src/c.rs", 2),
+                ("src/deep/d.md", 1)
+            ])
+        );
+        let mut q = query(r"f(o+)\(", "", "");
+        q.search.regex = true;
+        assert_eq!(run(&dir, &q, &none), pairs(&[("a.rs", 1)]));
+        // An open document is searched as it is in the editor.
+        let open = HashMap::from([(dir.0.join("a.rs"), Rope::from_str("x\nfoo foo foo\n"))]);
+        let found = Mutex::new(Vec::new());
+        search(
+            &dir.0,
+            &query("foo", "a.rs", ""),
+            &open,
+            &AtomicBool::new(false),
+            &|f| {
+                found.lock().unwrap().push(f);
+            },
+        )
+        .unwrap();
+        let found = found.into_inner().unwrap();
+        assert_eq!(
+            found[0].lines,
+            [LineMatch {
+                line: 1,
+                text: "foo foo foo".to_owned(),
+                ranges: vec![(0, 3), (4, 7), (8, 11)],
+            }]
+        );
+    }
+
+    #[test]
+    fn lines_and_columns_are_in_chars() {
+        let dir = TempDir::new("chars");
+        dir.file("x.txt", "uno\nè foo è foo\r\n");
+        let found = Mutex::new(Vec::new());
+        search(
+            &dir.0,
+            &query("foo", "", ""),
+            &HashMap::new(),
+            &AtomicBool::new(false),
+            &|f| {
+                found.lock().unwrap().push(f);
+            },
+        )
+        .unwrap();
+        let found = found.into_inner().unwrap();
+        assert_eq!(
+            found[0].lines,
+            [LineMatch {
+                line: 1,
+                text: "è foo è foo".to_owned(),
+                ranges: vec![(2, 5), (8, 11)],
+            }]
+        );
+    }
+
+    #[test]
+    fn cancelled_searches_stop() {
+        let dir = project("cancel");
+        let cancel = AtomicBool::new(true);
+        let outcome = search(
+            &dir.0,
+            &query("foo", "", ""),
+            &HashMap::new(),
+            &cancel,
+            &|_| {
+                panic!("no results after cancel");
+            },
+        )
+        .unwrap();
+        assert!(outcome.cancelled);
+    }
+}

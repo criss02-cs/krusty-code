@@ -148,7 +148,7 @@ impl App {
     }
 
     /// Where the primary cursor is now, for the history.
-    fn place(&self) -> Place {
+    pub(crate) fn place(&self) -> Place {
         let doc = self.doc();
         Place {
             doc: self.ws.active_id(),
