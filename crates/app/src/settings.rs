@@ -1,0 +1,228 @@
+//! La configurazione nell'app: caricamento (globale + progetto), rientro per
+//! documento, server LSP, font, e il comando "Apri impostazioni".
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use editor_config::{Config, ConfigError, Loaded};
+use editor_core::DocId;
+use editor_core::indent::Prefs;
+use editor_lsp::servers::{self, ServerConfig};
+use editor_syntax::language;
+use iced::Task;
+
+use crate::modal::Modal;
+use crate::{App, Message, widget};
+
+/// Written when "Apri impostazioni" finds no file: every setting with its
+/// default, commented out.
+pub const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` davanti a una riga per cambiarla.
+# Il file `.editor/config.toml` nella radice di un progetto vince su questo.
+
+# Tema: "Scuro", "Chiaro" o il nome di un tema nella cartella `themes`.
+# theme = "Scuro"
+
+[editor]
+# font_family = "Cascadia Mono"
+# font_size = 15
+# tab_size = 4
+# insert_spaces = true
+# Il rientro del testo vince su tab_size/insert_spaces (.editorconfig vince su tutto).
+# detect_indentation = true
+# Formattazione al salvataggio (di default solo per Rust).
+# format_on_save = false
+
+# Per linguaggio (il nome come nella barra di stato, maiuscole ignorate).
+# [languages.python]
+# tab_size = 4
+# format_on_save = true
+# lsp = { command = "pylsp", args = [] }
+
+[files]
+# File ignorati da .gitignore nell'albero: "dim" (in grigio) o "hide".
+# ignored = "dim"
+
+# Scorciatoie: per ogni id di comando una combinazione, un elenco, o "" per toglierla.
+# Gli id sono nella palette dei comandi (Ctrl+Shift+P).
+[keys]
+# "file.save" = "ctrl+s"
+# "palette.open" = ["ctrl+shift+p", "f1"]
+"#;
+
+/// What the app keeps of the configuration.
+#[derive(Debug, Default)]
+pub struct Settings {
+    pub config: Config,
+    pub font: widget::Font,
+    /// Bumped at every load: documents take their indentation again.
+    generation: u64,
+    /// The generation and path each document's prefs were computed for.
+    applied: HashMap<DocId, (u64, Option<PathBuf>)>,
+}
+
+impl Settings {
+    /// Takes a new configuration; returns its errors.
+    pub fn set(&mut self, loaded: Loaded) -> Vec<ConfigError> {
+        self.font = widget::Font {
+            family: loaded.config.editor.font_family.clone(),
+            size: loaded.config.editor.font_size,
+        };
+        self.config = loaded.config;
+        self.generation += 1;
+        loaded.errors
+    }
+
+    /// The indentation the configuration asks for files of `path`.
+    pub fn prefs(&self, path: Option<&Path>) -> Prefs {
+        let language = path.and_then(language::for_path).map(|l| l.name);
+        let (tab_size, spaces) = self.config.indent(language);
+        Prefs::new(tab_size, spaces, self.config.editor.detect_indentation)
+    }
+
+    /// Default servers, preceded by those the configuration names (they win).
+    pub fn servers(&self) -> Vec<ServerConfig> {
+        let mut servers: Vec<ServerConfig> = language::LANGUAGES
+            .iter()
+            .filter_map(|lang| {
+                let lsp = self.config.language(lang.name)?.lsp.as_ref()?;
+                let name = Path::new(&lsp.command)
+                    .file_stem()
+                    .map_or_else(|| lsp.command.clone(), |s| s.to_string_lossy().into_owned());
+                Some(ServerConfig {
+                    name,
+                    command: lsp.command.clone(),
+                    args: lsp.args.clone(),
+                    languages: vec![(lang.name.to_owned(), servers::language_id(lang.name))],
+                })
+            })
+            .collect();
+        servers.extend(servers::defaults());
+        servers
+    }
+}
+
+/// The text of the errors, for a modal.
+pub fn describe(errors: &[ConfigError]) -> String {
+    let mut text = errors
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    text.push_str("\n\nI file con errori sono ignorati: valgono gli altri e i valori di default.");
+    text
+}
+
+impl App {
+    /// Reads the configuration of the workspace root and applies it.
+    pub(crate) fn load_settings(&mut self) {
+        let loaded = editor_config::load_for(self.ws.root());
+        let errors = self.settings.set(loaded);
+        if let Some(manager) = self.lsp.manager_mut() {
+            manager.set_registry(self.settings.servers());
+        }
+        if !errors.is_empty() {
+            for e in &errors {
+                eprintln!("editor: {e}");
+            }
+            self.modal = Some(Modal::Error {
+                title: "Errori nella configurazione".to_owned(),
+                details: describe(&errors),
+            });
+        }
+    }
+
+    /// Every document gets the indentation of the configuration (once per
+    /// load and path).
+    pub(crate) fn sync_prefs(&mut self) {
+        let generation = self.settings.generation;
+        self.settings
+            .applied
+            .retain(|id, _| self.ws.get(*id).is_some());
+        let ids: Vec<DocId> = self.ws.ids().collect();
+        for id in ids {
+            let Some(doc) = self.ws.get_mut(id) else {
+                continue;
+            };
+            let key = (generation, doc.buffer().path().map(Path::to_path_buf));
+            if self.settings.applied.get(&id) == Some(&key) {
+                continue;
+            }
+            doc.set_prefs(self.settings.prefs(key.1.as_deref()));
+            self.settings.applied.insert(id, key);
+        }
+    }
+
+    /// Opens the global (or the project's) configuration file in a tab,
+    /// creating it with the commented example if missing.
+    pub(crate) fn open_settings(&mut self, project: bool) -> Task<Message> {
+        let path = if project {
+            Some(editor_config::project_file(self.ws.root()))
+        } else {
+            editor_config::global_file()
+        };
+        let Some(path) = path else {
+            self.modal = Some(Modal::Error {
+                title: "Impostazioni non disponibili".to_owned(),
+                details: "Cartella home non trovata.".to_owned(),
+            });
+            return Task::none();
+        };
+        if !path.exists() {
+            let created = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&path, EXAMPLE));
+            if let Err(e) = created {
+                self.modal = Some(Modal::Error {
+                    title: "Impossibile creare il file delle impostazioni".to_owned(),
+                    details: format!("{}\n{e}", path.display()),
+                });
+                return Task::none();
+            }
+        }
+        self.open(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_example_is_valid_and_all_defaults() {
+        let loaded = editor_config::from_sources(&[(PathBuf::from("x"), EXAMPLE.to_owned())]);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert_eq!(loaded.config, Config::default());
+        // Uncommented, every line is still valid.
+        let uncommented: String = EXAMPLE
+            .lines()
+            .map(|l| {
+                l.strip_prefix("# ")
+                    .filter(|r| r.contains('=') || r.starts_with('['))
+                    .unwrap_or(l)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let loaded = editor_config::from_sources(&[(PathBuf::from("x"), uncommented)]);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert!(loaded.config.format_on_save("Python"));
+    }
+
+    #[test]
+    fn configured_servers_come_first() {
+        let mut settings = Settings::default();
+        let text = "[languages.python]\nlsp = { command = \"C:/bin/pylsp.exe\", args = [\"-v\"] }";
+        settings.set(editor_config::from_sources(&[(
+            PathBuf::from("x"),
+            text.to_owned(),
+        )]));
+        let servers = settings.servers();
+        assert_eq!(servers[0].name, "pylsp");
+        assert_eq!(servers[0].args, ["-v"]);
+        assert_eq!(
+            servers[0].languages,
+            [("Python".to_owned(), "python".to_owned())]
+        );
+        assert!(servers.iter().any(|s| s.name == "pyright"));
+    }
+}

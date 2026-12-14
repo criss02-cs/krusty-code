@@ -18,9 +18,6 @@ use iced::Task;
 
 use crate::{App, Message};
 
-/// Languages formatted on save (by the server, if it can).
-const FORMAT_ON_SAVE: &[&str] = &["Rust"];
-
 /// Format on save waits at most this long, then saves as it is.
 const SAVE_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -56,7 +53,7 @@ impl App {
     pub(crate) fn format_before_save(&mut self, doc: DocId) -> Option<Task<Message>> {
         let path = self.ws.get(doc)?.buffer().path()?;
         let name = language::for_path(path)?.name;
-        if !FORMAT_ON_SAVE.contains(&name) || !self.can_format(doc) {
+        if !self.settings.config.format_on_save(name) || !self.can_format(doc) {
             return None;
         }
         Some(self.request_format(doc, true))

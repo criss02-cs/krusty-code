@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 arboard = { version = "3.7.0", default-features = false } # solo testo: niente supporto immagini
+editor-config = { version = "0.1.0", path = "../config" }
 editor-core = { version = "0.1.0", path = "../core" }
 editor-lsp = { version = "0.1.0", path = "../lsp" }
 editor-syntax = { version = "0.1.0", path = "../syntax" }

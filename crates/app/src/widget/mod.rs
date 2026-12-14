@@ -25,11 +25,11 @@ use iced::{
 use crate::diagnostics::{Diagnostic, Severity};
 use crate::keymap::{self, Action};
 use crate::theme::SyntaxTheme;
+pub use layout::Font;
 use layout::{LineCache, LineLayout, TextStyle, lock_fonts};
 
 type Renderer = iced::Renderer;
 
-const FONT_SIZE: f32 = 15.0;
 /// Righe per tacca della rotella.
 const WHEEL_LINES: f32 = 3.0;
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
@@ -96,6 +96,7 @@ pub struct EditorView<'a, Message> {
     syntax: Option<(&'a Syntax, &'a SyntaxTheme)>,
     /// Diagnostics of the document, sorted by start.
     diagnostics: &'a [Diagnostic],
+    font: Option<&'a Font>,
 }
 
 impl<'a, Message> EditorView<'a, Message> {
@@ -106,6 +107,11 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn syntax(mut self, syntax: Option<&'a Syntax>, theme: &'a SyntaxTheme) -> Self {
         self.syntax = syntax.map(|s| (s, theme));
+        self
+    }
+
+    pub fn font(mut self, font: &'a Font) -> Self {
+        self.font = Some(font);
         self
     }
 
@@ -146,6 +152,7 @@ pub fn editor_view<'a, Message>(
         search: None,
         syntax: None,
         diagnostics: &[],
+        font: None,
     }
 }
 
@@ -557,8 +564,12 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
 
     fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, limits: &Limits) -> Node {
         let state = tree.state.downcast_mut::<State>();
-        if state.style.is_none() {
-            state.style = Some(TextStyle::new(lock_fonts().raw(), FONT_SIZE));
+        let default_font = Font::default();
+        let font = self.font.unwrap_or(&default_font);
+        if state.style.as_ref().is_none_or(|s| s.font != *font) {
+            state.style = Some(TextStyle::new(lock_fonts().raw(), font));
+            // Layouts of another font.
+            *state.cache.borrow_mut() = LineCache::default();
         }
         // `layout` runs after every rebuild of the view, before `update` and `draw`.
         state.show_doc(self.id);
@@ -637,7 +648,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     state.preedit = Some(input_method::Preedit {
                         content: content.clone(),
                         selection: selection.clone(),
-                        text_size: Some(FONT_SIZE.into()),
+                        text_size: state.style.as_ref().map(|s| s.font_size.into()),
                     });
                     shell.request_redraw();
                 }

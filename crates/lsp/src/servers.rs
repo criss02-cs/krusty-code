@@ -1,60 +1,84 @@
 //! Registro dei server: quale programma serve quali linguaggi.
 //!
-//! Aggiungere un server = una voce in [`SERVERS`]. I linguaggi sono i nomi
+//! Aggiungere un server = una voce in [`defaults`] (o `[languages.<nome>.lsp]`
+//! nella configurazione). I linguaggi sono i nomi
 //! del registro di `editor-syntax` (`LanguageConfig::name`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerConfig {
     /// Shown in the status bar and the log.
-    pub name: &'static str,
-    pub command: &'static str,
-    pub args: &'static [&'static str],
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
     /// `(language of editor-syntax, LSP languageId)`.
-    pub languages: &'static [(&'static str, &'static str)],
+    pub languages: Vec<(String, String)>,
 }
 
-pub static SERVERS: &[ServerConfig] = &[
-    ServerConfig {
-        name: "rust-analyzer",
-        command: "rust-analyzer",
-        args: &[],
-        languages: &[("Rust", "rust")],
-    },
-    ServerConfig {
-        name: "pyright",
-        command: "pyright-langserver",
-        args: &["--stdio"],
-        languages: &[("Python", "python")],
-    },
-    ServerConfig {
-        name: "typescript-language-server",
-        command: "typescript-language-server",
-        args: &["--stdio"],
-        languages: &[
-            ("TypeScript", "typescript"),
-            ("TSX", "typescriptreact"),
-            ("JavaScript", "javascript"),
-        ],
-    },
-];
+impl ServerConfig {
+    pub fn new(name: &str, command: &str, args: &[&str], languages: &[(&str, &str)]) -> Self {
+        Self {
+            name: name.to_owned(),
+            command: command.to_owned(),
+            args: args.iter().map(|&a| a.to_owned()).collect(),
+            languages: languages
+                .iter()
+                .map(|&(l, id)| (l.to_owned(), id.to_owned()))
+                .collect(),
+        }
+    }
+}
 
-/// The server for files of `language` among `servers`, and the languageId
-/// of `path`.
+/// The servers known without configuration.
+pub fn defaults() -> Vec<ServerConfig> {
+    vec![
+        ServerConfig::new("rust-analyzer", "rust-analyzer", &[], &[("Rust", "rust")]),
+        ServerConfig::new(
+            "pyright",
+            "pyright-langserver",
+            &["--stdio"],
+            &[("Python", "python")],
+        ),
+        ServerConfig::new(
+            "typescript-language-server",
+            "typescript-language-server",
+            &["--stdio"],
+            &[
+                ("TypeScript", "typescript"),
+                ("TSX", "typescriptreact"),
+                ("JavaScript", "javascript"),
+            ],
+        ),
+    ]
+}
+
+/// The LSP languageId of `language` according to the defaults (the
+/// lowercase name otherwise), for servers given by the configuration.
+pub fn language_id(language: &str) -> String {
+    defaults()
+        .iter()
+        .flat_map(|s| s.languages.iter())
+        .find(|(l, _)| l == language)
+        .map_or_else(|| language.to_lowercase(), |(_, id)| id.clone())
+}
+
+/// The server for files of `language` among `servers` (the first that
+/// serves it), and the languageId of `path`.
 pub fn for_language(
-    servers: &'static [ServerConfig],
+    servers: &[Arc<ServerConfig>],
     language: &str,
     path: &Path,
-) -> Option<(&'static ServerConfig, &'static str)> {
+) -> Option<(Arc<ServerConfig>, String)> {
     servers.iter().find_map(|s| {
-        let &(_, id) = s.languages.iter().find(|(l, _)| *l == language)?;
+        let (_, id) = s.languages.iter().find(|(l, _)| l == language)?;
         // JSX shares the JavaScript grammar but has its own languageId.
-        let id = match (id, path.extension().and_then(|e| e.to_str())) {
-            ("javascript", Some("jsx")) => "javascriptreact",
-            _ => id,
+        let id = match (id.as_str(), path.extension().and_then(|e| e.to_str())) {
+            ("javascript", Some("jsx")) => "javascriptreact".to_owned(),
+            _ => id.clone(),
         };
-        Some((s, id))
+        Some((s.clone(), id))
     })
 }
 
@@ -100,20 +124,24 @@ mod tests {
 
     #[test]
     fn languages_map_to_servers() {
+        let servers: Vec<Arc<ServerConfig>> = defaults().into_iter().map(Arc::new).collect();
         let id = |lang: &str, path: &str| {
-            for_language(SERVERS, lang, Path::new(path)).map(|(s, id)| (s.name, id))
+            for_language(&servers, lang, Path::new(path)).map(|(s, id)| (s.name.clone(), id))
         };
-        assert_eq!(id("Rust", "a.rs"), Some(("rust-analyzer", "rust")));
-        assert_eq!(id("Python", "a.py"), Some(("pyright", "python")));
+        let pair = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+        assert_eq!(id("Rust", "a.rs"), pair("rust-analyzer", "rust"));
+        assert_eq!(id("Python", "a.py"), pair("pyright", "python"));
         assert_eq!(
             id("TSX", "a.tsx"),
-            Some(("typescript-language-server", "typescriptreact"))
+            pair("typescript-language-server", "typescriptreact")
         );
         assert_eq!(
             id("JavaScript", "a.jsx"),
-            Some(("typescript-language-server", "javascriptreact"))
+            pair("typescript-language-server", "javascriptreact")
         );
         assert_eq!(id("TOML", "Cargo.toml"), None);
+        assert_eq!(language_id("TSX"), "typescriptreact");
+        assert_eq!(language_id("Go"), "go");
     }
 
     #[test]

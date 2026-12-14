@@ -12,6 +12,7 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use editor_core::ropey::Rope;
@@ -60,7 +61,7 @@ pub enum Status {
 
 pub struct Server {
     pub id: ServerId,
-    pub config: &'static ServerConfig,
+    pub config: Arc<ServerConfig>,
     pub root: PathBuf,
     pub status: Status,
     client: Option<Client>,
@@ -81,7 +82,7 @@ struct Doc {
     server: ServerId,
     path: PathBuf,
     uri: Uri,
-    language_id: &'static str,
+    language_id: String,
     /// The current text, for `didOpen` (also after a restart).
     text: Rope,
     /// Set once `didOpen` was sent.
@@ -105,7 +106,7 @@ pub struct Manager {
     docs: HashMap<DocId, Doc>,
     next_id: ServerId,
     log: Option<Log>,
-    registry: &'static [ServerConfig],
+    registry: Vec<Arc<ServerConfig>>,
 }
 
 impl Manager {
@@ -124,15 +125,29 @@ impl Manager {
             docs: HashMap::new(),
             next_id: 1,
             log: Log::from_env(),
-            registry: servers::SERVERS,
+            registry: servers::defaults().into_iter().map(Arc::new).collect(),
         })
     }
 
     /// A manager that takes its servers from `registry` (tests).
-    pub fn with_registry(registry: &'static [ServerConfig]) -> io::Result<Self> {
+    pub fn with_registry(registry: Vec<ServerConfig>) -> io::Result<Self> {
         let mut manager = Self::new()?;
-        manager.registry = registry;
+        manager.set_registry(registry);
         Ok(manager)
+    }
+
+    /// The servers for documents opened from now on (the first serving a
+    /// language wins). Running servers with the same configuration stay.
+    pub fn set_registry(&mut self, registry: Vec<ServerConfig>) {
+        self.registry = registry
+            .into_iter()
+            .map(|config| {
+                self.servers
+                    .iter()
+                    .find(|s| *s.config == config)
+                    .map_or_else(|| Arc::new(config), |s| s.config.clone())
+            })
+            .collect();
     }
 
     /// The events of every server, once (for the UI's subscription).
@@ -182,13 +197,13 @@ impl Manager {
             return None;
         }
         self.close(doc);
-        let (config, language_id) = servers::for_language(self.registry, language, &path)?;
+        let (config, language_id) = servers::for_language(&self.registry, language, &path)?;
         let uri = uri::from_path(&path)?;
         let root = uri::normalize(root);
         let existing = self
             .servers
             .iter()
-            .find(|s| std::ptr::eq(s.config, config) && s.root == root)
+            .find(|s| Arc::ptr_eq(&s.config, &config) && s.root == root)
             .map(|s| s.id);
         let (server, start) = match existing {
             Some(id) => (id, None),
@@ -234,15 +249,15 @@ impl Manager {
         let (events, log) = (self.events.clone(), self.log.clone());
         let server = self.server_mut(id)?;
         server.capabilities = None;
-        let Some(program) = servers::find_program(server.config.command) else {
+        let Some(program) = servers::find_program(&server.config.command) else {
             server.status = Status::NotFound;
             if let Some(log) = &log {
-                log.write(server.config.name, "!!", "programma non trovato nel PATH");
+                log.write(&server.config.name, "!!", "programma non trovato nel PATH");
             }
             return None;
         };
         let mut command = tokio::process::Command::new(program);
-        command.args(server.config.args).current_dir(&server.root);
+        command.args(&server.config.args).current_dir(&server.root);
         let root_uri = uri::from_path(&server.root);
         let folder_name = server
             .root
@@ -257,7 +272,7 @@ impl Manager {
             .collect();
         let opts = client::Options {
             id,
-            name: server.config.name.to_owned(),
+            name: server.config.name.clone(),
             folders: folders.clone(),
             events,
             log,
@@ -334,7 +349,7 @@ impl Manager {
             client.notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
                 text_document: TextDocumentItem {
                     uri: d.uri.clone(),
-                    language_id: d.language_id.to_owned(),
+                    language_id: d.language_id.clone(),
                     version,
                     text: d.text.to_string(),
                 },
@@ -635,7 +650,7 @@ mod tests {
     }
 
     async fn sleep_and_timeout() {
-        let manager = Manager::with_registry(&[]).unwrap();
+        let manager = Manager::with_registry(Vec::new()).unwrap();
         manager.sleep(Duration::from_millis(5)).await;
         let slow = manager.sleep(Duration::from_secs(10));
         assert_eq!(manager.timeout(Duration::from_millis(5), slow).await, None);

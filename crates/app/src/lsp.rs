@@ -99,6 +99,10 @@ impl Lsp {
         self.manager.as_ref()
     }
 
+    pub fn manager_mut(&mut self) -> Option<&mut Manager> {
+        self.manager.as_mut()
+    }
+
     /// Cancels request `id` sent to `server` (`$/cancelRequest`).
     pub fn cancel(&self, server: ServerId, id: i64) {
         if let Some(client) = self
@@ -113,12 +117,12 @@ impl Lsp {
     /// The state of `doc`'s server, if it has one.
     pub fn status(&self, doc: DocId) -> Option<ServerStatus> {
         let server = self.manager.as_ref()?.server_of(doc)?;
-        let name = server.config.name;
+        let name = &server.config.name;
         let (text, restart) = match &server.status {
             Status::Starting => (format!("{name}: avvio…"), None),
             Status::Running => match self.progress.get(&server.id).and_then(|p| p.last()) {
                 Some((_, p)) => (format!("{name}: {}", p.text()), None),
-                None => (name.to_owned(), None),
+                None => (name.clone(), None),
             },
             Status::NotFound => (
                 format!("{name} non trovato ({} nel PATH)", server.config.command),
@@ -258,7 +262,9 @@ impl App {
                         // Only errors and warnings (type 1, 2): the rest is chatter.
                         let important = params["type"].as_u64().is_some_and(|t| t <= 2);
                         if let (true, Some(text)) = (important, params["message"].as_str()) {
-                            let name = manager.server(server).map_or("", |s| s.config.name);
+                            let name = manager
+                                .server(server)
+                                .map_or("", |s| s.config.name.as_str());
                             self.lsp.message = Some(format!("{name}: {text}"));
                         }
                     }

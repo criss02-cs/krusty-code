@@ -65,17 +65,63 @@ impl Default for Settings {
     }
 }
 
+/// What the user configured, for what neither `.editorconfig` nor (with
+/// `detect`) the text say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Prefs {
+    pub indent: Indent,
+    pub tab_width: u32,
+    /// The text's indentation wins over `indent`.
+    pub detect: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            indent: DEFAULT,
+            tab_width: TAB_WIDTH as u32,
+            detect: true,
+        }
+    }
+}
+
+impl Prefs {
+    /// From the configuration's `tab_size` and `insert_spaces`.
+    pub fn new(tab_size: u32, insert_spaces: bool, detect: bool) -> Self {
+        let tab_size = tab_size.clamp(1, 16);
+        Self {
+            indent: if insert_spaces {
+                Indent::Spaces(tab_size)
+            } else {
+                Indent::Tabs
+            },
+            tab_width: tab_size,
+            detect,
+        }
+    }
+}
+
 impl Settings {
-    /// For the file at `path` (its `.editorconfig`) with text `rope`.
-    pub fn for_file(path: Option<&Path>, rope: &Rope) -> Self {
+    /// For the file at `path` (its `.editorconfig`) with text `rope`:
+    /// `.editorconfig`, then the text (if `prefs.detect` and it has
+    /// indented lines), then `prefs`.
+    pub fn for_file(path: Option<&Path>, rope: &Rope, prefs: &Prefs) -> Self {
         let props = path.map(editorconfig::properties).unwrap_or_default();
-        Self::from_properties(&props, || detect(rope))
+        let detected = || {
+            prefs
+                .detect
+                .then(|| detect(rope))
+                .flatten()
+                .unwrap_or(prefs.indent)
+        };
+        Self::from_properties(&props, detected, prefs.tab_width)
     }
 
     /// `.editorconfig` wins; what it does not say comes from `detected`.
     fn from_properties(
         props: &editorconfig::Properties,
         detected: impl FnOnce() -> Indent,
+        default_tab_width: u32,
     ) -> Self {
         let number = |key: &str| {
             props
@@ -91,7 +137,7 @@ impl Settings {
         let size_is_tab = props.get("indent_size").is_some_and(|v| v == "tab");
         let tab_width = number("tab_width")
             .or(number("indent_size"))
-            .unwrap_or(TAB_WIDTH as u32);
+            .unwrap_or(default_tab_width);
         let size = number("indent_size").or(size_is_tab.then_some(tab_width));
         let style = props.get("indent_style").map(String::as_str);
         let indent = match (style, size) {
@@ -117,10 +163,11 @@ impl Settings {
     }
 }
 
-/// The indentation most lines use. Spaces: the most frequent change of
-/// indentation between consecutive lines (2, 4, 8...), so that alignment
-/// (a continuation under an opening parenthesis) counts little.
-pub fn detect(rope: &Rope) -> Indent {
+/// The indentation most lines use (None: no indented lines). Spaces: the
+/// most frequent change of indentation between consecutive lines (2, 4,
+/// 8...), so that alignment (a continuation under an opening parenthesis)
+/// counts little.
+pub fn detect(rope: &Rope) -> Option<Indent> {
     let mut tabs = 0usize;
     let mut spaced = 0usize;
     // counts[d] = changes of d spaces between consecutive lines (d in 1..=8).
@@ -156,16 +203,13 @@ pub fn detect(rope: &Rope) -> Indent {
         previous = spaces;
     }
     if tabs > spaced {
-        return Indent::Tabs;
+        return Some(Indent::Tabs);
     }
     // Single spaces are alignment (e.g. ` *` in doc comments), not levels.
     let best = (2..=8)
         .filter(|&d| counts[d] > 0)
         .max_by_key(|&d| (counts[d], usize::from(d == 4)));
-    match best {
-        Some(d) => Indent::Spaces(d as u32),
-        None => DEFAULT,
-    }
+    best.map(|d| Indent::Spaces(d as u32))
 }
 
 #[cfg(test)]
@@ -173,7 +217,7 @@ mod tests {
     use super::*;
 
     fn detect_str(text: &str) -> Indent {
-        detect(&Rope::from_str(text))
+        detect(&Rope::from_str(text)).unwrap_or(DEFAULT)
     }
 
     fn props(pairs: &[(&str, &str)]) -> editorconfig::Properties {
@@ -188,9 +232,11 @@ mod tests {
         let s = Settings::from_properties(
             &props(&[("indent_style", "space"), ("indent_size", "2")]),
             || Indent::Spaces(4),
+            4,
         );
         assert_eq!(s.indent, Indent::Spaces(2));
-        let s = Settings::from_properties(&props(&[("indent_style", "tab")]), || Indent::Spaces(2));
+        let s =
+            Settings::from_properties(&props(&[("indent_style", "tab")]), || Indent::Spaces(2), 4);
         assert_eq!(s.indent, Indent::Tabs);
         assert_eq!(s.tab_width, 4);
         let s = Settings::from_properties(
@@ -200,6 +246,7 @@ mod tests {
                 ("tab_width", "8"),
             ]),
             || Indent::Spaces(2),
+            4,
         );
         assert_eq!((s.indent, s.tab_width), (Indent::Tabs, 8));
     }
@@ -209,29 +256,45 @@ mod tests {
         // Only the size: tabs stay tabs, spaces take the size.
         let size = props(&[("indent_size", "3")]);
         assert_eq!(
-            Settings::from_properties(&size, || Indent::Tabs).indent,
+            Settings::from_properties(&size, || Indent::Tabs, 4).indent,
             Indent::Tabs
         );
         assert_eq!(
-            Settings::from_properties(&size, || Indent::Spaces(2)).indent,
+            Settings::from_properties(&size, || Indent::Spaces(2), 4).indent,
             Indent::Spaces(3)
         );
         // Only the style.
         let spaces = props(&[("indent_style", "space")]);
         assert_eq!(
-            Settings::from_properties(&spaces, || Indent::Spaces(2)).indent,
+            Settings::from_properties(&spaces, || Indent::Spaces(2), 4).indent,
             Indent::Spaces(2)
         );
         assert_eq!(
-            Settings::from_properties(&spaces, || Indent::Tabs).indent,
+            Settings::from_properties(&spaces, || Indent::Tabs, 4).indent,
             DEFAULT
         );
         // Nothing: the text; bad numbers are ignored.
         let none = props(&[("indent_size", "0"), ("trim_trailing_whitespace", "true")]);
-        let s = Settings::from_properties(&none, || Indent::Spaces(2));
+        let s = Settings::from_properties(&none, || Indent::Spaces(2), 4);
         assert_eq!(s.indent, Indent::Spaces(2));
         assert_eq!(s.trim_trailing_whitespace, Some(true));
         assert_eq!(s.insert_final_newline, None);
+    }
+
+    #[test]
+    fn prefs_apply_where_the_text_says_nothing() {
+        let rope = |t: &str| Rope::from_str(t);
+        let tabs = Prefs::new(8, false, true);
+        let flat = rope("a\nb\n");
+        let s = Settings::for_file(None, &flat, &tabs);
+        assert_eq!((s.indent, s.tab_width), (Indent::Tabs, 8));
+        // The text wins when detecting...
+        let two = rope("a {\n  b\n}\n");
+        let s = Settings::for_file(None, &two, &tabs);
+        assert_eq!(s.indent, Indent::Spaces(2));
+        // ...and not otherwise.
+        let s = Settings::for_file(None, &two, &Prefs::new(3, true, false));
+        assert_eq!(s.indent, Indent::Spaces(3));
     }
 
     #[test]

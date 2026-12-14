@@ -753,6 +753,7 @@ name = "editor"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "editor-config",
  "editor-core",
  "editor-lsp",
  "editor-syntax",

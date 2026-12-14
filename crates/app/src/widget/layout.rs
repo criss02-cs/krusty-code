@@ -28,9 +28,28 @@ pub fn lock_fonts() -> RwLockWriteGuard<'static, FontSystem> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The font asked for by the configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Font {
+    /// None (or not installed): the first installed of [`PREFERRED_FONTS`].
+    pub family: Option<String>,
+    pub size: f32,
+}
+
+impl Default for Font {
+    fn default() -> Self {
+        Self {
+            family: None,
+            size: 15.0,
+        }
+    }
+}
+
 /// Font e misure del testo.
 #[derive(Debug, Clone)]
 pub struct TextStyle {
+    /// What it was made from: a different one means a new style.
+    pub font: Font,
     family: Option<String>,
     pub font_size: f32,
     pub line_height: f32,
@@ -39,17 +58,22 @@ pub struct TextStyle {
 }
 
 impl TextStyle {
-    pub fn new(fonts: &mut ct::FontSystem, font_size: f32) -> Self {
-        let family = PREFERRED_FONTS
-            .iter()
-            .find(|name| {
-                fonts
-                    .db()
-                    .faces()
-                    .any(|f| f.families.iter().any(|(n, _)| n == *name))
-            })
-            .map(|s| (*s).to_owned());
+    pub fn new(fonts: &mut ct::FontSystem, font: &Font) -> Self {
+        let installed = |name: &str| {
+            fonts
+                .db()
+                .faces()
+                .any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
+        };
+        let family = font
+            .family
+            .as_deref()
+            .filter(|name| installed(name))
+            .or_else(|| PREFERRED_FONTS.iter().copied().find(|name| installed(name)))
+            .map(str::to_owned);
+        let font_size = font.size;
         let mut style = Self {
+            font: font.clone(),
             family,
             font_size,
             line_height: (font_size * 1.45).round(),

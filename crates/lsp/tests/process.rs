@@ -12,13 +12,13 @@ use editor_lsp::{Event, ServerEvent};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-fn registry(args: &'static [&'static str]) -> &'static [ServerConfig] {
-    Box::leak(Box::new([ServerConfig {
-        name: "fake",
-        command: env!("CARGO_BIN_EXE_fake-lsp"),
+fn registry(args: &[&str]) -> Vec<ServerConfig> {
+    vec![ServerConfig::new(
+        "fake",
+        env!("CARGO_BIN_EXE_fake-lsp"),
         args,
-        languages: &[("Rust", "rust")],
-    }]))
+        &[("Rust", "rust")],
+    )]
 }
 
 async fn next(events: &mut UnboundedReceiver<ServerEvent>) -> Event {
@@ -163,12 +163,12 @@ async fn utf8_server_round_trip() {
 
 #[tokio::test]
 async fn missing_program_is_reported_and_nothing_breaks() {
-    let registry: &'static [ServerConfig] = Box::leak(Box::new([ServerConfig {
-        name: "assente",
-        command: "server-lsp-che-non-esiste",
-        args: &[],
-        languages: &[("Rust", "rust")],
-    }]));
+    let registry = vec![ServerConfig::new(
+        "assente",
+        "server-lsp-che-non-esiste",
+        &[],
+        &[("Rust", "rust")],
+    )];
     let mut manager = Manager::with_registry(registry).unwrap();
     let doc = Document::from_text("x");
     let root = Path::new(".");

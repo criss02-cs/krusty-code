@@ -8,7 +8,7 @@ use crate::buffer::Buffer;
 use crate::command::{Command, Completion};
 use crate::grapheme::{next_grapheme_boundary, prev_grapheme_boundary, visual_col};
 use crate::history::{EditKind, History};
-use crate::indent::Settings;
+use crate::indent::{Prefs, Settings};
 use crate::movement::{self, Movement};
 use crate::search::{SearchQuery, Searcher};
 use crate::selection::{Range, Selection};
@@ -41,6 +41,8 @@ pub struct Document {
     /// Rientro (Tab, snippet) e opzioni di formattazione: da `.editorconfig`
     /// o dal testo, all'apertura e a ogni "salva con nome".
     settings: Settings,
+    /// The configured indentation (see `indent::Settings::for_file`).
+    prefs: Prefs,
 }
 
 /// The tab stops of an inserted snippet, kept in step with every edit.
@@ -96,6 +98,7 @@ impl Document {
             changes: None,
             tab_stops: None,
             settings: Settings::default(),
+            prefs: Prefs::default(),
         }
     }
 
@@ -106,8 +109,14 @@ impl Document {
     /// Opens the file; its indentation comes from `.editorconfig` or the text.
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let mut doc = Buffer::open(path).map(Self::from_buffer)?;
-        doc.settings = Settings::for_file(doc.buffer.path(), doc.rope());
+        doc.settings = Settings::for_file(doc.buffer.path(), doc.rope(), &doc.prefs);
         Ok(doc)
+    }
+
+    /// The configured indentation: recomputes the settings with it.
+    pub fn set_prefs(&mut self, prefs: Prefs) {
+        self.prefs = prefs;
+        self.settings = Settings::for_file(self.buffer.path(), self.rope(), &prefs);
     }
 
     pub fn settings(&self) -> Settings {
@@ -129,7 +138,7 @@ impl Document {
         self.buffer.save_to(&path)?;
         self.buffer.set_path(path);
         // Another name, maybe another `.editorconfig` section.
-        self.settings = Settings::for_file(self.buffer.path(), self.rope());
+        self.settings = Settings::for_file(self.buffer.path(), self.rope(), &self.prefs);
         self.mark_saved();
         Ok(())
     }

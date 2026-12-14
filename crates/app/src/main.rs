@@ -20,6 +20,7 @@ mod popup;
 mod references;
 mod rename;
 mod search_bar;
+mod settings;
 mod signature;
 mod status_bar;
 mod tabs;
@@ -108,6 +109,7 @@ struct App {
     rename_request: Option<rename::Pending>,
     /// The signature help popup, while the cursor is in a call.
     signature: Option<signature::Session>,
+    settings: settings::Settings,
 }
 
 /// What the overlay of the picker shows.
@@ -236,6 +238,7 @@ impl App {
             rename_prepare: None,
             rename_request: None,
             signature: None,
+            settings: settings::Settings::default(),
         }
     }
 
@@ -384,6 +387,8 @@ impl App {
             Message::FolderPicked(path) => {
                 if let Some(path) = path {
                     self.ws.set_root(path);
+                    // Another project, maybe another `.editor/config.toml`.
+                    self.load_settings();
                     // The picker lists the old root's files.
                     self.picker = None;
                 }
@@ -429,6 +434,7 @@ impl App {
     /// syntax and its language server, then brings the active document's
     /// syntax up to date.
     fn sync_docs(&mut self) -> Task<Message> {
+        self.sync_prefs();
         self.syntaxes.retain(|id, _| self.ws.get(*id).is_some());
         let ids: Vec<DocId> = self.ws.ids().collect();
         for id in ids {
@@ -502,6 +508,8 @@ impl App {
             menu::Item::OpenFolder => self.open_folder(),
             menu::Item::Save => self.save(self.ws.active_id(), false),
             menu::Item::CloseTab => self.global(Global::CloseTab, status),
+            menu::Item::Settings => self.open_settings(false),
+            menu::Item::ProjectSettings => self.open_settings(true),
             menu::Item::Quit => self.request_close(self.ws.ids().collect(), true),
         }
     }
@@ -1011,6 +1019,7 @@ impl App {
             .center(self.center)
             .search(searcher)
             .diagnostics(self.diagnostics.of(self.ws.active_id()))
+            .font(&self.settings.font)
             .syntax(syntax, &self.theme);
         // Always the same children: the editor keeps its state (scroll) when
         // the bar opens or closes.
@@ -1133,6 +1142,7 @@ fn main() -> ExitCode {
     let result = iced::application(
         move || {
             let mut app = App::new(ws.take().unwrap_or_else(|| Workspace::new(".")));
+            app.load_settings();
             // The file given on the command line starts parsing right away.
             let task = app.sync_docs();
             (app, task)

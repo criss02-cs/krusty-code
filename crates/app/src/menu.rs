@@ -12,6 +12,8 @@ pub enum Item {
     OpenFolder,
     Save,
     CloseTab,
+    Settings,
+    ProjectSettings,
     Quit,
 }
 
@@ -33,6 +35,9 @@ pub fn view() -> Element<'static, Msg> {
         separator(),
         entry("Salva", "Ctrl+S", Item::Save),
         entry("Chiudi tab", "Ctrl+W", Item::CloseTab),
+        separator(),
+        entry("Impostazioni", "", Item::Settings),
+        entry("Impostazioni del progetto", "", Item::ProjectSettings),
         separator(),
         entry("Esci", "", Item::Quit),
     ]

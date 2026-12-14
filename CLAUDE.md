@@ -18,8 +18,10 @@ piccolo Zed/Lapce). Si lavora per milestone.
   nucleo, `isIncomplete`, snippet con tab stop, import automatici, multi-cursore),
   formattazione (Shift+Alt+F e al salvataggio), riferimenti (Shift+F12), rename (F2,
   anche su file non aperti), signature help.
-- Da fare: code action, semantic tokens, inlay hint, debug (DAP) · M5: split, albero
-  dei file, terminale integrato, git gutter, temi.
+- **M5a (in corso):** configurazione TOML (globale + progetto), temi, command palette,
+  albero dei file, file watcher, ricerca nel progetto.
+- Da fare: code action, semantic tokens, inlay hint, debug (DAP) · M5b: split,
+  terminale integrato, integrazione git.
 
 ## Comandi
 
@@ -89,6 +91,10 @@ crates/lsp   (editor-lsp) lsp-types 0.97, serde_json, tokio (runtime proprio)
   bin/fake-lsp.rs server finto per i test (e per provare l'app a mano): anche
                   completamento, firma, formattazione, riferimenti, rename
   tests/process.rs  test con il server finto come processo
+crates/config (editor-config) serde, toml 1, directories; nessuna dipendenza di UI
+  config.rs       Config tipizzata con default (editor, languages, files, keys)
+  load.rs         lettura, validazione per file, merge globale + progetto, ConfigError
+  keys.rs         combinazioni di tasti: Binding, Chord, parsing e Display
 crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
                   picker, chiusure, dialoghi), Message, update/view, subscription
@@ -116,6 +122,8 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   references.rs   riferimenti (Shift+F12) nell'elenco di posizioni
   rename.rs       rename (F2): campo in linea, WorkspaceEdit su più file
   signature.rs    signature help: popup con il parametro attivo
+  settings.rs     configurazione nell'app: caricamento, rientro per documento,
+                  server da config, "Apri impostazioni" (con file di esempio)
 ```
 
 ## Core
@@ -309,6 +317,30 @@ crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore
   aperti dopo.
 - `SetCursor` (click) riduce la selezione a un solo range e aggancia la posizione al
   confine di grafema.
+
+## Configurazione (`crates/config`, `app/src/settings.rs`)
+- File: globale in `ProjectDirs::config_dir()` (`%APPDATA%\editor\config\config.toml`
+  su Windows, `~/.config/editor/` su Linux), di progetto `.editor/config.toml` nella
+  radice. Il nome è `editor_config::APP_NAME` (un solo punto).
+- Ogni file è validato **da solo** con `toml::from_str::<Config>` (così l'errore ha
+  file, riga, colonna, la riga incriminata e il campo: `deny_unknown_fields`, i range
+  con `deserialize_with`, le combinazioni di tasti parsate in deserializzazione). Un
+  file con errori è ignorato per intero; poi le tabelle TOML valide si uniscono
+  (tabelle chiave per chiave, array sostituiti: il progetto vince) e si deserializza
+  il risultato. Errori → modale all'avvio e su stderr.
+- Rientro (`indent::Prefs`, `Document::set_prefs`): `.editorconfig` > testo (se
+  `detect_indentation` e ci sono righe rientrate) > `[languages.x]` > `[editor]`.
+  `App::sync_prefs` li ricalcola per (generazione della config, percorso).
+- `format_on_save`: linguaggio > editor > default (solo Rust). Server LSP:
+  `[languages.x] lsp = { command, args }` messi **prima** dei default
+  (`servers::defaults()`, ora `ServerConfig` di proprietà in `Arc`); i server già
+  avviati con la stessa configurazione restano (`Manager::set_registry`).
+- Font: `widget::Font` passato a `EditorView::font`; se cambia, il widget rifà il
+  `TextStyle` e svuota la `LineCache`. Una famiglia non installata ricade sui
+  preferiti.
+- Menu File → "Impostazioni"/"Impostazioni del progetto": apre il file, creandolo
+  con `settings::EXAMPLE` (tutto commentato; un test verifica che resti valido
+  anche scommentato).
 
 ## Syntax (`crates/syntax`)
 
