@@ -241,7 +241,7 @@ impl App {
         Self {
             ws,
             clipboard: arboard::Clipboard::new()
-                .inspect_err(|e| eprintln!("editor: appunti non disponibili: {e}"))
+                .inspect_err(|e| eprintln!("krustycode: appunti non disponibili: {e}"))
                 .ok(),
             search: None,
             picker: None,
@@ -1015,7 +1015,7 @@ impl App {
         match clipboard.set_text(text) {
             Ok(()) => true,
             Err(e) => {
-                eprintln!("editor: appunti non disponibili: {e}");
+                eprintln!("krustycode: appunti non disponibili: {e}");
                 false
             }
         }
@@ -1083,7 +1083,7 @@ impl App {
             .ws
             .get(id)
             .map_or_else(String::new, |d| d.buffer().display_name());
-        eprintln!("editor: impossibile salvare {name}: {e}");
+        eprintln!("krustycode: impossibile salvare {name}: {e}");
         self.modal = Some(Modal::Error {
             title: format!("Impossibile salvare {name}"),
             details: e.to_string(),
@@ -1324,13 +1324,15 @@ impl App {
     fn title(&self) -> String {
         let doc = self.doc();
         let dirty = if doc.is_modified() { " ●" } else { "" };
-        // The workspace folder, like other editors ("main.rs — editor").
-        let root = self
-            .ws
-            .root()
-            .file_name()
-            .map_or_else(|| "editor".to_owned(), |n| n.to_string_lossy().into_owned());
-        format!("{}{dirty} — {root}", doc.buffer().display_name())
+        // The workspace folder, like other editors ("main.rs — progetto — KrustyCode").
+        match self.ws.root().file_name() {
+            Some(root) => format!(
+                "{}{dirty} — {} — {APP_TITLE}",
+                doc.buffer().display_name(),
+                root.to_string_lossy()
+            ),
+            None => format!("{}{dirty} — {APP_TITLE}", doc.buffer().display_name()),
+        }
     }
 }
 
@@ -1365,6 +1367,17 @@ fn global_event(event: Event, status: event::Status, _window: window::Id) -> Opt
     }
 }
 
+/// The application's name, in the window title.
+const APP_TITLE: &str = "KrustyCode";
+
+/// The window icon: 64×64 RGBA, made from `assets/icon.png`.
+fn window_icon() -> Option<window::Icon> {
+    const RGBA: &[u8] = include_bytes!("../assets/window.rgba");
+    window::icon::from_rgba(RGBA.to_vec(), 64, 64)
+        .inspect_err(|e| eprintln!("krustycode: icona non valida: {e}"))
+        .ok()
+}
+
 /// The workspace for the command line: `editor <folder>`, `editor <file>`
 /// (rooted at its git repository or folder) or `editor` (current folder).
 fn workspace_from_args() -> Result<Workspace, String> {
@@ -1384,7 +1397,7 @@ fn main() -> ExitCode {
     let ws = match workspace_from_args() {
         Ok(ws) => ws,
         Err(e) => {
-            eprintln!("editor: {e}");
+            eprintln!("krustycode: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -1406,15 +1419,19 @@ fn main() -> ExitCode {
     .title(App::title)
     .subscription(App::subscription)
     .theme(|app: &App| app.theme.iced.clone())
-    .window_size((1000.0, 720.0))
-    // The close button asks about unsaved changes first.
-    .exit_on_close_request(false)
+    .window(window::Settings {
+        size: iced::Size::new(1000.0, 720.0),
+        icon: window_icon(),
+        // The close button asks about unsaved changes first.
+        exit_on_close_request: false,
+        ..window::Settings::default()
+    })
     .run();
 
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("editor: {e}");
+            eprintln!("krustycode: {e}");
             ExitCode::FAILURE
         }
     }

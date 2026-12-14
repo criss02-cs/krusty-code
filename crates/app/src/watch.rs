@@ -86,7 +86,7 @@ impl App {
                 self.watch.watcher = Some(w);
                 self.watch.global = !extra.is_empty();
             }
-            Err(e) => eprintln!("editor: file watcher non disponibile: {e}"),
+            Err(e) => eprintln!("krustycode: file watcher non disponibile: {e}"),
         }
     }
 
@@ -193,7 +193,7 @@ impl App {
                     self.watch.conflicts.push((id, hash));
                 }
                 Ok(DiskChange::Unchanged | DiskChange::Reloaded | DiskChange::Deleted) => {}
-                Err(e) => eprintln!("editor: rilettura non riuscita: {e}"),
+                Err(e) => eprintln!("krustycode: rilettura non riuscita: {e}"),
             }
         }
     }

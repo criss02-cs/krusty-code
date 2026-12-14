@@ -164,7 +164,7 @@ impl App {
         }
         if !errors.is_empty() {
             for e in &errors {
-                eprintln!("editor: {e}");
+                eprintln!("krustycode: {e}");
             }
             self.modal = Some(Modal::Error {
                 title: "Errori nella configurazione".to_owned(),

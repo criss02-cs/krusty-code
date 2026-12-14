@@ -1,6 +1,6 @@
-# editor
+# editor (KrustyCode)
 
-Editor di codice in Rust con GUI, da usare ogni giorno (obiettivo a lungo termine: un
+**KrustyCode**: editor di codice in Rust con GUI, da usare ogni giorno (obiettivo a lungo termine: un
 piccolo Zed/Lapce). Si lavora per milestone.
 
 - **M1 (fatto):** un buffer, un cursore lato UI: apertura da riga di comando, rendering
@@ -31,16 +31,16 @@ piccolo Zed/Lapce). Si lavora per milestone.
 cargo run -p editor -- <file>           # file; radice = repo git che lo contiene o la sua cartella
 cargo run -p editor -- <cartella>       # workspace con quella radice; senza argomenti: cartella corrente
 cargo run --release -p editor-syntax --example timings   # tempi di parse/highlight su ~12.000 righe
-cargo build --release -p editor         # target\release\editor.exe (niente console)
+cargo build --release -p editor         # target\release\krustycode.exe (niente console)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 $env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # traffico JSON-RPC su file
 ```
 
-- `cargo test`/`cargo clippy` **non** aggiornano `target\debug\editor.exe`: prima di
+- `cargo test`/`cargo clippy` **non** aggiornano `target\debug\krustycode.exe`: prima di
   provare l'app a mano serve `cargo build -p editor` (o `cargo run`).
-- Su Windows un `editor.exe` in esecuzione blocca la ricompilazione di quel profilo
+- Su Windows un `krustycode.exe` in esecuzione blocca la ricompilazione di quel profilo
   ("failed to remove file"): va chiuso prima.
 - In dev le dipendenze sono compilate con `opt-level = 2` (`Cargo.toml` del workspace),
   altrimenti lo shaping di cosmic-text è troppo lento anche per l'uso normale.
@@ -108,7 +108,10 @@ crates/project (editor-project) ignore, notify-debouncer-full; nessuna dipendenz
                   file temporanei dei salvataggi)
   search.rs       ricerca nei file: overrides (include/escludi), search (ignore
                   parallelo + grep-searcher + Searcher del core), MAX_MATCHES
-crates/app   (editor, bin) iced 0.14, arboard, rfd, nucleo, ignore, trash
+crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore, trash
+  build.rs        su Windows icona e nome del prodotto nell'exe (winresource, rc.exe)
+  assets/         icon.png (512), krustycode.ico (PNG 16..256), window.rgba (64×64
+                  RGBA grezzo per l'icona della finestra, senza il crate `image`)
   main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
                   picker, chiusure, dialoghi), Message, update/view, subscription
   commands.rs     registro dei comandi: Cmd, id, etichetta, ambito, tasti di default
@@ -912,6 +915,11 @@ iced non permette.
   (finivano uno sopra l'altro).
 
 ### Varie
+- Nome e icona: il pacchetto resta `editor` (`cargo run -p editor`), l'eseguibile è
+  `krustycode`, il titolo "file — cartella — KrustyCode". Le icone vengono da
+  un'immagine 1024×1024 ritagliata sul riquadro arrotondato (angoli trasparenti);
+  rigenerarle = rifare i tre file di `assets/`. La cartella della configurazione
+  resta `editor` (`APP_NAME`: `%APPDATA%\editor`, `.editor/` nel progetto).
 - `arboard` senza feature di default (solo testo, niente crate `image`). Su Linux
   quindi niente `wayland-data-control`: funziona via X11/XWayland.
 - Release su Windows: `windows_subsystem = "windows"` (niente console). In debug la

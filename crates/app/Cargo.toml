@@ -3,6 +3,11 @@ name = "editor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "KrustyCode, un editor di codice"
+
+[[bin]]
+name = "krustycode"
+path = "src/main.rs"
 
 [dependencies]
 arboard = { version = "3.7.0", default-features = false } # solo testo: niente supporto immagini
@@ -20,6 +25,10 @@ serde_json = "1.0.157"
 tokio = { version = "1.54.2", default-features = false, features = ["sync"] }
 toml_edit = "0.25"
 trash = "5"
+
+# Icon and version info of the .exe (rc.exe of the Windows SDK).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [lints]
 workspace = true

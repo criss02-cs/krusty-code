@@ -504,7 +504,7 @@ impl App {
                 if let Some(clipboard) = &mut self.clipboard
                     && let Err(e) = clipboard.set_text(text)
                 {
-                    eprintln!("editor: appunti non disponibili: {e}");
+                    eprintln!("krustycode: appunti non disponibili: {e}");
                 }
                 Task::none()
             }
