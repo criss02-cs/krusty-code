@@ -119,6 +119,14 @@ impl SearchBar {
     }
 
     /// The searcher to highlight with, if the query is valid and not empty.
+    /// Every match of `doc`, if counted for its current text.
+    pub fn matches(&self, doc: &Document) -> &[Match] {
+        match &self.count {
+            Count::Done { revision, matches } if *revision == doc.revision() => matches,
+            _ => &[],
+        }
+    }
+
     pub fn searcher(&self) -> Option<&Searcher> {
         self.searcher.as_ref().ok().filter(|s| !s.is_empty())
     }

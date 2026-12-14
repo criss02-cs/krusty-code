@@ -1213,6 +1213,7 @@ impl App {
             .popups(popups)
             .center(self.center)
             .search(searcher)
+            .search_marks(self.search.as_ref().map_or(&[][..], |bar| bar.matches(doc)))
             .diagnostics(self.diagnostics.of(self.ws.active_id()))
             .font(&self.settings.font)
             .keymap(&self.keymap, self.chord.is_some())

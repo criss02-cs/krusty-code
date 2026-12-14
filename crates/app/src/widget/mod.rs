@@ -112,6 +112,8 @@ pub struct EditorView<'a, Message> {
     chord_pending: bool,
     /// Chars shown as a link (Ctrl over a symbol with a definition).
     link: Option<(usize, usize)>,
+    /// Every match of the search, sorted, marked on the scrollbar.
+    search_marks: &'a [(usize, usize)],
 }
 
 impl<'a, Message> EditorView<'a, Message> {
@@ -151,6 +153,11 @@ impl<'a, Message> EditorView<'a, Message> {
         self
     }
 
+    pub fn search_marks(mut self, matches: &'a [(usize, usize)]) -> Self {
+        self.search_marks = matches;
+        self
+    }
+
     pub fn link(mut self, range: Option<(usize, usize)>) -> Self {
         self.link = range;
         self
@@ -184,6 +191,7 @@ pub fn editor_view<'a, Message>(
         keymap: None,
         chord_pending: false,
         link: None,
+        search_marks: &[],
     }
 }
 
@@ -259,8 +267,9 @@ struct State {
     centered: u64,
     /// The char last sent with `Pointer::Link` (`None`: no link asked).
     link_pos: Option<usize>,
-    /// Dragging the scrollbar's thumb, grabbed this far below its top.
-    thumb_grab: Option<f32>,
+    /// Dragging a scrollbar's thumb (vertical or not), grabbed this far
+    /// from its start.
+    thumb_grab: Option<(bool, f32)>,
     /// The mouse is over the scrollbar (drawn brighter).
     over_scrollbar: bool,
 }
@@ -294,10 +303,77 @@ impl Default for State {
 }
 
 /// Aree del widget: gutter dei numeri di riga e area del testo.
+#[derive(Debug, Clone, Copy)]
 struct Scrollbar {
     track: Rectangle,
     thumb: Rectangle,
-    max_y: f32,
+    /// The largest scroll on this axis.
+    max: f32,
+    vertical: bool,
+}
+
+impl Scrollbar {
+    /// `view`: the visible length of the content; `max`: the largest scroll.
+    fn new(track: Rectangle, view: f32, max: f32, scroll: f32, vertical: bool) -> Self {
+        let len = if vertical { track.height } else { track.width };
+        let thumb_len = (len * view / (max + view)).clamp(THUMB_MIN.min(len), len);
+        let at = (len - thumb_len) * (scroll / max).clamp(0.0, 1.0);
+        let thumb = if vertical {
+            Rectangle {
+                y: track.y + at,
+                height: thumb_len,
+                ..track
+            }
+        } else {
+            Rectangle {
+                x: track.x + at,
+                width: thumb_len,
+                ..track
+            }
+        };
+        Self {
+            track,
+            thumb,
+            max,
+            vertical,
+        }
+    }
+
+    /// The coordinate of `p` along the bar.
+    fn along(&self, p: Point) -> f32 {
+        if self.vertical { p.y } else { p.x }
+    }
+
+    fn thumb_start(&self) -> f32 {
+        if self.vertical {
+            self.thumb.y
+        } else {
+            self.thumb.x
+        }
+    }
+
+    fn thumb_len(&self) -> f32 {
+        if self.vertical {
+            self.thumb.height
+        } else {
+            self.thumb.width
+        }
+    }
+
+    /// The scroll that puts the thumb's start at `at`.
+    fn scroll_for(&self, at: f32) -> f32 {
+        let (start, len) = if self.vertical {
+            (self.track.y, self.track.height)
+        } else {
+            (self.track.x, self.track.width)
+        };
+        let travel = len - self.thumb_len();
+        if travel > 0.0 {
+            ((at - start) / travel).clamp(0.0, 1.0) * self.max
+        } else {
+            0.0
+        }
+    }
 }
 
 struct Geometry {
@@ -457,67 +533,84 @@ impl State {
             .then(|| Point::new(x.clamp(geo.text.x, geo.text.x + geo.text.width), y))
     }
 
-    /// Keeps the scroll inside the content. Horizontally the limit is the
-    /// widest visible line: measuring every line of a large file is too costly.
-    /// The vertical scrollbar, when the document is taller than the view
-    /// (or scrolled).
-    fn scrollbar(&self, doc: &Document, bounds: Rectangle) -> Option<Scrollbar> {
-        let style = self.style()?;
+    /// Width of the widest visible line plus the margin: how far the text
+    /// reaches horizontally (measuring every line of a large file would
+    /// cost too much).
+    fn content_width(&self, doc: &Document, bounds: Rectangle) -> f32 {
+        let Some(style) = self.style() else {
+            return 0.0;
+        };
+        let rope = doc.rope();
+        let mut fonts = lock_fonts();
+        let mut cache = self.cache.borrow_mut();
+        let widest = self
+            .visible_lines(bounds.height, rope.len_lines())
+            .map(|line| cache.get(fonts.raw(), style, &line_text(rope, line)).width)
+            .fold(0.0, f32::max);
+        widest + SCROLL_MARGIN_COLS * style.char_width
+    }
+
+    /// The vertical scrollbar when the document is taller than the view, and
+    /// the horizontal one when the visible lines are wider than it (or the
+    /// view is already scrolled that way).
+    fn scrollbars(&self, doc: &Document, bounds: Rectangle) -> [Option<Scrollbar>; 2] {
+        let Some(style) = self.style() else {
+            return [None, None];
+        };
         let lines = doc.rope().len_lines();
-        let height = bounds.height;
         let max_y = lines.saturating_sub(1) as f32 * style.line_height;
-        if (lines as f32 * style.line_height <= height && self.scroll.y <= 0.0)
-            || max_y <= 0.0
-            || height < THUMB_MIN
-        {
-            return None;
-        }
-        let track = Rectangle {
-            x: bounds.x + bounds.width - SCROLLBAR_WIDTH,
-            width: SCROLLBAR_WIDTH,
-            ..bounds
-        };
-        // The content is max_y + one view: the last line can reach the top.
-        let thumb_h = (height * height / (max_y + height)).clamp(THUMB_MIN, height);
-        let travel = height - thumb_h;
-        let thumb_y = track.y + travel * (self.scroll.y / max_y).clamp(0.0, 1.0);
-        Some(Scrollbar {
-            track,
-            thumb: Rectangle {
-                y: thumb_y,
-                height: thumb_h,
-                ..track
-            },
-            max_y,
-        })
+        let tall = lines as f32 * style.line_height > bounds.height || self.scroll.y > 0.0;
+        let vertical = (tall && max_y > 0.0 && bounds.height >= THUMB_MIN).then(|| {
+            let track = Rectangle {
+                x: bounds.x + bounds.width - SCROLLBAR_WIDTH,
+                width: SCROLLBAR_WIDTH,
+                ..bounds
+            };
+            // The content is max_y + one view: the last line can reach the top.
+            Scrollbar::new(track, bounds.height, max_y, self.scroll.y, true)
+        });
+        let text = Geometry::new(bounds, style, lines).text;
+        let max_x = (self.content_width(doc, bounds) - text.width)
+            .max(0.0)
+            .max(self.scroll.x);
+        let width = text.width - vertical.as_ref().map_or(0.0, |_| SCROLLBAR_WIDTH);
+        let horizontal = (max_x > 0.0 && width >= THUMB_MIN).then(|| {
+            let track = Rectangle {
+                y: bounds.y + bounds.height - SCROLLBAR_WIDTH,
+                height: SCROLLBAR_WIDTH,
+                width,
+                ..text
+            };
+            Scrollbar::new(track, text.width, max_x, self.scroll.x, false)
+        });
+        [vertical, horizontal]
     }
 
-    /// Scrolls so that the thumb's top is at `y`.
-    fn scroll_thumb_to(&mut self, bar: &Scrollbar, y: f32) {
-        let travel = bar.track.height - bar.thumb.height;
-        let ratio = if travel > 0.0 {
-            ((y - bar.track.y) / travel).clamp(0.0, 1.0)
+    fn set_scroll(&mut self, bar: &Scrollbar, value: f32) {
+        if bar.vertical {
+            self.scroll.y = value;
         } else {
-            0.0
-        };
-        self.scroll.y = ratio * bar.max_y;
+            self.scroll.x = value;
+        }
     }
 
+    /// The scrollbar under `point`, if any.
+    fn scrollbar_at(&self, doc: &Document, bounds: Rectangle, point: Point) -> Option<Scrollbar> {
+        self.scrollbars(doc, bounds)
+            .into_iter()
+            .flatten()
+            .find(|b| b.track.contains(point))
+    }
+
+    /// Keeps the scroll inside the content. Horizontally the limit is the
+    /// widest visible line.
     fn clamp_scroll(&mut self, doc: &Document, bounds: Rectangle) {
         let Some(style) = self.style() else { return };
         let rope = doc.rope();
         let geo = Geometry::new(bounds, style, rope.len_lines());
         let max_y = (rope.len_lines().saturating_sub(1)) as f32 * style.line_height;
         let scroll_y = self.scroll.y.clamp(0.0, max_y);
-
-        let widest = {
-            let mut fonts = lock_fonts();
-            let mut cache = self.cache.borrow_mut();
-            self.visible_lines(bounds.height, rope.len_lines())
-                .map(|line| cache.get(fonts.raw(), style, &line_text(rope, line)).width)
-                .fold(0.0, f32::max)
-        };
-        let max_x = (widest + SCROLL_MARGIN_COLS * style.char_width - geo.text.width).max(0.0);
+        let max_x = (self.content_width(doc, bounds) - geo.text.width).max(0.0);
         self.scroll = Vector::new(self.scroll.x.clamp(0.0, max_x), scroll_y);
     }
 
@@ -539,10 +632,12 @@ impl State {
         let geo = Geometry::new(bounds, style, doc.rope().len_lines());
 
         let top = doc.rope().char_to_line(head) as f32 * lh;
+        // The bottom edge stays free: the horizontal scrollbar may be there.
+        let height = (bounds.height - SCROLLBAR_WIDTH).max(lh);
         if top < self.scroll.y {
             self.scroll.y = top;
-        } else if top + lh > self.scroll.y + bounds.height {
-            self.scroll.y = top + lh - bounds.height;
+        } else if top + lh > self.scroll.y + height {
+            self.scroll.y = top + lh - height;
         }
 
         let x = self.caret_x(doc, head);
@@ -839,27 +934,27 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 self.publish(shell, state, action, bounds.height);
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-                if let Some(bar) = state.scrollbar(self.doc, bounds)
-                    && let Some(point) = cursor.position_over(bar.track) =>
+                if let Some(point) = cursor.position_over(bounds)
+                    && let Some(bar) = state.scrollbar_at(self.doc, bounds, point) =>
             {
                 // On the thumb: drag it. On the track: the thumb jumps there
                 // (centered on the click) and can be dragged on.
                 let grab = if bar.thumb.contains(point) {
-                    point.y - bar.thumb.y
+                    bar.along(point) - bar.thumb_start()
                 } else {
-                    let grab = bar.thumb.height / 2.0;
-                    state.scroll_thumb_to(&bar, point.y - grab);
+                    let grab = bar.thumb_len() / 2.0;
+                    state.set_scroll(&bar, bar.scroll_for(bar.along(point) - grab));
                     grab
                 };
-                state.thumb_grab = Some(grab);
+                state.thumb_grab = Some((bar.vertical, grab));
                 shell.capture_event();
                 shell.request_redraw();
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.thumb_grab.is_some() => {
-                if let (Some(grab), Some(bar)) =
-                    (state.thumb_grab, state.scrollbar(self.doc, bounds))
+                if let Some((vertical, grab)) = state.thumb_grab
+                    && let Some(bar) = state.scrollbars(self.doc, bounds)[usize::from(!vertical)]
                 {
-                    state.scroll_thumb_to(&bar, position.y - grab);
+                    state.set_scroll(&bar, bar.scroll_for(bar.along(*position) - grab));
                     state.clamp_scroll(self.doc, bounds);
                     shell.request_redraw();
                 }
@@ -914,9 +1009,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 state.is_dragging = false;
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                let over = state
-                    .scrollbar(self.doc, bounds)
-                    .is_some_and(|b| b.track.contains(*position));
+                let over = state.scrollbar_at(self.doc, bounds, *position).is_some();
                 let text_area = Geometry::new(bounds, style, self.doc.rope().len_lines()).text;
                 if over != state.over_scrollbar {
                     state.over_scrollbar = over;
@@ -982,8 +1075,10 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             return mouse::Interaction::None;
         };
         let geo = Geometry::new(layout.bounds(), style, self.doc.rope().len_lines());
-        let bar = state.scrollbar(self.doc, layout.bounds());
-        if state.thumb_grab.is_some() || bar.is_some_and(|b| cursor.is_over(b.track)) {
+        let over_bar = cursor
+            .position()
+            .is_some_and(|p| state.scrollbar_at(self.doc, layout.bounds(), p).is_some());
+        if state.thumb_grab.is_some() || over_bar {
             mouse::Interaction::Idle
         } else if cursor.is_over(geo.text) && self.on_link(state) {
             mouse::Interaction::Pointer
@@ -1235,20 +1330,37 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         cache.end_frame();
         drop((fonts, cache));
 
-        // The scrollbar, above the text.
-        if let Some(bar) = state.scrollbar(self.doc, bounds) {
-            let active = state.thumb_grab.is_some() || cursor.is_over(bar.track);
+        // The scrollbars, above the text; the vertical one marks the
+        // diagnostics and the search matches of the whole document.
+        let [vertical, horizontal] = state.scrollbars(self.doc, bounds);
+        if let Some(bar) = &vertical {
+            renderer.with_layer(bar.track, |renderer| {
+                self.draw_marks(renderer, bar.track);
+            });
+        }
+        for bar in [vertical, horizontal].into_iter().flatten() {
+            let active = state.thumb_grab.is_some_and(|(v, _)| v == bar.vertical)
+                || cursor.is_over(bar.track);
             renderer.with_layer(bar.track, |renderer| {
                 let mut thumb = color(ui.muted);
                 thumb.a *= if active { 0.6 } else { 0.35 };
                 let inset = if active { 2.0 } else { 3.0 };
+                let bounds = if bar.vertical {
+                    Rectangle {
+                        x: bar.thumb.x + inset,
+                        width: bar.thumb.width - 2.0 * inset,
+                        ..bar.thumb
+                    }
+                } else {
+                    Rectangle {
+                        y: bar.thumb.y + inset,
+                        height: bar.thumb.height - 2.0 * inset,
+                        ..bar.thumb
+                    }
+                };
                 renderer.fill_quad(
                     Quad {
-                        bounds: Rectangle {
-                            x: bar.thumb.x + inset,
-                            width: bar.thumb.width - 2.0 * inset,
-                            ..bar.thumb
-                        },
+                        bounds,
                         border: iced::border::rounded(3.0),
                         ..Quad::default()
                     },
@@ -1260,6 +1372,74 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
 }
 
 impl<Message> EditorView<'_, Message> {
+    /// On the vertical scrollbar's track: search matches on the left,
+    /// diagnostics on the right (the most severe on top), each where its
+    /// line is in the whole document.
+    fn draw_marks(&self, renderer: &mut Renderer, track: Rectangle) {
+        let rope = self.doc.rope();
+        let lines = rope.len_lines().max(1);
+        let height = track.height;
+        let mark_h = (height / lines as f32).clamp(2.0, 6.0);
+        let y_of = |line: usize| {
+            (track.y + line as f32 / lines as f32 * height)
+                .min(track.y + height - mark_h)
+                .round()
+        };
+        let mark = |renderer: &mut Renderer, x: f32, width: f32, line: usize, c: Color| {
+            let bounds = Rectangle::new(
+                Point::new(track.x + x, y_of(line)),
+                Size::new(width, mark_h),
+            );
+            renderer.fill_quad(
+                Quad {
+                    bounds,
+                    ..Quad::default()
+                },
+                c,
+            );
+        };
+        let half = (track.width / 2.0).floor();
+        if !self.search_marks.is_empty() {
+            let mut c = color(self.theme.ui.search_match);
+            c.a = 0.9;
+            // One check per pixel row (or per line, when there are fewer):
+            // a binary search in the sorted matches, whatever their number.
+            let slots = (height as usize).clamp(1, lines);
+            let marks = self.search_marks;
+            for i in 0..slots {
+                let (lo, hi) = (i * lines / slots, (i + 1) * lines / slots);
+                let from = rope.line_to_char(lo.min(rope.len_lines()));
+                let to = if hi >= rope.len_lines() {
+                    usize::MAX
+                } else {
+                    rope.line_to_char(hi)
+                };
+                let k = marks.partition_point(|m| m.0 < from);
+                if marks.get(k).is_some_and(|m| m.0 < to) {
+                    mark(renderer, 1.0, half - 1.0, lo, c);
+                }
+            }
+        }
+        let mut shown: Vec<(Severity, usize)> = self
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity != Severity::Hint)
+            .map(|d| (d.severity, rope.char_to_line(d.start.min(rope.len_chars()))))
+            .collect();
+        // Errors last, so they are drawn over the rest.
+        shown.sort_unstable_by(|a, b| b.cmp(a));
+        shown.dedup();
+        for (severity, line) in shown {
+            mark(
+                renderer,
+                half,
+                track.width - half - 1.0,
+                line,
+                self.theme.severity(severity),
+            );
+        }
+    }
+
     /// Wavy underlines under the diagnostics of the visible lines (hints
     /// only in the tooltip) and, in the gutter, a dot for the most severe
     /// diagnostic starting on each line.
