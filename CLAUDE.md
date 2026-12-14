@@ -653,6 +653,12 @@ iced non permette.
   trascinamento estende con `SetCursor { extend: true }` (e torna a un solo range).
   Alt+click → `AddCursor`, senza trascinamento.
 - PageUp/PageDown spostano anche la vista di una pagina, prima di pubblicare il comando.
+- Scrollbar verticale (`State::scrollbar`): 12 px sopra il bordo destro del testo,
+  solo se il documento è più alto della vista (o è già scorso); il cursore è
+  proporzionale (contenuto = ultima riga in cima + una vista, minimo 24 px),
+  disegnato in un layer sopra il testo con `ui.muted` trasparente, più chiaro
+  sotto il mouse. Trascinarlo scorre; un click sul binario lo centra lì e si può
+  continuare a trascinare. Non sposta il cursore di testo.
 - Rotella: `Lines` × 3 righe (winit su Windows manda 1.0 per tacca), Shift+rotella =
   orizzontale.
 - Scroll verticale fino all'ultima riga in alto; orizzontale fino alla riga **visibile**
@@ -986,7 +992,8 @@ Da fare quando serve (non sono stub nel codice):
 - File non UTF-8 (Latin-1, UTF-16) rifiutati; nessun rilevamento della codifica.
 - La colonna desiderata usa unicode-width (emoji = 2 celle), ma il font può disegnarle
   più strette: su/giù attraverso le emoji può spostarsi di poco.
-- Scroll orizzontale limitato alla riga visibile più larga; nessuna barra di scroll.
+- Scroll orizzontale limitato alla riga visibile più larga; nessuna barra di scroll
+  orizzontale.
 - Trascinando fuori dalla finestra lo scroll avanza solo quando il mouse si muove (niente
   auto-scroll a timer).
 - Righe molto lunghe (file minificati): `line_text` e `visual_col` copiano la riga in una

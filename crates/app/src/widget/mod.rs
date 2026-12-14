@@ -37,6 +37,10 @@ const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const CURSOR_WIDTH: f32 = 2.0;
 /// Colonne di margine lasciate a destra/sinistra del cursore nello scroll.
 const SCROLL_MARGIN_COLS: f32 = 4.0;
+/// Width of the vertical scrollbar, over the right edge of the text.
+const SCROLLBAR_WIDTH: f32 = 12.0;
+/// The thumb never gets shorter than this.
+const THUMB_MIN: f32 = 24.0;
 /// Righe evidenziate in più sopra e sotto la vista: piccoli scroll non
 /// richiedono una nuova query.
 const HIGHLIGHT_MARGIN_LINES: usize = 30;
@@ -255,6 +259,10 @@ struct State {
     centered: u64,
     /// The char last sent with `Pointer::Link` (`None`: no link asked).
     link_pos: Option<usize>,
+    /// Dragging the scrollbar's thumb, grabbed this far below its top.
+    thumb_grab: Option<f32>,
+    /// The mouse is over the scrollbar (drawn brighter).
+    over_scrollbar: bool,
 }
 
 impl Default for State {
@@ -278,12 +286,20 @@ impl Default for State {
             views: HashMap::new(),
             hover: None,
             link_pos: None,
+            thumb_grab: None,
+            over_scrollbar: false,
             centered: 0,
         }
     }
 }
 
 /// Aree del widget: gutter dei numeri di riga e area del testo.
+struct Scrollbar {
+    track: Rectangle,
+    thumb: Rectangle,
+    max_y: f32,
+}
+
 struct Geometry {
     gutter: Rectangle,
     text: Rectangle,
@@ -443,6 +459,50 @@ impl State {
 
     /// Keeps the scroll inside the content. Horizontally the limit is the
     /// widest visible line: measuring every line of a large file is too costly.
+    /// The vertical scrollbar, when the document is taller than the view
+    /// (or scrolled).
+    fn scrollbar(&self, doc: &Document, bounds: Rectangle) -> Option<Scrollbar> {
+        let style = self.style()?;
+        let lines = doc.rope().len_lines();
+        let height = bounds.height;
+        let max_y = lines.saturating_sub(1) as f32 * style.line_height;
+        if (lines as f32 * style.line_height <= height && self.scroll.y <= 0.0)
+            || max_y <= 0.0
+            || height < THUMB_MIN
+        {
+            return None;
+        }
+        let track = Rectangle {
+            x: bounds.x + bounds.width - SCROLLBAR_WIDTH,
+            width: SCROLLBAR_WIDTH,
+            ..bounds
+        };
+        // The content is max_y + one view: the last line can reach the top.
+        let thumb_h = (height * height / (max_y + height)).clamp(THUMB_MIN, height);
+        let travel = height - thumb_h;
+        let thumb_y = track.y + travel * (self.scroll.y / max_y).clamp(0.0, 1.0);
+        Some(Scrollbar {
+            track,
+            thumb: Rectangle {
+                y: thumb_y,
+                height: thumb_h,
+                ..track
+            },
+            max_y,
+        })
+    }
+
+    /// Scrolls so that the thumb's top is at `y`.
+    fn scroll_thumb_to(&mut self, bar: &Scrollbar, y: f32) {
+        let travel = bar.track.height - bar.thumb.height;
+        let ratio = if travel > 0.0 {
+            ((y - bar.track.y) / travel).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.scroll.y = ratio * bar.max_y;
+    }
+
     fn clamp_scroll(&mut self, doc: &Document, bounds: Rectangle) {
         let Some(style) = self.style() else { return };
         let rope = doc.rope();
@@ -778,6 +838,40 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 }
                 self.publish(shell, state, action, bounds.height);
             }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                if let Some(bar) = state.scrollbar(self.doc, bounds)
+                    && let Some(point) = cursor.position_over(bar.track) =>
+            {
+                // On the thumb: drag it. On the track: the thumb jumps there
+                // (centered on the click) and can be dragged on.
+                let grab = if bar.thumb.contains(point) {
+                    point.y - bar.thumb.y
+                } else {
+                    let grab = bar.thumb.height / 2.0;
+                    state.scroll_thumb_to(&bar, point.y - grab);
+                    grab
+                };
+                state.thumb_grab = Some(grab);
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) if state.thumb_grab.is_some() => {
+                if let (Some(grab), Some(bar)) =
+                    (state.thumb_grab, state.scrollbar(self.doc, bounds))
+                {
+                    state.scroll_thumb_to(&bar, position.y - grab);
+                    state.clamp_scroll(self.doc, bounds);
+                    shell.request_redraw();
+                }
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                if state.thumb_grab.is_some() =>
+            {
+                state.thumb_grab = None;
+                shell.capture_event();
+                shell.request_redraw();
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 match cursor.position_over(bounds) {
                     Some(point) => {
@@ -820,7 +914,14 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 state.is_dragging = false;
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                let over = state
+                    .scrollbar(self.doc, bounds)
+                    .is_some_and(|b| b.track.contains(*position));
                 let text_area = Geometry::new(bounds, style, self.doc.rope().len_lines()).text;
+                if over != state.over_scrollbar {
+                    state.over_scrollbar = over;
+                    shell.request_redraw();
+                }
                 self.update_link(state, shell, bounds, cursor);
                 let moved = state
                     .hover
@@ -839,6 +940,10 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 }
             }
             Event::Mouse(mouse::Event::CursorLeft) => {
+                if state.over_scrollbar {
+                    state.over_scrollbar = false;
+                    shell.request_redraw();
+                }
                 self.update_link(state, shell, bounds, mouse::Cursor::Unavailable);
                 if let (false, Some(on_pointer)) = (self.popups.is_empty(), &self.on_pointer) {
                     shell.publish(on_pointer(Pointer::Moved));
@@ -877,7 +982,10 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             return mouse::Interaction::None;
         };
         let geo = Geometry::new(layout.bounds(), style, self.doc.rope().len_lines());
-        if cursor.is_over(geo.text) && self.on_link(state) {
+        let bar = state.scrollbar(self.doc, layout.bounds());
+        if state.thumb_grab.is_some() || bar.is_some_and(|b| cursor.is_over(b.track)) {
+            mouse::Interaction::Idle
+        } else if cursor.is_over(geo.text) && self.on_link(state) {
             mouse::Interaction::Pointer
         } else if cursor.is_over(geo.text) {
             mouse::Interaction::Text
@@ -893,7 +1001,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         _theme: &Theme,
         _style: &renderer::Style,
         layout: Layout<'_>,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_ref::<State>();
@@ -1125,6 +1233,29 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             });
         }
         cache.end_frame();
+        drop((fonts, cache));
+
+        // The scrollbar, above the text.
+        if let Some(bar) = state.scrollbar(self.doc, bounds) {
+            let active = state.thumb_grab.is_some() || cursor.is_over(bar.track);
+            renderer.with_layer(bar.track, |renderer| {
+                let mut thumb = color(ui.muted);
+                thumb.a *= if active { 0.6 } else { 0.35 };
+                let inset = if active { 2.0 } else { 3.0 };
+                renderer.fill_quad(
+                    Quad {
+                        bounds: Rectangle {
+                            x: bar.thumb.x + inset,
+                            width: bar.thumb.width - 2.0 * inset,
+                            ..bar.thumb
+                        },
+                        border: iced::border::rounded(3.0),
+                        ..Quad::default()
+                    },
+                    thumb,
+                );
+            });
+        }
     }
 }
 
