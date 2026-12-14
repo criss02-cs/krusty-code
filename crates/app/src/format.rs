@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use editor_core::indent::{self, Indent};
 use editor_core::{Command, Ctx, DocId, diff};
 use editor_lsp::lsp_types::request::Formatting;
 use editor_lsp::lsp_types::{
@@ -23,7 +24,7 @@ const FORMAT_ON_SAVE: &[&str] = &["Rust"];
 /// Format on save waits at most this long, then saves as it is.
 const SAVE_TIMEOUT: Duration = Duration::from_millis(1500);
 
-/// Indentation sent to the server (the editor's Tab inserts 4 spaces).
+/// Width of a tab sent to the server for documents indented with tabs.
 const TAB_SIZE: u32 = 4;
 
 /// A formatting request waiting for its answer.
@@ -80,6 +81,11 @@ impl App {
         let Some(revision) = self.ws.get(doc).map(|d| d.revision()) else {
             return flush;
         };
+        // The document's own indentation (a project with 2 spaces stays so).
+        let (tab_size, insert_spaces) = match self.ws.get(doc).map(|d| indent::detect(d.rope())) {
+            Some(Indent::Spaces(n)) => (n, true),
+            Some(Indent::Tabs) | None => (TAB_SIZE, false),
+        };
         let Some(manager) = self.lsp.manager() else {
             return flush;
         };
@@ -93,8 +99,8 @@ impl App {
                     uri: target.uri.clone(),
                 },
                 options: FormattingOptions {
-                    tab_size: TAB_SIZE,
-                    insert_spaces: true,
+                    tab_size,
+                    insert_spaces,
                     ..Default::default()
                 },
                 work_done_progress_params: Default::default(),

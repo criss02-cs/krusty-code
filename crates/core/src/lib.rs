@@ -10,6 +10,7 @@ pub mod diff;
 pub mod document;
 pub mod grapheme;
 pub mod history;
+pub mod indent;
 pub mod line_ending;
 pub mod movement;
 pub mod save;

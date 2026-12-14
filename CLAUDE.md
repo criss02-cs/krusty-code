@@ -60,6 +60,7 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
   movement.rs     Movement e move_head (grafemi, parole, righe, pagine), word_at
   snippet.rs      Snippet LSP: testo con i valori di default, tab stop, $0, rientro
   diff.rs         minimize: modifiche ridotte al minimo (diff di righe, poi di char)
+  indent.rs       detect: rientro del documento (tab o N spazi) dal testo
   search.rs       SearchQuery, Searcher: ricerca riga per riga sul rope (regex)
   command.rs      enum Command
   document.rs     Document::execute: unico punto con logica di editing
@@ -659,7 +660,11 @@ iced non permette.
   destra, pannello della documentazione; 10 righe visibili con scroll da tastiera.
 
 ### Formattazione (`format.rs`)
-- Shift+Alt+F → `textDocument/formatting` (4 spazi). Le `TextEdit` sono convertite
+- Shift+Alt+F → `textDocument/formatting` con il rientro **del documento**
+  (`indent::detect`: tab se prevalgono, altrimenti la variazione di rientro più
+  frequente tra righe consecutive, 2..8 spazi; senza righe rientrate 4 spazi).
+  Con un valore fisso typescript-language-server rientrava a 4 un progetto a 2
+  (rustfmt invece ignora queste opzioni e usa la sua configurazione). Le `TextEdit` sono convertite
   con `map_range` dalla versione della richiesta, ridotte con `diff::minimize` e
   applicate con `ReplaceRanges` (una transazione, selezioni mappate). Una risposta
   per un documento cambiato nel frattempo è scartata.
@@ -757,7 +762,8 @@ Da fare quando serve (non sono stub nel codice):
   formattazione al salvataggio è solo per Rust (costante) e non c'è formattazione
   di una selezione; rename senza annullamento unico tra più file (un undo per file);
   l'elenco delle posizioni non scorre fino alla riga selezionata con ↑/↓; con molti
-  riferimenti tutte le anteprime sono costruite subito.
+  riferimenti tutte le anteprime sono costruite subito. Il rientro rilevato vale solo
+  per la formattazione: Tab inserisce sempre 4 spazi; `.editorconfig` non è letto.
 - LSP: nessuna risposta a `workspace/configuration` (null: impostazioni di default
   del server); `applyEdit` rifiutato; documenti fuori dalla radice usano comunque il
   server della radice; nessun file watcher (`didChangeWatchedFiles`); il popup
@@ -838,6 +844,10 @@ Da fare quando serve (non sono stub nel codice):
   un piccolo progetto cargo: firma, riferimenti tra file, rename su `util.rs` non
   aperto, `HashM` → `HashMap<>` con `use std::collections::HashMap;` aggiunto in
   cima, Ctrl+S formattato da rustfmt.
+- M4b con typescript-language-server 4.4.1 (la 6.x vuole Node ≥ 22.22) su un
+  progetto Angular, senza salvare: completamento su `.` con documentazione, firma
+  con parametro opzionale, 13 riferimenti in 7 file, rename di una classe in 7 file
+  (6 aperti in background) senza errori, formattazione che mantiene i 2 spazi.
 - Nei test manuali SendKeys non produce `"` (e Maiusc+2 dà `@`): per inserire testo
   con simboli usare gli appunti e Ctrl+V. Nei campi dei dialoghi di sistema incollare
   i percorsi invece di digitarli (un carattere può andare perso).
