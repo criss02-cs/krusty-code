@@ -25,6 +25,9 @@ piccolo Zed/Lapce). Si lavora per milestone.
 - **M5b (fatto):** split (pannelli annidati con le loro tab, stesso documento in più
   viste), terminale integrato, git (modifiche nel gutter con "Ripristina", colori di
   albero e tab, branch). Commit, push, staging e blame: fuori perimetro, c'è il terminale.
+- **M6 (in corso, branch `m6-solidita`):** solidità, nessuna funzione nuova. Fatto: audit
+  (`docs/audit.md`) e correzioni A2–A6, B1, B3–B6. Da fare: hot exit, backup e recupero
+  dei crash (prima A1, B2, C1, C2), prestazioni, log, pacchetti e CI.
 - Da fare: code action, semantic tokens, inlay hint, debug (DAP).
 
 ## Comandi
@@ -137,6 +140,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   panes.rs        split: griglia dei pannelli (pane_grid), focus, trascinamento tab
   terminal.rs     pannello dei terminali: tab, avvio delle shell, focus, copia/incolla
   ui_test.rs      solo test: l'App vera senza finestra (eventi, focus, screenshot)
+  files_test.rs   solo test: salvare, chiudere, uscire senza perdere lavoro
   git.rs          stato del repository, modifiche dei documenti, popup "Ripristina"
   git/log.rs      elenco dei commit nella vista GIT, con il grafo e i loro file
   git/past.rs     confronto di un file di un commit con il genitore
@@ -213,6 +217,9 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   - **Fallback sul posto** (troncare e riscrivere il file, non atomico) quando il rename
     romperebbe qualcosa: hard link su Unix (`nlink > 1`), oppure proprietario/gruppo
     che non possiamo ripristinare (file di un altro utente in una cartella scrivibile).
+    Prima di troncare si copia il file accanto (o nella cartella temporanea): se la
+    scrittura fallisce il contenuto torna com'era; se non si riesce, l'errore dice dov'è
+    la copia. Senza copia il file non viene toccato.
 - `Selection`: range ordinati e disgiunti, normalizzati in `Selection::new` dopo ogni
   comando: si uniscono i range che si **sovrappongono o si toccano** (anche due
   selezioni non vuote adiacenti) e i cursori nella stessa posizione; resta primario
@@ -278,7 +285,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   nella tab attiva viene sostituito invece di restare.
 - Nuove tab subito dopo quella attiva; chiudendo la tab attiva si attiva quella a
   destra, altrimenti quella a sinistra.
-- `close(id)` → `NeedsConfirmation` se modificato (non chiude); `force_close` scarta.
+- `close(id)` → `NeedsConfirmation` se `Document::needs_saving` (modificato, o file
+  eliminato dal disco: è l'unica copia), e non chiude; `force_close` scarta.
 - `labels()`: nome del file; percorso relativo alla radice (con `/`) se due tab hanno
   lo stesso nome; buffer senza file `untitled`, `untitled-2`... (il numero libero più
   basso).
@@ -560,7 +568,8 @@ iced non permette.
   `update` lascia passare solo i suoi pulsanti, Invio (pulsante evidenziato: Salva,
   OK) ed Esc (Annulla). Scelto al posto delle MessageBox di sistema, che con rfd
   avrebbero Sì/No/Annulla (etichette proprie solo con comctl32 v6 e un manifest) e
-  il tema chiaro.
+  il tema chiaro. Si apre **solo** con `App::show_modal`: se ce n'è già uno il nuovo
+  aspetta in `App::modals` (una domanda sostituita lascerebbe `closing` bloccato).
 - Dialoghi di file (`dialog.rs`): `AsyncFileDialog` di sistema con `set_parent`
   della finestra (`window::latest` + `window::run`). Girano in un altro thread e
   **non disabilitano** la finestra: `App::dialogs` conta quelli aperti e `update`
@@ -699,7 +708,8 @@ iced non permette.
   (campo nella cartella, anche `a/b.rs`), Rinomina (campo al posto della riga,
   anche F2), Elimina (modale, poi `trash::delete`), copia percorso assoluto o
   relativo.
-- Rinomina: `fs::rename` (rifiutato se la destinazione esiste),
+- Rinomina: `fs::rename` (rifiutato se la destinazione esiste, a meno che sia
+  lo stesso file scritto con altre maiuscole: `is_same_entry`),
   `Workspace::rename_path` sposta i documenti aperti sotto il vecchio percorso
   (anche una cartella intera) e i recenti, `sync_lsp` vede il percorso nuovo e fa
   didClose + didOpen; `workspace/didRenameFiles` ai server che lo dichiarano
@@ -726,7 +736,12 @@ iced non permette.
   fuori dalle parti cambiate fermi), poi segnata come salvata.
 - Conflitto: modale "Mantieni la mia" (Esc; l'hash diventa quello noto, non si
   richiede per lo stesso contenuto) / "Ricarica" (Invio, annullabile). I
-  conflitti aspettano in coda finché non ci sono altri modali o dialoghi.
+  conflitti aspettano in coda finché non ci sono altri modali o dialoghi, e prima di
+  chiedere si ricontrolla il disco.
+- **Prima di salvare** `save_now` guarda il disco (`Document::disk_conflict`), perché il
+  watcher può arrivare dopo o non osservare il file: se il contenuto non è quello noto,
+  modale `SaveConflict` con Sovrascrivi / Annulla (Esc) / Ricarica (Invio). Annulla e
+  Ricarica fermano anche la chiusura in corso.
 - Rinominati: le tab seguono il file (`Workspace::rename_path`). Albero: si rilegge
   la cartella. Config globale, di progetto o un tema cambiati → `load_settings`.
   Picker: riscansiona già a ogni apertura.
@@ -751,7 +766,9 @@ iced non permette.
   `RegexMatcher` costruito da `Searcher::pattern()`, solo per trovare le righe
   candidate; le occorrenze vere vengono da `Searcher::find_in_line` (parola intera
   come nella barra, colonne in char). I documenti aperti si cercano nel loro rope
-  (testo non salvato). Si ferma a `MAX_MATCHES` = 10.000 occorrenze; righe oltre
+  (testo non salvato). Il matcher è in modalità CRLF (`$` prima di `\r\n`) e
+  `multi_line`, altrimenti `$` non vale più nei file LF. `Outcome::unreadable` conta file
+  e cartelle non letti (mostrati accanto ai risultati). Si ferma a `MAX_MATCHES` = 10.000 occorrenze; righe oltre
   1000 char tagliate nell'anteprima.
 - Nell'app: un thread per ricerca; i file trovati arrivano su un canale `futures`
   letto con `Task::run(rx.ready_chunks(256))` (un messaggio per gruppo pronto) e
@@ -878,7 +895,8 @@ iced non permette.
   scorrono con la selezione. "Tema…" apre lo stesso elenco con i temi: ↑/↓ e il
   filtro applicano il tema in anteprima, Esc torna a quello di prima, Invio lo
   scrive in `theme` della configurazione globale con `toml_edit` (commenti e resto
-  del file restano; il file nasce dall'esempio se manca).
+  del file restano; il file nasce dall'esempio se manca; se non è leggibile
+  o non è TOML valido, errore e file intatto).
 
 ## LSP (`crates/lsp`)
 
@@ -912,7 +930,14 @@ iced non permette.
   = utf-16).
 - Timer: l'executor di iced non ne ha; `Manager::sleep` e `Manager::timeout` creano
   il timer **dentro** il runtime tokio (`rt.spawn`), altrimenti panic "no reactor".
-- Spegnimento: `shutdown` (timeout 2 s) poi `exit`; il processo ha `kill_on_drop`.
+- Spegnimento: `shutdown` (timeout 2 s) poi `exit`; dopo 1 s (`EXIT_TIMEOUT`) il processo
+  viene ucciso. Il future finisce quando il processo non c'è più.
+- `Server::process` cresce a ogni avvio ed è in ogni `ServerEvent`: gli eventi di un
+  processo già sostituito si ignorano (`Manager::is_stale`).
+- `initialize` ha una scadenza di 60 s (`INIT_TIMEOUT`); le altre richieste no. Dopo un
+  avvio fallito lo stato resta `Failed` con il suo motivo.
+- `Manager::stop_unused(radice)`: i server di altre cartelle si spengono quando non hanno
+  più documenti; quelli della cartella aperta restano.
   Chiudendo la finestra l'app aspetta `shutdown_all` e poi esce.
 
 ### Posizioni e sincronizzazione
@@ -1044,7 +1069,8 @@ iced non permette.
   applicate con `ReplaceRanges` (una transazione, selezioni mappate). Una risposta
   per un documento cambiato nel frattempo è scartata.
 - Al salvataggio (`FORMAT_ON_SAVE`, per ora solo Rust): Ctrl+S formatta e poi salva;
-  dopo `SAVE_TIMEOUT` = 1,5 s, o con un errore, salva com'è. Chiudendo (Salva del
+  dopo `SAVE_TIMEOUT` = 1,5 s, o con un errore, salva com'è. Una richiesta in attesa **per
+  documento** (`format::Waiting`): salvare un altro file non annulla il primo. Chiudendo (Salva del
   modale) non si formatta.
 
 ### Riferimenti e rename
@@ -1163,7 +1189,9 @@ Da fare quando serve (non sono stub nel codice):
   del server); `applyEdit` rifiutato; documenti fuori dalla radice usano comunque il
   server della radice; il popup
   dell'hover non scorre (contenuto lungo tagliato); diagnostiche dei file non aperti
-  ignorate; un server che non risponde a `shutdown` viene ucciso dopo 2 s.
+  ignorate; un server bloccato dopo l'avvio accumula i `didChange` in memoria e "Riavvia"
+  non vale finché risulta in esecuzione; uccidendo un server non si uccidono i processi
+  che ha lanciato (gli shim `.cmd` di npm su Windows).
 - La conversione utf-16 di `from_lsp` legge la riga dal rope: costa O(lunghezza della
   riga) (righe enormi).
 - Errori: apertura e salvataggio dalla UI mostrano un dialogo; gli errori all'avvio
@@ -1173,10 +1201,8 @@ Da fare quando serve (non sono stub nel codice):
   non le unisce.
 - `ReplaceFileW` non accetta percorsi oltre `MAX_PATH` senza prefisso `\\?\`: per
   file con percorsi molto lunghi il salvataggio può fallire (non verificato).
-- **Codice `cfg(unix)` di `save.rs` non verificato**: su questa macchina mancano sia il
-  target Linux (`rustup target add x86_64-unknown-linux-gnu`) sia Rust in WSL, quindi
-  `copy_metadata`/`needs_in_place` Unix e i test `unix_mode_is_preserved` e
-  `hard_links_stay_linked` non sono mai stati compilati né eseguiti.
+- Il codice `cfg(unix)` di `save.rs` è provato dai test su macOS, mai su Linux. La copia di
+  sicurezza della scrittura sul posto resta sul disco dopo un crash, ma nessuno la cerca.
 - File non UTF-8 (Latin-1, UTF-16) rifiutati; nessun rilevamento della codifica.
 - La colonna desiderata usa unicode-width (emoji = 2 celle), ma il font può disegnarle
   più strette: su/giù attraverso le emoji può spostarsi di poco.
@@ -1216,7 +1242,8 @@ Da fare quando serve (non sono stub nel codice):
 - Su Linux alcuni window manager usano Alt+click per spostare le finestre.
 - `find_next` è sincrono: con una query senza risultati su un file molto grande ogni
   tasto nella barra costa una scansione completa (23 ms su 100.000 righe).
-- Testato solo su Windows; macOS e Linux, HiDPI e cambio di DPI non verificati.
+- M1–M4 provati a mano su Windows; da M5 lo sviluppo e i test sono su macOS. Linux e cambio
+  di DPI non verificati.
 - Highlighting: niente injection (Markdown inline, codice nei blocchi, regex, SQL...),
   nessun highlighting per i documenti inattivi finché non si torna su di loro; righe
   enormi (file minificati) costano: l'array dei colori è per byte delle righe visibili.
