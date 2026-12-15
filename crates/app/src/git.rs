@@ -679,7 +679,9 @@ impl App {
             return Task::none();
         };
         let done = compare.syntax.as_ref().is_some_and(|(c, _)| c == commits);
-        let Some(language) = language::for_path(path).filter(|_| !done && !compare.parsing) else {
+        let Some(language) = language::for_path(path)
+            .filter(|_| !done && !compare.parsing && !crate::huge::is_huge(&base.rope))
+        else {
             return Task::none();
         };
         compare.parsing = true;

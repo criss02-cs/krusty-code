@@ -16,6 +16,7 @@ mod frame_times;
 mod git;
 mod goto;
 mod hover;
+mod huge;
 mod keymap;
 mod link;
 mod locations;
@@ -152,6 +153,7 @@ struct App {
     git: git::Git,
     session: session::Session,
     frame_times: frame_times::FrameTimes,
+    huge: huge::Huge,
     /// Everything is saved and the servers are stopping: no more input.
     quitting: bool,
 }
@@ -176,7 +178,7 @@ impl Overlay {
 struct DocSyntax {
     /// The path the language was detected from: "save as" may change it.
     path: Option<PathBuf>,
-    /// None: no known language.
+    /// None: no known language, or a huge file.
     syntax: Option<Syntax>,
 }
 
@@ -320,6 +322,7 @@ impl App {
             git: git::Git::default(),
             session: session::Session::default(),
             frame_times: frame_times::FrameTimes::default(),
+            huge: huge::Huge::default(),
             quitting: false,
         }
     }
@@ -656,6 +659,7 @@ impl App {
     /// screen up to date.
     fn sync_docs(&mut self) -> Task<Message> {
         self.sync_prefs();
+        self.sync_huge();
         self.syntaxes.retain(|id, _| self.ws.get(*id).is_some());
         let ids: Vec<DocId> = self.ws.ids().collect();
         for id in ids {
@@ -678,6 +682,7 @@ impl App {
             self.completion_map(id, &changes);
             self.signature_map(id, &changes);
             self.lsp_changed(id, &changes);
+            self.huge_changed(id, &changes);
         }
         let lsp = self.sync_lsp();
         Task::batch([lsp, self.sync_syntax(), self.sync_git()])
@@ -706,6 +711,7 @@ impl App {
                 // Edits made before this syntax existed are in its first parse.
                 let syntax = path
                     .as_deref()
+                    .filter(|_| !self.huge.contains(id))
                     .and_then(language::for_path)
                     .and_then(Syntax::new);
                 self.syntaxes
@@ -1595,6 +1601,7 @@ impl App {
                 .path()
                 .and_then(language::for_path)
                 .map(|c| c.name),
+            huge: self.huge.contains(self.ws.active_id()),
             line: line + 1,
             column,
             server: self.lsp.status(self.ws.active_id()),

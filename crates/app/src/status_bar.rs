@@ -11,6 +11,8 @@ pub struct Info<'a> {
     /// The git branch (or commit) of the folder.
     pub branch: Option<String>,
     pub language: Option<&'a str>,
+    /// See `huge.rs`.
+    pub huge: bool,
     /// 1-based line and column (in graphemes).
     pub line: usize,
     pub column: usize,
@@ -81,7 +83,11 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
     items = items.push(label(format!("✖ {errors}  ⚠ {warnings}")));
     items = items.push(label(format!("Riga {}, Col {}", info.line, info.column)));
     if let Some(language) = info.language {
-        items = items.push(label(language));
+        items = items.push(if info.huge {
+            label(format!("{language} (file enorme: senza colori e LSP)"))
+        } else {
+            label(language)
+        });
     }
     container(items)
         .padding([2, 10])

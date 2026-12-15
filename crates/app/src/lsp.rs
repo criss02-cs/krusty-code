@@ -103,6 +103,11 @@ impl Lsp {
         }
     }
 
+    /// `sync_lsp` decides again whether the document has a server.
+    pub fn forget(&mut self, id: DocId) {
+        self.paths.remove(&id);
+    }
+
     pub fn manager(&self) -> Option<&Manager> {
         self.manager.as_ref()
     }
@@ -242,7 +247,10 @@ impl App {
                 continue;
             }
             self.lsp.paths.insert(id, path.map(Path::to_path_buf));
-            let language = path.and_then(language::for_path).map(|c| c.name);
+            let language = path
+                .filter(|_| !self.huge.contains(id))
+                .and_then(language::for_path)
+                .map(|c| c.name);
             match (path, language) {
                 (Some(path), Some(language)) => {
                     // No folder open: the file's own project.
