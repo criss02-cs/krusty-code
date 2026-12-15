@@ -973,6 +973,7 @@ name = "editor-project"
 version = "0.1.0"
 dependencies = [
  "editor-core",
+ "grep-matcher",
  "grep-regex",
  "grep-searcher",
  "ignore",

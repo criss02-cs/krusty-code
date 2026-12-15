@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use editor_core::ropey::Rope;
 use editor_core::search::{SearchQuery, Searcher};
+use grep_matcher::LineTerminator;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::sinks::Lossy;
 use grep_searcher::{BinaryDetection, SearcherBuilder};
@@ -134,7 +135,10 @@ pub fn search(
     }
     let matcher = RegexMatcherBuilder::new()
         .case_insensitive(!query.search.case_sensitive)
-        .line_terminator(Some(b'\n'))
+        // `$` also before `\r\n`, as in the editor, whose text has no `\r`.
+        .crlf(true)
+        // The searcher strips only `\r\n` before matching a single line.
+        .multi_line(true)
         .build(searcher.pattern())
         .map_err(|e| e.to_string())?;
     let overrides = overrides(root, &query.include, &query.exclude)?;
@@ -150,6 +154,8 @@ pub fn search(
         .run(|| {
             let mut grep = SearcherBuilder::new()
                 .line_number(true)
+                // Must be the matcher's; lines still end at every `\n`.
+                .line_terminator(LineTerminator::crlf())
                 .binary_detection(BinaryDetection::quit(0))
                 .build();
             let (matcher, searcher) = (&matcher, &searcher);
@@ -288,6 +294,21 @@ mod tests {
 
     fn pairs(list: &[(&str, usize)]) -> Vec<(String, usize)> {
         list.iter().map(|(p, n)| ((*p).to_owned(), *n)).collect()
+    }
+
+    #[test]
+    fn line_anchors_in_crlf_files() {
+        let dir = TempDir::new("crlf");
+        dir.file("dos.txt", "foo\r\nfoo bar\r\n\r\nfoo");
+        dir.file("unix.txt", "foo\nfoo bar\n\nfoo");
+        let regex = |text: &str| {
+            let mut q = query(text, "", "");
+            q.search.regex = true;
+            run(&dir, &q, &HashMap::new())
+        };
+        for (text, n) in [("foo$", 2), ("^foo", 3), ("^foo$", 2), ("o.bar$", 1)] {
+            assert_eq!(regex(text), pairs(&[("dos.txt", n), ("unix.txt", n)]));
+        }
     }
 
     #[test]
