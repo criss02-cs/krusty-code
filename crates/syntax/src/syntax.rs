@@ -7,6 +7,8 @@
 
 use std::cmp::Reverse;
 use std::ops::{ControlFlow, Range};
+use std::sync::LazyLock;
+use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
 use editor_core::ByteEdit;
@@ -47,6 +49,27 @@ pub struct ParseJob {
 pub struct Parsed {
     tree: Option<Tree>,
     pub elapsed: Duration,
+}
+
+/// Frees a tree on another thread: with a big file it takes 20–100 ms.
+fn discard(tree: Tree) {
+    static BIN: LazyLock<Sender<Tree>> = LazyLock::new(|| {
+        let (tx, rx) = channel();
+        // Without the thread `send` gives the tree back: freed right there.
+        let _ = std::thread::Builder::new()
+            .name("syntax-free".to_owned())
+            .spawn(move || rx.into_iter().for_each(drop));
+        tx
+    });
+    let _ = BIN.send(tree);
+}
+
+impl Drop for Syntax {
+    fn drop(&mut self) {
+        if let Some(tree) = self.tree.take() {
+            discard(tree);
+        }
+    }
 }
 
 impl Syntax {
@@ -112,7 +135,7 @@ impl Syntax {
         }
         match parse_rope(&mut self.parser, rope, self.tree.as_ref(), budget) {
             Some(tree) => {
-                self.tree = Some(tree);
+                self.replace_tree(tree);
                 self.dirty = false;
                 self.generation += 1;
                 true
@@ -145,9 +168,15 @@ impl Syntax {
         for edit in &edits {
             tree.edit(edit);
         }
-        self.tree = Some(tree);
+        self.replace_tree(tree);
         self.dirty = edited;
         self.generation += 1;
+    }
+
+    fn replace_tree(&mut self, tree: Tree) {
+        if let Some(old) = self.tree.replace(tree) {
+            discard(old);
+        }
     }
 
     /// The job gave no result (a panic in the grammar): the old tree stays,
