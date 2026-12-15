@@ -26,8 +26,8 @@ piccolo Zed/Lapce). Si lavora per milestone.
   viste), terminale integrato, git (modifiche nel gutter con "Ripristina", colori di
   albero e tab, branch). Commit, push, staging e blame: fuori perimetro, c'è il terminale.
 - **M6 (in corso, branch `m6-solidita`):** solidità, nessuna funzione nuova. Fatto: audit
-  (`docs/audit.md`) e correzioni A2–A6, B1, B3–B6. Da fare: hot exit, backup e recupero
-  dei crash (prima A1, B2, C1, C2), prestazioni, log, pacchetti e CI.
+  (`docs/audit.md`) e correzioni A1–A6, B1–B6, C1, C2; hot exit, backup e recupero dei
+  crash. Da fare: prestazioni, log, pacchetti e CI.
 - Da fare: code action, semantic tokens, inlay hint, debug (DAP).
 
 ## Comandi
@@ -127,12 +127,20 @@ crates/git   (editor-git) gix 0.91 (sola lettura), similar; nessuna dipendenza d
   diff.rs         Hunk: differenze per righe; revert
   log.rs          Log: ultimi commit con branch, tag e colonne del grafo
   commit.rs       CommitFiles: file cambiati da un commit e i loro due testi
+crates/session (editor-session) serde_json; nessuna dipendenza di UI
+  lib.rs          Session (formato di session.json), Snapshot (sessione + testi)
+  store.rs        Store: la cartella di una sessione, con lock; scrittura atomica
+  saver.rs        Saver: il thread che scrive dopo 2 s di inattività (o ogni 10)
 crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore, trash
   build.rs        su Windows icona e nome del prodotto nell'exe (winresource, rc.exe)
   assets/         icon.png (512), krustycode.ico (PNG 16..256), window.rgba (64×64
                   RGBA grezzo per l'icona della finestra, senza il crate `image`)
   main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
                   picker, chiusure, dialoghi), Message, update/view, subscription
+  background.rs   thread con nome: run (None se va in panic), guard, report
+  crash.rs        panic hook: avviso (altri thread) o resoconto e copie (UI)
+  session.rs      istantanea dopo ogni messaggio, ripristino, cambio di cartella
+  mac_menu.rs     macOS: toglie "Quit" dal menu di sistema (Cmd+Q passa dall'app)
   commands.rs     registro dei comandi: Cmd, id, etichetta, ambito, tasti di default
   keymap.rs       Keymap (default + [keys]), chord, risoluzione; modificatore primario
   palette.rs      command palette e scelta del tema (overlay del picker)
@@ -556,7 +564,8 @@ iced non permette.
   quelle senza modifiche e si chiede per la prima modificata: Salva (con Salva con
   nome se non ha file), Non salvare = chiudi, Annulla = ferma tutto. Chiudendo la
   **finestra** (`exit_on_close_request(false)` + `CloseRequested` nella
-  subscription) non si chiude niente finché non si è risposto per tutti: Annulla
+  subscription) si esce senza domande, perché la sessione torna al prossimo avvio (vedi
+  Sessione); solo se le copie non si possono scrivere si chiede, e non si chiude niente finché non si è risposto per tutti: Annulla
   lascia aperte tutte le tab. Poi `iced::exit()`.
 - Menu "File" (`menu.rs`): iced non ha menu nativi (con `muda` servirebbe codice
   `unsafe` per agganciarlo all'HWND), quindi è un overlay disegnato dall'app sotto il
@@ -575,6 +584,35 @@ iced non permette.
   **non disabilitano** la finestra: `App::dialogs` conta quelli aperti e `update`
   scarta l'input dell'utente (non i risultati asincroni) finché sono aperti.
 - Errori di apertura (Ctrl+O, picker) e di salvataggio: modale di errore.
+
+### Sessione, copie di sicurezza e crash (`crates/session`, `session.rs`, `crash.rs`)
+- Tutto sta in `editor_config::backup_dir()` (`data_local_dir()/backup`): `sessions/`,
+  `crashes/` (resoconti), `aside/` (sessioni messe da parte). Su macOS è dentro la cartella
+  della configurazione, che è osservata: `watch.rs` scarta quegli eventi.
+- `App::sync_session`, dopo ogni messaggio: se l'istantanea è cambiata va al `Saver`. Contiene
+  tab, pannelli, selezioni, scroll, barra laterale, terminale (non le shell) e il testo
+  (clone del rope) dei documenti con `needs_saving`. Lo scroll è del widget, che lo scrive in
+  `Scrolls` a ogni frame: scorrere soltanto si salva con il messaggio dopo.
+- `session.json` è il punto di conferma: prima le copie nuove, con nomi mai riusati, poi lui,
+  poi si tolgono le vecchie. Un'interruzione lascia la sessione di prima o la nuova, intere.
+- Una sessione per cartella, tenuta con un lock: un secondo editor usa `<nome>-2`, e quando è
+  chiuso i suoi documenti non salvati passano al prossimo che apre la cartella.
+- **Uscire non chiede niente** se `flush_session` riesce; altrimenti la domanda di sempre. Da
+  lì `App::quitting` scarta l'input. Chiudere una tab chiede ancora.
+- Ripristino (`App::restore`): il file della riga di comando resta davanti. Un documento
+  recuperato (`Document::recovered`) è modificato e senza undo; se il file è cambiato nel
+  frattempo (`disk_hash`) c'è il solito conflitto.
+- "Apri cartella": i documenti aperti passano nella sessione nuova e quella vecchia tiene solo
+  le tab; una finestra mai toccata prende tutta la sessione, altrimenti solo i suoi testi non
+  salvati.
+- Panic sul thread della UI: resoconto con backtrace, `Saver::crashed` (scrive e lascia il
+  segno `crash`), poi il processo finisce. Il prossimo avvio chiede (`Modal::Restore`) e fino
+  alla risposta non scrive niente; "Mettila da parte" sposta in `aside/`, non cancella. Anche
+  un crash durante il ripristino (segno `restoring`) fa chiedere. Dopo un `kill` o un
+  blackout si ripristina senza chiedere.
+- Panic su un altro thread: l'editor continua, il messaggio va nella barra di stato. I thread
+  si avviano solo con `background::run`/`start`: chi aspetta riceve `None`, mai silenzio.
+- Messaggi all'utente: `App::notice` (barra di stato), o un modale se serve una risposta.
 
 ### Split (`panes.rs`)
 - La disposizione (albero, proporzioni, separatori) è `pane_grid::State<PaneId>`; cosa
@@ -1171,6 +1209,10 @@ dopo `SetForegroundWindow`.
 
 ## TODO e limiti noti
 Da fare quando serve (non sono stub nel codice):
+- Sessione: l'undo non sopravvive al riavvio; non si può disattivare; resoconti e sessioni
+  messe da parte non si cancellano mai; il resoconto non ha i log (arrivano con `tracing`);
+  i file si riaprono tutti prima della finestra. Crash (panic vero, `kill -9`) provati solo
+  su macOS.
 - M4b: Invio non rientra la riga nuova (niente auto-indent), quindi neanche i
   rientri degli snippet su più righe oltre il primo livello; snippet annidati: vale
   l'ultimo; le choice (`${1|a,b|}`) inseriscono la prima senza menu; il popup del
@@ -1195,7 +1237,7 @@ Da fare quando serve (non sono stub nel codice):
 - La conversione utf-16 di `from_lsp` legge la riga dal rope: costa O(lunghezza della
   riga) (righe enormi).
 - Errori: apertura e salvataggio dalla UI mostrano un dialogo; gli errori all'avvio
-  (`editor <file>` non leggibile) e degli appunti vanno ancora solo su stderr.
+  (`editor <file>` non leggibile) vanno ancora solo su stderr.
 - Salva con nome esiste solo per i buffer senza file (Ctrl+S); nessun comando per un
   file che ne ha già uno. Salvare con il nome di un file già aperto in un'altra tab
   non le unisce.

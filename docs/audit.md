@@ -2,9 +2,9 @@
 
 Solo analisi, sul commit `a21fd20`: nessun file di codice è stato cambiato.
 
-**Stato**: A2–A6, B1 e B3–B6 sono stati corretti dopo l'audit, sullo stesso branch. Il testo
+**Stato**: A1–A6, B1–B6, C1 e C2 sono stati corretti dopo l'audit, sullo stesso branch. Il testo
 sotto descrive il codice di prima. Di B1 resta aperto il caso di un server che si blocca dopo
-l'avvio. Aperti: A1, B2, C1, C2, C3, D1, E1.
+l'avvio. Aperti: C3, D1, E1.
 
 **Come leggere le prove**
 - **riprodotto**: un test usa e getta, in una copia del repository, ha mostrato il problema (macOS);
