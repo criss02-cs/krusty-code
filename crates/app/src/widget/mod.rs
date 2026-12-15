@@ -2,6 +2,7 @@
 //! Non contiene logica di editing.
 
 pub mod diff;
+pub mod fold;
 mod layout;
 pub mod terminal;
 

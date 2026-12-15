@@ -153,6 +153,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   search_bar.rs   barra cerca/sostituisci (widget iced normali), conteggio asincrono
   widget/mod.rs   EditorView: widget custom (disegno, input, scroll, IME)
   widget/diff.rs  DiffView: due testi affiancati in sola lettura (confronto di git)
+  widget/fold.rs  Fold: la parte sotto un titolo si apre e chiude con un'animazione
   widget/terminal.rs TerminalView: disegno della griglia, tasti e mouse → TermEvent
   widget/layout.rs TextStyle (font, metriche, shaping colorato), LineLayout, LineCache
   lsp.rs          Lsp: Manager, eventi dei server, progress, messaggi; sync_lsp
@@ -643,7 +644,8 @@ iced non permette.
   quando cambia `(folder, commits, limite)`. Anello = HEAD, ↑ = in nessun branch remoto
   (niente se non ci sono remoti), un'etichetta e `+n`; tooltip con messaggio, data e id.
   `Lanes` assegna le colonne: ogni colonna aspetta un commit, il genitore di uno già visto.
-  Il titolo chiude la sezione. Click su un commit = i suoi file (`CommitFiles`, rispetto al
+  Il titolo chiude la sezione, con un'animazione (`widget/fold.rs`: lo stato è del widget,
+  avanza a ogni `RedrawRequested`, 220 ms). Click su un commit = i suoi file (`CommitFiles`, rispetto al
   **primo** genitore, rinominati con `R` e il percorso vecchio), tenuti finché non si richiude.
 - **File di un commit** (`git/past.rs`): `Compare::past`, lo stesso confronto tra genitore e
   commit, senza frecce. Sta sopra la tab attiva, che è un documento qualsiasi: undo e doppio

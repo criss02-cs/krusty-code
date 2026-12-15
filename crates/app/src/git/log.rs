@@ -613,9 +613,16 @@ mod tests {
         assert!(ui.app.git.history.files(last).is_none());
         ui.click(60.0, y(-1.0));
         assert!(ui.app.git.history.collapsed);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        ui.shot("git-collapsing");
+        std::thread::sleep(std::time::Duration::from_millis(300));
         ui.frame();
         ui.shot("git-collapsed");
-        ui.send(Message::Git(Msg::ToggleCommits));
+        // What is hidden gets no clicks, the title at the bottom does.
+        ui.click(60.0, y(0.0));
+        assert!(!ui.app.git.history.open.contains_key(&last));
+        ui.click(60.0, 687.0);
+        assert!(!ui.app.git.history.collapsed);
 
         // "Mostra altri" reads one more page.
         for i in 0..PAGE {

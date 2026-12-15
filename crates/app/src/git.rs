@@ -23,6 +23,7 @@ use past::{Past, PastDiff};
 
 use crate::theme::{AppTheme, color};
 use crate::widget::diff::{DiffEvent, DiffView, Side};
+use crate::widget::fold::Fold;
 use crate::{App, Message, widget};
 
 const SIZE: u32 = 13;
@@ -219,24 +220,21 @@ impl Git {
         theme: &AppTheme,
     ) -> Element<'a, Msg> {
         let files = self.files_view(root, active, theme);
-        let all = |content| scrollable(content).height(Length::Fill).width(Length::Fill);
+        let all = |content: Element<'a, Msg>| {
+            scrollable(content).height(Length::Fill).width(Length::Fill)
+        };
         if self.history.is_empty() {
             return all(files).into();
         }
-        let title = self.history.title(theme);
-        if self.history.collapsed {
-            return column![all(files), rule::horizontal(1), title].into();
-        }
         let past = self.compare.as_ref().and_then(|c| c.past.as_ref());
-        let commits = scrollable(self.history.view(root, past.map(Past::key), theme))
-            .height(Length::Fill)
-            .width(Length::Fill);
-        column![
-            container(scrollable(files).width(Length::Fill)).max_height(FILES_HEIGHT),
-            rule::horizontal(1),
-            title,
-            commits,
-        ]
+        let commits = self.history.view(root, past.map(Past::key), theme);
+        Fold::new(
+            scrollable(files).width(Length::Fill),
+            column![rule::horizontal(1), self.history.title(theme)],
+            all(commits),
+            !self.history.collapsed,
+            FILES_HEIGHT,
+        )
         .into()
     }
 
