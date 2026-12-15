@@ -242,7 +242,8 @@ impl Client {
         let (id, name, log) = (inner.id, inner.name.clone(), inner.log.clone());
         let process = opts.process;
         let out = inner.out.clone();
-        opts.rt.spawn(async move {
+        let (failed, failed_events) = (weak.clone(), events.clone());
+        let reading = opts.rt.spawn(async move {
             // Dropped at the end of this task, however it ends.
             let _alive = alive;
             let mut reader = FrameReader::new(reader);
@@ -343,6 +344,23 @@ impl Client {
                 process,
                 event: Event::Closed { expected, status },
             });
+        });
+        // The panic of a task is silent: without this the server would look
+        // alive for ever. (Its process is killed: the task owned it.)
+        opts.rt.spawn(async move {
+            if reading.await.is_err_and(|e| e.is_panic()) {
+                if let Some(inner) = failed.upgrade() {
+                    inner.close();
+                }
+                let _ = failed_events.send(ServerEvent {
+                    server: id,
+                    process,
+                    event: Event::Closed {
+                        expected: false,
+                        status: Some("errore interno dell'editor".to_owned()),
+                    },
+                });
+            }
         });
 
         Self { inner }
@@ -511,6 +529,8 @@ fn answer(
     folders: &[WorkspaceFolder],
 ) -> Result<Value, ResponseError> {
     match method {
+        #[cfg(test)]
+        "test/panic" => panic!("prova"),
         // One (null = default) setting per item asked.
         "workspace/configuration" => {
             let n = params
@@ -723,6 +743,24 @@ pub(crate) mod tests {
         // Requests after the end fail at once.
         let (_, late) = client.request_raw("b", Value::Null);
         assert_eq!(late.await, Err(Error::ServerGone));
+    }
+
+    #[tokio::test]
+    async fn a_panic_of_ours_closes_the_connection() {
+        let (client, mut server, mut events) = pair();
+        let (_, waiting) = client.request_raw("a", Value::Null);
+        server
+            .send(json!({ "jsonrpc": "2.0", "id": 1, "method": "test/panic" }))
+            .await;
+        let ev = events.recv().await.unwrap();
+        assert!(matches!(
+            ev.event,
+            Event::Closed {
+                expected: false,
+                status: Some(_)
+            }
+        ));
+        assert_eq!(waiting.await, Err(Error::ServerGone));
     }
 
     #[tokio::test]

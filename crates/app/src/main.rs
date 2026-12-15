@@ -2,8 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+mod background;
 mod commands;
 mod completion;
+mod crash;
 mod diagnostics;
 mod dialog;
 mod file_tree;
@@ -58,7 +60,6 @@ use editor_core::workspace::find_root;
 use editor_core::{Close, Command, DocId, Document, Movement, PaneId, Range, Workspace};
 use editor_project::tree::Tree;
 use editor_syntax::{Parsed, Syntax, language};
-use iced::futures::channel::oneshot;
 use iced::widget::pane_grid::Axis;
 use iced::widget::{column, container, mouse_area, opaque, operation, space, stack};
 use iced::{Element, Event, Subscription, Task, event, keyboard, window};
@@ -238,6 +239,8 @@ enum Message {
     Git(git::Msg),
     /// Changes on disk (file watcher).
     Fs(Vec<editor_project::watcher::FsEvent>),
+    /// Something happened in a thread (see [`background::report`]).
+    Report(String),
     /// The event loop runs.
     Started,
     /// The window's close button.
@@ -354,6 +357,7 @@ impl App {
             | Message::FolderPicked(_)
             | Message::Fs(_)
             | Message::Started
+            | Message::Report(_)
             | Message::SavePicked { .. }
             | Message::Modal(_)
             | Message::Definition(..)
@@ -529,6 +533,10 @@ impl App {
                 Task::none()
             }
             Message::Key(..) | Message::Term(_) => Task::none(),
+            Message::Report(text) => {
+                self.notice = Some(text);
+                Task::none()
+            }
             Message::Started => {
                 #[cfg(target_os = "macos")]
                 mac_menu::remove_quit();
@@ -557,11 +565,11 @@ impl App {
             Message::Modal(choice) => self.modal_choice(choice),
             Message::Parsed(id, result) => {
                 let parsed = result.0.lock().ok().and_then(|mut p| p.take());
-                if let (Some(parsed), Some(Some(syntax))) = (
-                    parsed,
-                    self.syntaxes.get_mut(&id).map(|s| s.syntax.as_mut()),
-                ) {
-                    syntax.finish_job(parsed);
+                if let Some(Some(syntax)) = self.syntaxes.get_mut(&id).map(|s| s.syntax.as_mut()) {
+                    match parsed {
+                        Some(parsed) => syntax.finish_job(parsed),
+                        None => syntax.abandon_job(),
+                    }
                 }
                 Task::none()
             }
@@ -684,13 +692,8 @@ impl App {
             return Task::none();
         }
         let job = syntax.start_job(doc.rope());
-        let (tx, rx) = oneshot::channel();
-        std::thread::spawn(move || {
-            // The receiver is gone only if the app is quitting.
-            let _ = tx.send(job.run());
-        });
-        Task::perform(rx, move |parsed| {
-            Message::Parsed(id, ParseResult(Arc::new(Mutex::new(parsed.ok()))))
+        Task::perform(background::run("parse", move || job.run()), move |parsed| {
+            Message::Parsed(id, ParseResult(Arc::new(Mutex::new(parsed))))
         })
     }
 
@@ -1554,6 +1557,7 @@ impl App {
             event::listen_with(global_event),
             self.lsp.subscription(),
             self.watch.subscription(),
+            background::subscription(),
         ])
     }
 
@@ -1660,6 +1664,7 @@ fn workspace_from_args() -> Result<Workspace, String> {
 }
 
 fn main() -> ExitCode {
+    crash::install();
     let ws = match workspace_from_args() {
         Ok(ws) => ws,
         Err(e) => {

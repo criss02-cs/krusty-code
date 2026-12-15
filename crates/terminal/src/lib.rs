@@ -13,6 +13,7 @@ mod frame;
 mod keys;
 
 use std::io::{self, Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
@@ -97,6 +98,8 @@ pub enum Notice {
     Copy(String),
     /// The shell ended, with this exit code.
     Exit(u32),
+    /// The interpreter panicked: the terminal is not usable any more.
+    Failed,
 }
 
 type Notify = Arc<dyn Fn(Notice) + Send + Sync>;
@@ -218,7 +221,12 @@ impl Terminal {
         })?;
         spawn("terminal-parse", {
             let (term, pending) = (term.clone(), pending.clone());
-            move || parse(&term, &output, &pending, &notify)
+            move || {
+                let run = || parse(&term, &output, &pending, &notify);
+                if catch_unwind(AssertUnwindSafe(run)).is_err() {
+                    notify(Notice::Failed);
+                }
+            }
         })?;
 
         Ok(Self {

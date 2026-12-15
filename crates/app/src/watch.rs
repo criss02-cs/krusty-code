@@ -15,7 +15,7 @@ use iced::futures::StreamExt;
 use iced::futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 use crate::modal::Modal;
-use crate::{App, Message};
+use crate::{App, Message, background};
 
 type Receiver = Arc<Mutex<Option<UnboundedReceiver<Vec<FsEvent>>>>>;
 
@@ -84,7 +84,7 @@ impl App {
         let slot = Arc::downgrade(&self.watch.watcher);
         let root = self.ws.root().map(Path::to_path_buf);
         // Starting reads the whole root: seconds or minutes if it is huge.
-        std::thread::spawn(move || {
+        background::start("watcher", move || {
             let git_dirs = root.as_deref().map(editor_git::git_dirs);
             let git_dirs = git_dirs.unwrap_or_default();
             let watcher = Watcher::new(root.as_deref(), &extra, &git_dirs, move |events| {
@@ -98,7 +98,9 @@ impl App {
                         *slot = Some(w);
                     }
                 }
-                Err(e) => eprintln!("krustycode: file watcher non disponibile: {e}"),
+                Err(e) => background::report(format!(
+                    "Le modifiche fatte da altri programmi non si vedranno: {e}"
+                )),
             }
         });
     }

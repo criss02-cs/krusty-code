@@ -26,7 +26,7 @@ use iced::{Alignment, Element, Font, Length, Padding, Task, Theme, mouse};
 
 use crate::modal::Modal;
 use crate::theme::{AppTheme, color};
-use crate::{App, Message, widget};
+use crate::{App, Message, background, widget};
 
 pub const QUERY_ID: Id = Id::new("project-search");
 /// Lines shown at most (the search itself stops at `MAX_MATCHES`).
@@ -123,12 +123,15 @@ impl ProjectSearch {
         let (tx, rx) = unbounded();
         let root = root.to_path_buf();
         let flag = Arc::clone(&cancel);
-        std::thread::spawn(move || {
+        background::start("search", move || {
             let files = tx.clone();
-            let result = search(&root, &query, &open, &flag, &move |f| {
-                let _ = files.unbounded_send(Item::File(f));
+            let result = background::guard(|| {
+                search(&root, &query, &open, &flag, &move |f| {
+                    let _ = files.unbounded_send(Item::File(f));
+                })
             });
-            let _ = tx.unbounded_send(Item::Done(result));
+            let failed = || Err("ricerca interrotta da un errore interno".to_owned());
+            let _ = tx.unbounded_send(Item::Done(result.unwrap_or_else(failed)));
         });
         let generation = self.generation;
         // What is ready arrives together: one message (and view) per batch.

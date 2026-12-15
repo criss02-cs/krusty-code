@@ -271,6 +271,25 @@ fn background_job_with_edits_meanwhile() {
 }
 
 #[test]
+fn an_abandoned_job_is_not_repeated_until_the_text_changes() {
+    let mut f = Fixture::new("Rust", RUST);
+    f.run(Command::InsertText("// ".into()));
+    drop(f.syntax.start_job(f.doc.rope()));
+    f.syntax.abandon_job();
+    assert!(!f.syntax.needs_parse());
+    f.run(Command::InsertText("x".into()));
+    assert!(f.syntax.needs_parse());
+    f.check();
+    // Changed while the job ran: the new text is tried.
+    f.run(Command::InsertText("y".into()));
+    drop(f.syntax.start_job(f.doc.rope()));
+    f.run(Command::InsertText("z".into()));
+    f.syntax.abandon_job();
+    assert!(f.syntax.needs_parse());
+    f.check();
+}
+
+#[test]
 fn budget_gives_up_and_keeps_the_old_tree() {
     let text = "fn f() { let x = [1, 2, 3]; }\n".repeat(20_000);
     let mut f = Fixture::new("Rust", "");

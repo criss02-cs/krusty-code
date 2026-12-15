@@ -150,6 +150,14 @@ impl Syntax {
         self.generation += 1;
     }
 
+    /// The job gave no result (a panic in the grammar): the old tree stays,
+    /// and the same text is not tried again, only the next one.
+    pub fn abandon_job(&mut self) {
+        self.in_flight = false;
+        self.dirty = !self.since_job.is_empty();
+        self.since_job.clear();
+    }
+
     /// Highlighted spans of each line in `lines`, in bytes from the start of
     /// the line (newline excluded). Only that byte range is queried.
     pub fn highlight_lines(&self, rope: &Rope, lines: Range<usize>) -> Vec<Vec<Span>> {

@@ -14,7 +14,6 @@ use editor_core::ropey::Rope;
 use editor_core::{Command, DocId, Document, PaneId, Range};
 use editor_git::{Against, CommitFiles, Head, Hunk, Oid, Snapshot, Status};
 use editor_syntax::{Syntax, language};
-use iced::futures::channel::oneshot;
 use iced::widget::{
     Column, button, column, container, mouse_area, opaque, row, rule, scrollable, space, text,
 };
@@ -435,11 +434,9 @@ fn background<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
     on_result: impl Fn(Option<T>) -> Msg + Send + 'static,
 ) -> Task<Message> {
-    let (tx, rx) = oneshot::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(f());
-    });
-    Task::perform(rx, move |result| Message::Git(on_result(result.ok())))
+    Task::perform(crate::background::run("git", f), move |result| {
+        Message::Git(on_result(result))
+    })
 }
 
 impl App {

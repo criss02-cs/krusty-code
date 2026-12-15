@@ -299,6 +299,7 @@ impl App {
             Notice::Redraw => {}
             Notice::Title(title) => tab.title = title,
             Notice::Copy(text) => self.copy_text(text),
+            Notice::Failed => return self.terminals.close(id),
             Notice::Exit(code) => {
                 if code != 0 {
                     let name = self.terminal_title(id);

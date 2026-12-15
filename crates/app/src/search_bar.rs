@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use editor_core::search::Match;
 use editor_core::{Command, Document, Range, SearchQuery, Searcher, Selection};
-use iced::futures::channel::oneshot;
 use iced::widget::{Id, button, column, container, row, text, text_input, tooltip};
 use iced::{Alignment, Element, Length, Task, Theme};
+
+use crate::background;
 
 pub const QUERY_ID: Id = Id::new("search-query");
 pub const REPLACE_ID: Id = Id::new("search-replace");
@@ -41,6 +42,8 @@ enum Count {
         revision: u64,
         matches: Arc<Vec<Match>>,
     },
+    /// The count panicked.
+    Failed,
 }
 
 #[derive(Debug)]
@@ -145,16 +148,13 @@ impl SearchBar {
         let rope = doc.rope().clone();
         let revision = doc.revision();
         let current = Arc::clone(&self.current);
-        let (tx, rx) = oneshot::channel();
-        std::thread::spawn(move || {
-            let found = searcher.find_all(&rope, || current.load(Ordering::Relaxed) != generation);
-            // The receiver is gone if the bar was closed: nothing to do.
-            let _ = tx.send(found);
+        let count = background::run("count", move || {
+            searcher.find_all(&rope, || current.load(Ordering::Relaxed) != generation)
         });
-        Task::perform(rx, move |found| Msg::Counted {
+        Task::perform(count, move |found| Msg::Counted {
             generation,
             revision,
-            matches: found.ok().flatten().map(Arc::new),
+            matches: found.flatten().map(Arc::new),
         })
     }
 
@@ -198,10 +198,10 @@ impl SearchBar {
                 revision,
                 matches,
             } => {
-                if let Some(matches) = matches
-                    && generation == self.generation
-                {
-                    self.count = Count::Done { revision, matches };
+                if generation == self.generation {
+                    // Not cancelled (it would be an older one): it failed.
+                    self.count =
+                        matches.map_or(Count::Failed, |matches| Count::Done { revision, matches });
                 }
                 Outcome::none()
             }
@@ -266,6 +266,7 @@ impl SearchBar {
                     Err(_) => format!("{} risultati", matches.len()),
                 }
             }
+            Count::Failed => "conteggio non riuscito".to_owned(),
             _ => "…".to_owned(),
         }
     }

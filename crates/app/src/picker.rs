@@ -13,6 +13,7 @@ use iced::widget::text::Span;
 use iced::widget::{Id, button, column, container, rich_text, text, text_input};
 use iced::{Color, Element, Font, Length, Task, Theme};
 
+use crate::background;
 use crate::theme::{AppTheme, color};
 use ignore::{WalkBuilder, WalkState};
 use nucleo::pattern::{CaseMatching, Normalization};
@@ -80,9 +81,12 @@ impl Picker {
         {
             let injector = nucleo.injector();
             let (root, cancel, done) = (root.to_path_buf(), cancel.clone(), scan_done.clone());
-            std::thread::spawn(move || {
-                scan(&root, &cancel, |rel| {
-                    injector.push(rel, |rel, cols| cols[0] = Utf32String::from(&**rel));
+            background::start("picker", move || {
+                // Even after a panic the scan is over.
+                background::guard(|| {
+                    scan(&root, &cancel, |rel| {
+                        injector.push(rel, |rel, cols| cols[0] = Utf32String::from(&**rel));
+                    })
                 });
                 done.store(true, Ordering::Release);
                 // One more tick, for the "scanning" label.
