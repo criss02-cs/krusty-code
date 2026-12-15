@@ -96,7 +96,7 @@ pub fn markdown_block<'a, Message: 'a>(block: &'a Block, theme: &AppTheme) -> El
                     .collect();
                 rich_text(spans)
                     .size(SIZE)
-                    .font(Font::MONOSPACE)
+                    .font(crate::ui::MONO)
                     .wrapping(Wrapping::None)
                     .into()
             });
@@ -122,9 +122,9 @@ pub fn markdown_block<'a, Message: 'a>(block: &'a Block, theme: &AppTheme) -> El
 /// covers whole words.
 fn piece(p: &Piece, code: Color) -> Span<'_, (), Font> {
     let mut font = if p.code {
-        Font::MONOSPACE
+        crate::ui::MONO
     } else {
-        Font::DEFAULT
+        crate::ui::SANS
     };
     if p.bold {
         font.weight = Weight::Bold;

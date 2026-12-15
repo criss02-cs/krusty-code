@@ -35,7 +35,8 @@ use crate::keymap::{self, Action, Keymap};
 use crate::session::Scrolls;
 use crate::theme::{AppTheme, LINK, color};
 pub use layout::Font;
-use layout::{LineCache, TextStyle, lock_fonts};
+pub use layout::lock_fonts;
+use layout::{LineCache, TextStyle};
 pub use long::LONG_LINE;
 use long::{LongLines, Piece, is_long};
 
@@ -1303,7 +1304,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             ..Quad::default()
         };
         renderer.fill_quad(quad(bounds), color(ui.background));
-        renderer.fill_quad(quad(geo.gutter), color(ui.gutter));
+        renderer.fill_quad(quad(geo.gutter), color(ui.background));
 
         let visible = state.visible_lines(bounds.height, rope.len_lines());
         // Colored layouts first: the geometry lookups below (selections,

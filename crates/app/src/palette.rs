@@ -249,11 +249,14 @@ mod tests {
 
     #[test]
     fn themes_start_on_the_current_one() {
-        let names = vec!["Scuro".to_owned(), "Chiaro".to_owned()];
+        let names = vec!["Carapace".to_owned(), "Chiaro".to_owned()];
         let mut p = Palette::themes(names, "chiaro");
         assert_eq!(p.selected_value(), Some(&Value::Theme("Chiaro".to_owned())));
         p.step(false);
-        assert_eq!(p.selected_value(), Some(&Value::Theme("Scuro".to_owned())));
+        assert_eq!(
+            p.selected_value(),
+            Some(&Value::Theme("Carapace".to_owned()))
+        );
         assert!(p.is_themes());
     }
 }

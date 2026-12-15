@@ -21,14 +21,17 @@ use crate::{App, Message, widget};
 pub const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` davanti a una riga per cambiarla.
 # Il file `.krustycode/config.toml` nella radice di un progetto vince su questo.
 
-# Tema: "Scuro", "Chiaro" o il nome di un tema nella cartella `themes` accanto a
+# Tema: "Carapace", "Chiaro" o il nome di un tema nella cartella `themes` accanto a
 # questo file (un .toml con [ui], [syntax], [diagnostics]; `inherits` per partire
 # da un altro tema).
-# theme = "Scuro"
+# theme = "Carapace"
 
 [editor]
-# font_family = "Cascadia Mono"
-# font_size = 15
+# font_family = "JetBrains Mono"
+# font_size = 13.5
+# line_height = 22
+# Il messaggio di una diagnostica anche alla fine della sua riga.
+# inline_diagnostics = true
 # tab_size = 4
 # insert_spaces = true
 # Il rientro del testo vince su tab_size/insert_spaces (.editorconfig vince su tutto).
@@ -88,6 +91,7 @@ impl Settings {
         self.font = widget::Font {
             family: loaded.config.editor.font_family.clone(),
             size: loaded.config.editor.font_size,
+            line_height: loaded.config.editor.line_height,
         };
         self.config = loaded.config;
         self.generation += 1;
@@ -357,7 +361,7 @@ mod tests {
     #[test]
     fn the_theme_is_written_keeping_the_rest() {
         let text = set_theme(EXAMPLE, "Chiaro").unwrap();
-        assert!(text.contains("# font_size = 15"));
+        assert!(text.contains("# font_size = 13.5"));
         let loaded = editor_config::from_sources(&[(PathBuf::from("x"), text.clone())]);
         assert_eq!(loaded.config.theme, "Chiaro");
         let again = set_theme(&text, "Scuro").unwrap();

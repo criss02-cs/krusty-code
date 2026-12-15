@@ -55,7 +55,7 @@ pub fn view<'a>(
             let (bg, fg) = match (is_active, focused) {
                 (true, true) => (ui.tab_active, ui.foreground),
                 (true, false) => (ui.tab_active, ui.muted),
-                (false, _) => (ui.tab_inactive, ui.muted),
+                (false, _) => (ui.panel, ui.muted),
             };
             container::background(color(bg)).color(color(fg))
         });
@@ -77,6 +77,6 @@ pub fn view<'a>(
     });
     container(row![menu, bar].align_y(iced::Alignment::Center))
         .width(Length::Fill)
-        .style(move |_| container::background(color(ui.tab_bar)).color(color(ui.foreground)))
+        .style(move |_| container::background(color(ui.panel)).color(color(ui.foreground)))
         .into()
 }

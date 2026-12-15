@@ -1,0 +1,107 @@
+# Carapace, il tema scuro integrato (quello di default). Un tema dell'utente può partire
+# da questo con `inherits = "Carapace"` e cambiare solo alcune chiavi.
+name = "Carapace"
+
+[ui]
+# Superfici: abisso, guscio, rilievo.
+window = "#0f1218"
+background = "#171b23"
+panel = "#171b23"
+popup = "#1e232d"
+tab_active = "#232935"
+row_hover = "#ffffff0a"
+row_selected = "#262d39"
+border = "#2a313d"
+pane_border = "#222833"
+popup_border = "#343c4a"
+scrim = "#080a0e9e"
+shadow = "#00000073"
+
+# Testo.
+foreground = "#e7eaf0"
+secondary = "#c3cad6"
+muted = "#9aa3b2"
+separator = "#4a5262"
+
+# Ruggine: solo per ciò che è attivo, mai per uno stato.
+accent = "#e8572a"
+accent_bright = "#ff7a45"
+accent_deep = "#b83e1a"
+accent_veil = "#e8572a24"
+accent_glow = "#e8572a1a"
+on_accent = "#1a0e08"
+
+# Editor. Il gutter è un po' più chiaro di #7c8597: 4,5:1 anche sulla riga corrente.
+line_number = "#838c9e"
+line_number_active = "#e7eaf0"
+current_line = "#ffffff09"
+selection = "#e8572a47"
+search_match = "#f5b94a4d"
+cursor = "#ff7a45"
+bracket = "#9aa3b299"
+link = "#5db4f2"
+
+# Terminale: i 16 colori ANSI e quelli di base.
+[terminal]
+background = "#171b23"
+foreground = "#c3cad6"
+cursor = "#ff7a45"
+selection = "#e8572a47"
+black = "#2a313d"
+red = "#ff5c7a"
+green = "#6fd39b"
+yellow = "#f5b94a"
+blue = "#5db4f2"
+magenta = "#c9a0ff"
+cyan = "#6fcfe0"
+white = "#c3cad6"
+bright_black = "#838c9e"
+bright_red = "#ff8299"
+bright_green = "#a6d38a"
+bright_yellow = "#f5c26b"
+bright_blue = "#8fcbf7"
+bright_magenta = "#dcc2ff"
+bright_cyan = "#9be0ec"
+bright_white = "#e7eaf0"
+
+[git]
+added = "#6fd39b"
+modified = "#f5b94a"
+removed = "#ff5c7a"
+conflict = "#ff5c7a"
+
+[diagnostics]
+error = "#ff5c7a"
+warning = "#f5b94a"
+info = "#5db4f2"
+hint = "#9aa3b2"
+success = "#6fd39b"
+
+# Capture di tree-sitter; un nome mancante usa il genitore (function.method → function).
+# Un valore è un colore oppure { color = "...", italic = true }.
+[syntax]
+attribute = "#ff9e6b"
+boolean = "#c9a0ff"
+comment = { color = "#838c9e", italic = true }
+constant = "#c9a0ff"
+constructor = "#6fcfe0"
+escape = "#c9a0ff"
+function = "#f5c26b"
+"function.macro" = "#ff9e6b"
+keyword = "#ff7a45"
+label = "#ff9e6b"
+number = "#c9a0ff"
+operator = "#9aa3b2"
+property = "#e7eaf0"
+punctuation = "#9aa3b2"
+string = "#a6d38a"
+"string.escape" = "#c9a0ff"
+"string.special.key" = "#6fcfe0"
+tag = "#ff7a45"
+"text.literal" = "#a6d38a"
+"text.reference" = "#6fcfe0"
+"text.title" = "#ff7a45"
+"text.uri" = "#5db4f2"
+type = "#6fcfe0"
+variable = "#e7eaf0"
+"variable.builtin" = "#ff7a45"

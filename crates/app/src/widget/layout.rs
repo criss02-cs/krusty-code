@@ -8,18 +8,6 @@ use iced::advanced::graphics::text::{FontSystem, cosmic_text as ct, font_system}
 
 use crate::theme::SyntaxTheme;
 
-/// Font monospace preferiti, nell'ordine; se nessuno è installato si usa la
-/// famiglia monospace generica di fontdb.
-const PREFERRED_FONTS: &[&str] = &[
-    "Cascadia Mono",
-    "Consolas",
-    "SF Mono",
-    "Menlo",
-    "JetBrains Mono",
-    "DejaVu Sans Mono",
-    "Liberation Mono",
-];
-
 /// Il `FontSystem` condiviso con il renderer di iced: i glifi devono venire
 /// dallo stesso database di font usato per disegnarli.
 pub fn lock_fonts() -> RwLockWriteGuard<'static, FontSystem> {
@@ -28,19 +16,25 @@ pub fn lock_fonts() -> RwLockWriteGuard<'static, FontSystem> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// 22 px for 13.5.
+const LINE_RATIO: f32 = 1.63;
+
 /// The font asked for by the configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Font {
-    /// None (or not installed): the first installed of [`PREFERRED_FONTS`].
+    /// None (or not installed): the font of the app ([`crate::ui::MONO`]).
     pub family: Option<String>,
     pub size: f32,
+    /// None: in proportion to the size.
+    pub line_height: Option<f32>,
 }
 
 impl Default for Font {
     fn default() -> Self {
         Self {
             family: None,
-            size: 15.0,
+            size: 13.5,
+            line_height: None,
         }
     }
 }
@@ -50,7 +44,10 @@ impl Default for Font {
 pub struct TextStyle {
     /// What it was made from: a different one means a new style.
     pub font: Font,
-    family: Option<String>,
+    family: String,
+    /// Without an italic face the shaper would take another family's, with
+    /// cells of another width.
+    italic: bool,
     pub font_size: f32,
     pub line_height: f32,
     /// Larghezza di una cella monospace.
@@ -59,24 +56,27 @@ pub struct TextStyle {
 
 impl TextStyle {
     pub fn new(fonts: &mut ct::FontSystem, font: &Font) -> Self {
-        let installed = |name: &str| {
-            fonts
-                .db()
-                .faces()
-                .any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
+        let has = |name: &str, italic: bool| {
+            fonts.db().faces().any(|f| {
+                (!italic || f.style == ct::Style::Italic)
+                    && f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
+            })
         };
         let family = font
             .family
-            .as_deref()
-            .filter(|name| installed(name))
-            .or_else(|| PREFERRED_FONTS.iter().copied().find(|name| installed(name)))
-            .map(str::to_owned);
+            .clone()
+            .filter(|name| has(name, false))
+            .unwrap_or_else(|| crate::ui::MONO_FAMILY.to_owned());
+        let italic = has(&family, true);
         let font_size = font.size;
         let mut style = Self {
             font: font.clone(),
             family,
+            italic,
             font_size,
-            line_height: (font_size * 1.45).round(),
+            line_height: font
+                .line_height
+                .unwrap_or_else(|| (font_size * LINE_RATIO).round()),
             char_width: font_size * 0.6,
         };
         let probe = style.shape(fonts, "0000000000");
@@ -89,11 +89,7 @@ impl TextStyle {
     }
 
     fn attrs(&self) -> ct::Attrs<'_> {
-        let family = match &self.family {
-            Some(name) => ct::Family::Name(name),
-            None => ct::Family::Monospace,
-        };
-        ct::Attrs::new().family(family)
+        ct::Attrs::new().family(ct::Family::Name(&self.family))
     }
 
     /// Shapes a single line (no wrapping).
@@ -116,7 +112,7 @@ impl TextStyle {
         if bold {
             attrs = attrs.weight(ct::Weight::BOLD);
         }
-        if italic {
+        if italic && self.italic {
             attrs = attrs.style(ct::Style::Italic);
         }
         buffer.set_text(fonts, text, &attrs, ct::Shaping::Advanced, None);
@@ -139,7 +135,7 @@ impl TextStyle {
         let attrs = self.attrs();
         match theme {
             Some(theme) if !spans.is_empty() => {
-                let pieces = colored_pieces(text, spans, theme, &attrs);
+                let pieces = colored_pieces(text, spans, theme, &attrs, self.italic);
                 buffer.set_rich_text(fonts, pieces, &attrs, ct::Shaping::Advanced, None);
             }
             _ => buffer.set_text(fonts, text, &attrs, ct::Shaping::Advanced, None),
@@ -155,6 +151,7 @@ fn colored_pieces<'t, 'a>(
     spans: &[Span],
     theme: &SyntaxTheme,
     attrs: &ct::Attrs<'a>,
+    italics: bool,
 ) -> Vec<(&'t str, ct::Attrs<'a>)> {
     let mut pieces = Vec::with_capacity(spans.len() * 2 + 1);
     let mut at = 0;
@@ -166,10 +163,13 @@ fn colored_pieces<'t, 'a>(
         if at < start {
             pieces.push((&text[at..start], attrs.clone()));
         }
-        let piece_attrs = match theme.color(span.highlight) {
+        let mut piece_attrs = match theme.color(span.highlight) {
             Some(color) => attrs.clone().color(color),
             None => attrs.clone(),
         };
+        if italics && theme.italic(span.highlight) {
+            piece_attrs = piece_attrs.style(ct::Style::Italic);
+        }
         pieces.push((&text[start..end], piece_attrs));
         at = end;
     }

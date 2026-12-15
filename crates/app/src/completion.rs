@@ -20,7 +20,6 @@ use editor_lsp::lsp_types::{
     CompletionResponse, CompletionTextEdit, CompletionTriggerKind, InsertTextFormat,
 };
 use editor_lsp::position::from_lsp;
-use iced::font::Font;
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, button, container, rich_text, row, space, text};
 use iced::{Alignment, Element, Length, Task, Theme};
@@ -271,7 +270,7 @@ impl Session {
                 let content = row![
                     text(icon)
                         .size(13)
-                        .font(Font::MONOSPACE)
+                        .font(crate::ui::MONO)
                         .color(icon_color)
                         .width(14),
                     rich_text(label).size(13).wrapping(Wrapping::None),

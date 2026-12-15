@@ -482,7 +482,7 @@ impl App {
             let (bg, fg) = if i == t.active {
                 (self.theme.terminal.background, ui.foreground)
             } else {
-                (ui.tab_inactive, ui.muted)
+                (ui.panel, ui.muted)
             };
             let label = row![
                 text(self.terminal_title(tab.id)).size(12),
@@ -512,7 +512,7 @@ impl App {
             .align_y(iced::Alignment::Center),
         )
         .width(Length::Fill)
-        .style(move |_| container::background(color(ui.tab_bar)).color(color(ui.muted)));
+        .style(move |_| container::background(color(ui.panel)).color(color(ui.muted)));
         let view = TerminalView {
             frame: t.tabs.get(t.active).map(|tab| &tab.frame),
             size: t.size,
@@ -633,9 +633,9 @@ mod tests {
         wait(&mut ui, "testo", |app| screen(app).contains("uno due tre"));
         // A double click on "due": the panel is at the bottom.
         let cell = ui.app.terminals.size.unwrap().cell;
-        let top = 700.0 - 20.0 - ui.app.terminals.height + 26.0;
-        let y = top + 4.0 + 4.5 * f32::from(cell.1);
-        let x = 243.0 + 8.0 + 5.5 * f32::from(cell.0 + 1);
+        let bounds = ui.bounds(crate::widget::terminal::TERMINAL_ID);
+        let y = bounds.y + 4.0 + 4.5 * f32::from(cell.1);
+        let x = bounds.x + 8.0 + 5.5 * f32::from(cell.0);
         ui.click(x, y);
         ui.click(x, y);
         let tab = ui.app.terminals.current().unwrap();
@@ -656,7 +656,7 @@ mod tests {
         assert_ne!(screen(&ui.app), first);
         // Drag the separator up.
         let rows = ui.app.terminals.size.unwrap().rows;
-        let y = 700.0 - 20.0 - ui.app.terminals.height;
+        let y = ui.bounds(crate::widget::terminal::TERMINAL_ID).y - 40.0;
         ui.move_to(600.0, y - 5.0);
         file_tree::set_cursor(iced::Point::new(600.0, y));
         ui.send(Message::Term(Msg::StartResize));
@@ -692,7 +692,8 @@ mod tests {
         wait(&mut ui, "fondo", |app| screen(app).contains("riga 100"));
         ui.shot("vim");
         // The wheel is vim's: it scrolls its window.
-        ui.move_to(350.0, 560.0);
+        let bounds = ui.bounds(crate::widget::terminal::TERMINAL_ID);
+        ui.move_to(bounds.x + 50.0, bounds.center_y());
         ui.wheel(3.0);
         wait(&mut ui, "rotella", |app| !screen(app).contains("riga 100"));
         ui.type_text(":qa!");

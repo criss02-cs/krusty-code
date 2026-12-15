@@ -548,7 +548,8 @@ mod tests {
         let local: Vec<bool> = commits.iter().map(|c| c.local_only).collect();
         assert_eq!(local, [true, true, false, true, false, false]);
         ui.frame();
-        ui.move_to(60.0, 122.0);
+        let row = ui.find("Ultimo").center();
+        ui.move_to(row.x, row.y);
         ui.frame();
         ui.shot("git-log");
 
@@ -568,16 +569,14 @@ mod tests {
         ui.frame();
         let oid = |app: &App, i: usize| app.git.history.log.commits[i].oid;
         let (last, merge) = (oid(&ui.app, 0), oid(&ui.app, 3));
-        // Below the tabs, the note on the changes and the title.
-        let y = |i: f32| 98.0 + i * ROW;
-        ui.click(60.0, y(0.0));
+        ui.click_on("Cambia c.toml");
         ui.wait("file", |app| app.git.history.files(last).is_some());
         assert_eq!(ui.app.git.history.files(last).unwrap().files.len(), 3);
         ui.send(Message::Git(Msg::ToggleCommit(merge)));
         ui.wait("vuoto", |app| app.git.history.files(merge).is_some());
         ui.frame();
         let pane = ui.app.ws.pane();
-        ui.click(80.0, y(2.0));
+        ui.click_on("c.toml");
         ui.wait("confronto", |app| app.git.compared_hunks().len() == 2);
         assert!(ui.app.comparing(pane).is_some());
         ui.move_to(700.0, 500.0);
@@ -595,7 +594,7 @@ mod tests {
         assert_eq!(ui.app.git.compare.as_ref().unwrap().at, 1);
         assert_eq!(ui.app.doc().rope().to_string(), text);
         // Another file, then Esc: the keyboard follows.
-        ui.click(80.0, y(1.0));
+        ui.click_on("a.txt");
         ui.wait("eliminato", |app| app.git.compared_hunks().len() == 1);
         ui.key(iced::keyboard::key::Named::Escape, Modifiers::empty());
         assert_eq!(ui.app.comparing(pane), None);
@@ -609,9 +608,10 @@ mod tests {
         assert_eq!(ui.app.doc().rope().to_string(), new);
 
         // Closed again, and the whole list by its title.
-        ui.click(60.0, y(0.0));
+        ui.click_on("Cambia c.toml");
         assert!(ui.app.git.history.files(last).is_none());
-        ui.click(60.0, y(-1.0));
+        let row = ui.find("Cambia c.toml").center();
+        ui.click_on("COMMIT");
         assert!(ui.app.git.history.collapsed);
         std::thread::sleep(std::time::Duration::from_millis(60));
         ui.shot("git-collapsing");
@@ -619,9 +619,9 @@ mod tests {
         ui.frame();
         ui.shot("git-collapsed");
         // What is hidden gets no clicks, the title at the bottom does.
-        ui.click(60.0, y(0.0));
+        ui.click(row.x, row.y);
         assert!(!ui.app.git.history.open.contains_key(&last));
-        ui.click(60.0, 687.0);
+        ui.click_on("COMMIT");
         assert!(!ui.app.git.history.collapsed);
 
         // "Mostra altri" reads one more page.

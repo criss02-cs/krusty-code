@@ -118,7 +118,7 @@ impl<T: Clone> List<T> {
                 Span::new(format!("{}:{}", item.label, item.line)),
                 Span::new("  "),
                 Span::new(item.preview.as_str())
-                    .font(Font::MONOSPACE)
+                    .font(crate::ui::MONO)
                     .color(color(theme.ui.muted)),
             ];
             let content = rich_text(spans).size(14);

@@ -93,9 +93,7 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
         .padding([2, 10])
         .width(Length::Fill)
         .clip(true)
-        .style(move |_| {
-            container::background(color(ui.status_bar)).color(color(ui.status_bar_foreground))
-        })
+        .style(move |_| container::background(color(ui.window)).color(color(ui.muted)))
         .into()
 }
 

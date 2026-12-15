@@ -45,6 +45,8 @@ mod swipe;
 mod tabs;
 mod terminal;
 mod theme;
+#[allow(dead_code, unused_imports)] // le viste lo adottano un passo alla volta
+mod ui;
 #[cfg(test)]
 mod ui_test;
 mod watch;
@@ -1777,6 +1779,12 @@ fn main() -> ExitCode {
     .title(App::title)
     .subscription(App::subscription)
     .theme(|app: &App| app.theme.iced.clone())
+    .settings(iced::Settings {
+        fonts: ui::FONTS.iter().map(|f| (*f).into()).collect(),
+        default_font: ui::SANS,
+        default_text_size: iced::Pixels(ui::TEXT),
+        ..iced::Settings::default()
+    })
     .window(window::Settings {
         size: iced::Size::new(1000.0, 720.0),
         icon: window_icon(),

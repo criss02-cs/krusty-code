@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use editor_config::theme::{self as config_theme, Diagnostics, Git, Rgba, Terminal, Ui};
+use editor_config::theme::{
+    self as config_theme, Diagnostics, Git, Rgba, SyntaxStyle, Terminal, Ui,
+};
 use editor_syntax::{Highlight, NAMES};
 use iced::advanced::graphics::text::cosmic_text as ct;
 use iced::theme::{Palette, palette};
@@ -41,7 +43,7 @@ impl AppTheme {
             background: color(ui.background),
             text: color(ui.foreground),
             primary: color(ui.accent),
-            success: color(d.info),
+            success: color(d.success),
             warning: color(d.warning),
             danger: color(d.error),
         };
@@ -75,10 +77,10 @@ impl AppTheme {
     /// The built-in dark theme (also when nothing else can be loaded).
     pub fn dark() -> Self {
         let themes = config_theme::builtin();
-        match config_theme::find(&themes, editor_config::DEFAULT_THEME) {
-            Some(theme) => Self::new(theme, 0),
-            None => Self::new(&fallback(), 0),
-        }
+        #[expect(clippy::expect_used, reason = "built in: a test loads it")]
+        let theme = config_theme::find(&themes, editor_config::DEFAULT_THEME)
+            .expect("the built-in theme is valid");
+        Self::new(theme, 0)
     }
 
     pub fn severity(&self, severity: Severity) -> Color {
@@ -102,77 +104,10 @@ impl AppTheme {
     }
 }
 
-/// Never used in practice: a test checks the built-in themes.
-fn fallback() -> config_theme::Theme {
-    let gray = Rgba([128, 128, 128, 255]);
-    let ui = Ui {
-        background: Rgba([30, 30, 30, 255]),
-        foreground: Rgba([220, 220, 220, 255]),
-        muted: gray,
-        accent: gray,
-        popup: gray,
-        panel: gray,
-        border: gray,
-        tab_bar: gray,
-        tab_active: gray,
-        tab_inactive: gray,
-        status_bar: gray,
-        status_bar_foreground: Rgba([220, 220, 220, 255]),
-        gutter: gray,
-        line_number: gray,
-        line_number_active: gray,
-        current_line: gray,
-        selection: gray,
-        search_match: gray,
-        cursor: gray,
-        bracket: gray,
-        link: gray,
-    };
-    config_theme::Theme {
-        name: editor_config::DEFAULT_THEME.to_owned(),
-        ui,
-        syntax: BTreeMap::new(),
-        diagnostics: Diagnostics {
-            error: gray,
-            warning: gray,
-            info: gray,
-            hint: gray,
-        },
-        git: Git {
-            added: gray,
-            modified: gray,
-            removed: gray,
-            conflict: gray,
-        },
-        terminal: Terminal {
-            background: ui.background,
-            foreground: ui.foreground,
-            cursor: gray,
-            selection: gray,
-            black: gray,
-            red: gray,
-            green: gray,
-            yellow: gray,
-            blue: gray,
-            magenta: gray,
-            cyan: gray,
-            white: gray,
-            bright_black: gray,
-            bright_red: gray,
-            bright_green: gray,
-            bright_yellow: gray,
-            bright_blue: gray,
-            bright_magenta: gray,
-            bright_cyan: gray,
-            bright_white: gray,
-        },
-    }
-}
-
 /// Colore di ogni [`Highlight`], risolto una volta sola.
 #[derive(Debug, Clone)]
 pub struct SyntaxTheme {
-    colors: Vec<Option<ct::Color>>,
+    colors: Vec<Option<(ct::Color, bool)>>,
     /// The color of [`LINK`] (Ctrl over a symbol).
     link: Option<ct::Color>,
 }
@@ -182,7 +117,7 @@ pub struct SyntaxTheme {
 pub const LINK: Highlight = Highlight(u16::MAX);
 
 impl SyntaxTheme {
-    pub fn new(syntax: &BTreeMap<String, Rgba>) -> Self {
+    pub fn new(syntax: &BTreeMap<String, SyntaxStyle>) -> Self {
         let colors = NAMES.iter().map(|name| resolve(syntax, name)).collect();
         Self { colors, link: None }
     }
@@ -197,16 +132,25 @@ impl SyntaxTheme {
         if h == LINK {
             return self.link;
         }
+        self.style(h).map(|(color, _)| color)
+    }
+
+    pub fn italic(&self, h: Highlight) -> bool {
+        self.style(h).is_some_and(|(_, italic)| italic)
+    }
+
+    fn style(&self, h: Highlight) -> Option<(ct::Color, bool)> {
         self.colors.get(usize::from(h.0)).copied().flatten()
     }
 }
 
-/// The color of `name` or of its closest parent.
-fn resolve(theme: &BTreeMap<String, Rgba>, name: &str) -> Option<ct::Color> {
+/// The color of `name` or of its closest parent, and if it is in italics.
+fn resolve(theme: &BTreeMap<String, SyntaxStyle>, name: &str) -> Option<(ct::Color, bool)> {
     let mut name = name;
     loop {
-        if let Some(Rgba([r, g, b, a])) = theme.get(name) {
-            return Some(ct::Color::rgba(*r, *g, *b, *a));
+        if let Some(style) = theme.get(name) {
+            let Rgba([r, g, b, a]) = style.color;
+            return Some((ct::Color::rgba(r, g, b, a), style.italic));
         }
         name = &name[..name.rfind('.')?];
     }
@@ -224,8 +168,8 @@ mod tests {
         assert_eq!(color("type.builtin"), color("type"));
         assert_ne!(color("function.macro"), color("function"));
         assert!(color("keyword").is_some());
-        // Plain variables keep the normal text color.
-        assert_eq!(color("variable"), None);
+        let comment = Highlight::resolve("comment.documentation").expect("known name");
+        assert!(theme.italic(comment));
     }
 
     #[test]

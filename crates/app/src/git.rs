@@ -17,7 +17,7 @@ use editor_syntax::{Syntax, language};
 use iced::widget::{
     Column, button, column, container, mouse_area, opaque, row, rule, scrollable, space, text,
 };
-use iced::{Alignment, Color, Element, Font, Length, Task, Theme, mouse};
+use iced::{Alignment, Color, Element, Length, Task, Theme, mouse};
 use past::{Past, PastDiff};
 
 use crate::theme::{AppTheme, color};
@@ -883,7 +883,7 @@ impl Popup {
                 let mono = |s| {
                     text(s)
                         .size(SIZE)
-                        .font(Font::MONOSPACE)
+                        .font(crate::ui::MONO)
                         .wrapping(text::Wrapping::None)
                 };
                 row![mono(sign.to_owned()).color(tint), mono(s)]
@@ -1054,9 +1054,7 @@ mod tests {
             assert!(ui.app.git.popup.is_some(), "{line}");
             ui.frame();
             if line == 6.5 {
-                // The button, below the line of the change.
-                let (_, top, height) = ui.mark_position();
-                ui.click(493.0, top + 7.0 * height + 20.0);
+                ui.click_on("Ripristina");
             } else {
                 ui.send(Message::Git(Msg::Revert));
             }
@@ -1084,11 +1082,9 @@ mod tests {
         ui.chord("g", MOD | Modifiers::SHIFT);
         ui.wait("elenco", |app| app.git.files().len() == 3);
         ui.chord("n", MOD);
-        // Below the tabs and the title: a.txt, sub/b.txt, sub/nuovo/c.txt.
-        let row = |i: f32| 62.0 + i * 23.0;
         let hunks = |app: &App| app.current_diff(Against::Head).map(|(_, h)| h.len());
         let pane = ui.app.ws.pane();
-        ui.click(60.0, row(0.0));
+        ui.click_on("a.txt");
         ui.wait("confronto", |app| hunks(app) == Some(2));
         let id = ui.app.ws.active_id();
         assert_eq!(ui.app.doc().buffer().path(), Some(a.as_path()));
@@ -1121,7 +1117,7 @@ mod tests {
         assert!(ui.app.doc().rope().to_string().contains("xriga 29"));
         ui.chord("z", MOD);
         // Esc, and another tab.
-        ui.click(60.0, row(0.0));
+        ui.click_on("a.txt");
         ui.wait("di nuovo", |app| hunks(app) == Some(2));
         ui.key(Named::Escape, Modifiers::empty());
         assert_eq!(ui.app.comparing(pane), None);
@@ -1129,19 +1125,20 @@ mod tests {
         assert!(ui.app.doc().is_modified());
         ui.chord("z", MOD);
         // A double click on a line edits it.
-        ui.click(60.0, row(0.0));
+        ui.click_on("a.txt");
         ui.wait("ancora", |app| hunks(app) == Some(2));
-        ui.click(800.0, 100.0);
+        let text = ui.bounds(crate::widget::EDITOR_ID);
+        ui.click(text.x + text.width * 0.75, text.y + 40.0);
         ui.press();
         ui.release();
         assert_eq!(ui.app.comparing(pane), None);
         // Deleted: what it contained.
-        ui.click(60.0, row(1.0));
+        ui.click_on("b.txt");
         ui.wait("eliminato", |app| hunks(app) == Some(1));
         assert_eq!(ui.app.doc().rope().len_chars(), 0);
         ui.shot("git-deleted");
         // New: just open.
-        ui.click(60.0, row(2.0));
+        ui.click_on("c.txt");
         ui.wait("nuovo", |app| app.doc().rope() == "c\n");
         assert_eq!(ui.app.comparing(pane), None);
     }

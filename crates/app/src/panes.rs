@@ -387,8 +387,8 @@ mod tests {
         let new = ui.app.ws.active_id();
         ui.type_text("nuovo");
         assert_eq!(ui.app.ws.tabs(left).last(), Some(&new));
-        // "File", b.txt, a.txt, untitled.
-        ui.move_to(445.0, 12.0);
+        let tab = ui.find("untitled").center();
+        ui.move_to(tab.x, tab.y);
         ui.press();
         assert_eq!(ui.app.ws.active_id(), new, "the tab under the mouse");
         ui.move_to(800.0, 300.0);
@@ -398,7 +398,8 @@ mod tests {
         assert_eq!(ui.app.ws.pane(), right);
         assert!(!ui.app.ws.tabs(left).contains(&new));
         // Released outside: nothing moves.
-        ui.move_to(640.0, 12.0);
+        let tab = ui.find("untitled").center();
+        ui.move_to(tab.x, tab.y);
         ui.press();
         ui.move_to(50.0, 400.0);
         ui.release();
@@ -436,9 +437,11 @@ mod tests {
             pane_grid::Node::Pane(_) => panic!("non diviso"),
         };
         assert_eq!(ratio(&ui), 0.5);
-        ui.move_to(621.0, 300.0);
+        // The separator is left of the active pane.
+        let x = ui.bounds(crate::widget::EDITOR_ID).x - 3.0;
+        ui.move_to(x, 300.0);
         ui.press();
-        ui.move_to(700.0, 300.0);
+        ui.move_to(x + 80.0, 300.0);
         ui.release();
         assert!(ratio(&ui) > 0.55, "{}", ratio(&ui));
         ui.chord("f", MOD);

@@ -587,7 +587,7 @@ impl<Message> Widget<Message, Theme, Renderer> for DiffView<'_, Message> {
             }
         };
         fill(renderer, bounds, &bounds, color(ui.background));
-        fill(renderer, areas.middle, &bounds, color(ui.gutter));
+        fill(renderer, areas.middle, &bounds, color(ui.background));
 
         // The colors of the changed blocks, and the filler.
         let sides = [(git.removed, 0), (git.added, 1)];

@@ -2,7 +2,7 @@
 //! tree-sitter (`[syntax]`) e delle gravità delle diagnostiche
 //! (`[diagnostics]`), i colori del terminale (`[terminal]`) e di git
 //! (`[git]`). Due temi integrati; quelli dell'utente stanno nella cartella `themes` della configurazione e possono partire da un altro
-//! (`inherits`, di default "Scuro"): le chiavi mancanti vengono da lì.
+//! (`inherits`, di default "Carapace"): le chiavi mancanti vengono da lì.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -53,7 +53,9 @@ impl<'de> Deserialize<'de> for Rgba {
 /// A struct of colors and its partial twin (every field optional, as in a
 /// file), from one list of fields.
 macro_rules! colors {
-    ($(#[$doc:meta])* $name:ident, $partial:ident { $($(#[$fdoc:meta])* $field:ident),* $(,)? }) => {
+    ($(#[$doc:meta])* $name:ident, $partial:ident {
+        $($(#[$fdoc:meta])* $field:ident),* $(,)?
+    } $(, no longer used: $($old:ident),*)?) => {
         $(#[$doc])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub struct $name {
@@ -64,6 +66,7 @@ macro_rules! colors {
         #[serde(default, deny_unknown_fields)]
         struct $partial {
             $($field: Option<Rgba>,)*
+            $($($old: Option<Rgba>,)*)?
         }
 
         impl $partial {
@@ -76,6 +79,15 @@ macro_rules! colors {
             fn complete(&self) -> Result<$name, &'static str> {
                 Ok($name { $($field: self.$field.ok_or(stringify!($field))?,)* })
             }
+
+            $(/// Keys of older themes: accepted, without effect.
+            fn unused(&self) -> Vec<&'static str> {
+                let mut found = Vec::new();
+                $(if self.$old.is_some() {
+                    found.push(stringify!($old));
+                })*
+                found
+            })?
         }
     };
 }
@@ -83,25 +95,44 @@ macro_rules! colors {
 colors! {
     /// Colors of the interface.
     Ui, PartialUi {
-        /// The editor's background and the active tab.
+        /// Behind everything: what shows between the panes.
+        window,
+        /// The editor's pane.
         background,
+        /// The other panes (sidebar, terminal).
+        panel,
+        /// What floats: popups, omnibar, menus, dialogs.
+        popup,
+        /// The active tab or segment.
+        tab_active,
+        /// Over the surface below, under the mouse.
+        row_hover,
+        row_selected,
+        border,
+        pane_border,
+        popup_border,
+        /// Over the whole window, under the omnibar and the dialogs.
+        scrim,
+        shadow,
         /// Normal text.
         foreground,
-        /// Secondary text (details, hints, inactive tabs).
+        /// Text of lists and buttons.
+        secondary,
+        /// Details, hints, inactive tabs.
         muted,
-        /// Buttons, selected entries, matched characters.
+        /// Decorative: the `/` of the breadcrumb.
+        separator,
+        /// Solid, under `on_accent`.
         accent,
-        /// Popups, picker, menus, dialogs.
-        popup,
-        /// Side panel and search bar.
-        panel,
-        border,
-        tab_bar,
-        tab_active,
-        tab_inactive,
-        status_bar,
-        status_bar_foreground,
-        gutter,
+        /// Text, icons and the focus ring.
+        accent_bright,
+        /// Never under text (contrast).
+        accent_deep,
+        /// Background of what is active.
+        accent_veil,
+        /// Halo of the omnibar.
+        accent_glow,
+        on_accent,
         line_number,
         line_number_active,
         current_line,
@@ -111,12 +142,12 @@ colors! {
         bracket,
         /// Text under the mouse with Ctrl held that has a definition.
         link,
-    }
+    }, no longer used: tab_bar, tab_inactive, status_bar, status_bar_foreground, gutter
 }
 
 colors! {
     /// Colors of the diagnostics by severity (squiggles, gutter, popups).
-    Diagnostics, PartialDiagnostics { error, warning, info, hint }
+    Diagnostics, PartialDiagnostics { error, warning, info, hint, success }
 }
 
 colors! {
@@ -157,13 +188,45 @@ impl Terminal {
     }
 }
 
+/// How a capture is drawn: in a file, a color or `{ color, italic }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(from = "StyleFile")]
+pub struct SyntaxStyle {
+    pub color: Rgba,
+    pub italic: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "atteso un colore o { color = \"#rrggbb\", italic = true }"
+)]
+enum StyleFile {
+    Color(Rgba),
+    Full {
+        color: Rgba,
+        #[serde(default)]
+        italic: bool,
+    },
+}
+
+impl From<StyleFile> for SyntaxStyle {
+    fn from(file: StyleFile) -> Self {
+        let (color, italic) = match file {
+            StyleFile::Color(color) => (color, false),
+            StyleFile::Full { color, italic } => (color, italic),
+        };
+        Self { color, italic }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Theme {
     pub name: String,
     pub ui: Ui,
-    /// Capture name → color; a missing name falls back to its parent
+    /// Capture name → style; a missing name falls back to its parent
     /// (`function.method` → `function`).
-    pub syntax: BTreeMap<String, Rgba>,
+    pub syntax: BTreeMap<String, SyntaxStyle>,
     pub diagnostics: Diagnostics,
     pub terminal: Terminal,
     pub git: Git,
@@ -175,13 +238,13 @@ struct ThemeFile {
     name: Option<String>,
     inherits: Option<String>,
     ui: PartialUi,
-    syntax: BTreeMap<String, Rgba>,
+    syntax: BTreeMap<String, SyntaxStyle>,
     diagnostics: PartialDiagnostics,
     terminal: PartialTerminal,
     git: PartialGit,
 }
 
-const DARK: &str = include_str!("../themes/dark.toml");
+const DARK: &str = include_str!("../themes/carapace.toml");
 const LIGHT: &str = include_str!("../themes/light.toml");
 
 /// The built-in themes (complete: every color is set).
@@ -237,6 +300,14 @@ pub fn parse(path: &Path, text: &str, themes: &[Theme]) -> Result<Theme, ConfigE
             .map(|s| s.to_string_lossy().into_owned())
             .ok_or_else(|| error("manca name".to_owned()))?,
     };
+    let unused = file.ui.unused();
+    if !unused.is_empty() {
+        tracing::warn!(
+            "tema {}: chiavi di [ui] non più usate: {}",
+            path.display(),
+            unused.join(", ")
+        );
+    }
     let mut syntax = base.syntax.clone();
     syntax.extend(file.syntax);
     Ok(Theme {
@@ -249,9 +320,17 @@ pub fn parse(path: &Path, text: &str, themes: &[Theme]) -> Result<Theme, ConfigE
     })
 }
 
+/// The old name of the default theme, still valid in configurations.
+const OLD_DEFAULT: &str = "Scuro";
+
 /// The theme named `name`, case ignored.
 pub fn find<'a>(themes: &'a [Theme], name: &str) -> Option<&'a Theme> {
-    themes.iter().find(|t| t.name.eq_ignore_ascii_case(name))
+    let named = |name: &str| themes.iter().find(|t| t.name.eq_ignore_ascii_case(name));
+    named(name).or_else(|| {
+        name.eq_ignore_ascii_case(OLD_DEFAULT)
+            .then(|| named(crate::DEFAULT_THEME))
+            .flatten()
+    })
 }
 
 /// The folder of the user's themes.
@@ -299,7 +378,9 @@ mod tests {
         parse_complete(LIGHT).unwrap();
         let themes = builtin();
         assert_eq!(themes.len(), 2);
-        assert!(find(&themes, "scuro").is_some());
+        assert!(find(&themes, "carapace").is_some());
+        // The name before the restyling.
+        assert_eq!(find(&themes, "scuro"), find(&themes, "Carapace"));
         assert!(find(&themes, "Chiaro").is_some());
     }
 
@@ -322,12 +403,80 @@ mod tests {
         assert_eq!(theme.name, "Mio");
         assert_eq!(theme.ui.cursor, Rgba([255, 0, 0, 255]));
         assert_eq!(theme.ui.background, light.ui.background);
-        assert_eq!(theme.syntax["keyword"], Rgba([0, 255, 0, 255]));
+        assert_eq!(theme.syntax["keyword"].color, Rgba([0, 255, 0, 255]));
         assert_eq!(theme.syntax["string"], light.syntax["string"]);
         // No name: the file's; no inherits: the dark theme.
         let theme = parse(Path::new("x/blu.toml"), "", &themes).unwrap();
         assert_eq!(theme.name, "blu");
         assert_eq!(theme.ui, find(&themes, "Scuro").unwrap().ui);
+    }
+
+    #[test]
+    fn syntax_styles_and_keys_of_old_themes() {
+        let themes = builtin();
+        let text = "[ui]\nstatus_bar = \"#000000\"\n[syntax]\nstring = { color = \"#010203\", italic = true }\n";
+        let theme = parse(Path::new("t.toml"), text, &themes).unwrap();
+        let style = theme.syntax["string"];
+        assert_eq!((style.color, style.italic), (Rgba([1, 2, 3, 255]), true));
+        assert!(theme.syntax["comment"].italic);
+        assert!(parse(Path::new("t.toml"), "[syntax]\nstring = 3\n", &themes).is_err());
+    }
+
+    /// Contrast of `text` on `surfaces`, painted one over the other.
+    fn contrast(text: Rgba, surfaces: &[Rgba]) -> f64 {
+        let over = |below: [f64; 3], c: Rgba| {
+            let a = f64::from(c.0[3]) / 255.0;
+            std::array::from_fn(|i| f64::from(c.0[i]) / 255.0 * a + below[i] * (1.0 - a))
+        };
+        let luminance = |c: [f64; 3]| {
+            let [r, g, b] = c.map(|v| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let below = surfaces.iter().fold([0.0; 3], |b, c| over(b, *c));
+        let (a, b) = (luminance(over(below, text)), luminance(below));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn text_is_readable() {
+        for t in builtin() {
+            let ui = t.ui;
+            let check = |what: &str, text: Rgba, surfaces: &[Rgba]| {
+                let c = contrast(text, surfaces);
+                assert!(c >= 4.5, "{}: {what} {text} {c:.2}", t.name);
+            };
+            for below in [
+                ui.window,
+                ui.background,
+                ui.popup,
+                ui.tab_active,
+                ui.row_selected,
+            ] {
+                for text in [ui.foreground, ui.secondary, ui.muted, ui.accent_bright] {
+                    check("testo", text, &[below]);
+                }
+            }
+            check("velo", ui.accent_bright, &[ui.panel, ui.accent_veil]);
+            check("velo", ui.foreground, &[ui.panel, ui.accent_veil]);
+            check("accento", ui.on_accent, &[ui.accent]);
+            check("gutter", ui.line_number, &[ui.background, ui.current_line]);
+            let d = t.diagnostics;
+            for text in [d.error, d.warning, d.info, d.hint, d.success] {
+                check("stato", text, &[ui.window]);
+                check("stato", text, &[ui.background, ui.current_line]);
+                check("stato", text, &[ui.popup]);
+            }
+            for (name, style) in &t.syntax {
+                check(name, style.color, &[ui.background, ui.current_line]);
+                check(name, style.color, &[ui.popup]);
+            }
+        }
     }
 
     #[test]

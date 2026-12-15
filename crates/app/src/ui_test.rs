@@ -16,7 +16,7 @@ use iced::advanced::widget::operation::{Focusable, Outcome};
 use iced::advanced::widget::{Id, Operation};
 use iced::futures::StreamExt;
 use iced::keyboard::{self, Key, Modifiers, key::Named, key::Physical};
-use iced::{Event, Font, Pixels, Point, Rectangle, Size, Task, event, mouse, window};
+use iced::{Event, Pixels, Point, Rectangle, Size, Task, event, mouse, window};
 use iced_runtime::user_interface::{Cache, UserInterface};
 use iced_runtime::{Action, task};
 
@@ -61,11 +61,12 @@ impl Drop for TempDir {
 
 impl Ui {
     pub fn new(ws: Workspace) -> Self {
+        crate::ui::load_fonts();
         let mut app = App::new(ws);
         app.clipboard = None;
         let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            Font::DEFAULT,
-            Pixels(16.0),
+            crate::ui::SANS,
+            Pixels(crate::ui::TEXT),
             Some("tiny-skia"),
         ))
         .unwrap();
@@ -205,16 +206,43 @@ impl Ui {
         self.release();
     }
 
+    /// Where the text `what`, or one containing it, is drawn (the first).
+    pub fn find(&mut self, what: &str) -> Rectangle {
+        self.find_all(what)
+            .first()
+            .copied()
+            .unwrap_or_else(|| panic!("non si vede: {what}"))
+    }
+
+    pub fn find_all(&mut self, what: &str) -> Vec<Rectangle> {
+        self.with(|ui, renderer, _| {
+            let mut texts = Texts(what.to_owned(), Vec::new());
+            ui.operate(renderer, &mut texts);
+            texts.1.sort_by_key(|(_, exact)| !exact);
+            texts.1.into_iter().map(|(bounds, _)| bounds).collect()
+        })
+    }
+
+    pub fn click_on(&mut self, what: &str) {
+        let at = self.find(what).center();
+        self.click(at.x, at.y);
+    }
+
+    /// Where the (focusable) widget `id` is.
+    pub fn bounds(&mut self, id: Id) -> Rectangle {
+        self.with(|ui, renderer, _| {
+            let mut found = Find(id, None);
+            ui.operate(renderer, &mut found);
+            found.1.unwrap()
+        })
+    }
+
     /// Where the gutter's marks of the (only) editor are: x, top of the
     /// first line, line height.
     pub fn mark_position(&mut self) -> (f32, f32, f32) {
-        self.with(|ui, renderer, _| {
-            let mut found = FindEditor(None);
-            ui.operate(renderer, &mut found);
-            let bounds = found.0.unwrap();
-            let (gutter, line_height) = crate::widget::gutter_size();
-            (bounds.x + gutter - 3.0, bounds.y, line_height)
-        })
+        let bounds = self.bounds(crate::widget::EDITOR_ID);
+        let (gutter, line_height) = crate::widget::gutter_size();
+        (bounds.x + gutter - 3.0, bounds.y, line_height)
     }
 
     pub fn wheel(&mut self, lines: f32) {
@@ -290,16 +318,30 @@ impl Ui {
     }
 }
 
-struct FindEditor(Option<Rectangle>);
+struct Find(Id, Option<Rectangle>);
 
-impl Operation for FindEditor {
+impl Operation for Find {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         operate(self);
     }
 
     fn focusable(&mut self, id: Option<&Id>, bounds: Rectangle, _: &mut dyn Focusable) {
-        if id == Some(&crate::widget::EDITOR_ID) {
-            self.0 = Some(bounds);
+        if id == Some(&self.0) {
+            self.1 = Some(bounds);
+        }
+    }
+}
+
+struct Texts(String, Vec<(Rectangle, bool)>);
+
+impl Operation for Texts {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+        if text.contains(&self.0) {
+            self.1.push((bounds, text == self.0));
         }
     }
 }

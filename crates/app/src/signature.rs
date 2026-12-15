@@ -97,7 +97,7 @@ impl Shown {
         if let Some((active, count)) = self.overload {
             spans.push(Span::new(format!("{active}/{count}  ")).color(color(theme.ui.muted)));
         }
-        let code = |s: &'a str| Span::new(s).font(Font::MONOSPACE);
+        let code = |s: &'a str| Span::new(s).font(crate::ui::MONO);
         match self.param {
             Some((start, end)) => {
                 spans.push(code(&self.label[..start]));

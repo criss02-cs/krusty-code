@@ -159,7 +159,7 @@ mod tests {
         let loaded = sources(&[("g.toml", "")]);
         assert!(loaded.errors.is_empty());
         assert_eq!(loaded.config, Config::default());
-        assert_eq!(loaded.config.editor.font_size, 15.0);
+        assert_eq!(loaded.config.editor.font_size, 13.5);
     }
 
     #[test]

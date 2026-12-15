@@ -38,15 +38,20 @@ impl Default for Config {
     }
 }
 
-pub const DEFAULT_THEME: &str = "Scuro";
+pub const DEFAULT_THEME: &str = "Carapace";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Editor {
-    /// None: the first installed among the preferred monospace fonts.
+    /// None: JetBrains Mono, included in the app.
     pub font_family: Option<String>,
     #[serde(deserialize_with = "font_size")]
     pub font_size: f32,
+    /// None: in proportion to the size (22 for 13.5).
+    #[serde(deserialize_with = "line_height")]
+    pub line_height: Option<f32>,
+    /// The message of a diagnostic at the end of its line.
+    pub inline_diagnostics: bool,
     #[serde(deserialize_with = "tab_size")]
     pub tab_size: u32,
     pub insert_spaces: bool,
@@ -61,7 +66,9 @@ impl Default for Editor {
     fn default() -> Self {
         Self {
             font_family: None,
-            font_size: 15.0,
+            font_size: 13.5,
+            line_height: None,
+            inline_diagnostics: true,
             tab_size: 4,
             insert_spaces: true,
             detect_indentation: true,
@@ -195,6 +202,17 @@ fn font_size<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     } else {
         Err(serde::de::Error::custom(format!(
             "font_size deve essere tra 6 e 72, non {size}"
+        )))
+    }
+}
+
+fn line_height<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    let height = f32::deserialize(d)?;
+    if (8.0..=144.0).contains(&height) {
+        Ok(Some(height))
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "line_height deve essere tra 8 e 144, non {height}"
         )))
     }
 }

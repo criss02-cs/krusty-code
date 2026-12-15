@@ -11,7 +11,7 @@ use iced::advanced::mouse;
 use iced::advanced::renderer::{self, Quad, Renderer as _};
 use iced::advanced::text::{self, Renderer as _, Text};
 use iced::advanced::widget::{Tree, Widget};
-use iced::{Color, Element, Font, Length, Pixels, Point, Rectangle, Size, Theme, alignment};
+use iced::{Color, Element, Length, Pixels, Point, Rectangle, Size, Theme, alignment};
 
 /// The worst and the median are of this time.
 const WINDOW: Duration = Duration::from_secs(3);
@@ -129,7 +129,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
                     bounds: Size::new(SIZE.width, LINE_HEIGHT),
                     size: Pixels(TEXT_SIZE),
                     line_height: text::LineHeight::Absolute(Pixels(LINE_HEIGHT)),
-                    font: Font::MONOSPACE,
+                    font: crate::ui::MONO,
                     align_x: text::Alignment::Left,
                     align_y: alignment::Vertical::Top,
                     shaping: text::Shaping::Basic,

@@ -20,7 +20,7 @@ editor-project = { version = "0.1.0", path = "../project" }
 editor-session = { version = "0.1.0", path = "../session" }
 editor-syntax = { version = "0.1.0", path = "../syntax" }
 editor-terminal = { version = "0.1.0", path = "../terminal" }
-iced = { version = "0.14", features = ["advanced"] }
+iced = { version = "0.14", features = ["advanced", "svg"] }
 ignore = "0.4"
 nucleo = "0.5"
 pulldown-cmark = { version = "0.13.6", default-features = false }
