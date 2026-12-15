@@ -154,9 +154,21 @@ impl ProjectSearch {
         match &self.state {
             State::Idle => String::new(),
             State::Running => format!("Ricerca… {found}"),
-            State::Done(o) if o.truncated => format!("{found} (ricerca fermata al limite)"),
-            State::Done(_) if n == 0 => "Nessun risultato".to_owned(),
-            State::Done(_) => found,
+            State::Done(o) => {
+                let mut text = if o.truncated {
+                    format!("{found} (ricerca fermata al limite)")
+                } else if n == 0 {
+                    "Nessun risultato".to_owned()
+                } else {
+                    found
+                };
+                match o.unreadable {
+                    0 => {}
+                    1 => text.push_str(", 1 elemento non leggibile"),
+                    n => text.push_str(&format!(", {n} elementi non leggibili")),
+                }
+                text
+            }
             State::Error(e) => e.clone(),
         }
     }

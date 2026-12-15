@@ -4,8 +4,8 @@
 //! ricerca: parola intera, regex). I documenti aperti si cercano in memoria.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use editor_core::ropey::Rope;
@@ -57,6 +57,8 @@ impl FileMatches {
 pub struct Outcome {
     /// Stopped at `MAX_MATCHES`.
     pub truncated: bool,
+    /// Files and folders that could not be read: their matches are missing.
+    pub unreadable: usize,
     pub cancelled: bool,
 }
 
@@ -144,7 +146,7 @@ pub fn search(
     let overrides = overrides(root, &query.include, &query.exclude)?;
     let found = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
-    let error: Mutex<Option<String>> = Mutex::new(None);
+    let unreadable = AtomicUsize::new(0);
     WalkBuilder::new(root)
         .hidden(false)
         .require_git(false)
@@ -159,12 +161,13 @@ pub fn search(
                 .binary_detection(BinaryDetection::quit(0))
                 .build();
             let (matcher, searcher) = (&matcher, &searcher);
-            let (found, truncated, error) = (&found, &truncated, &error);
+            let (found, truncated, unreadable) = (&found, &truncated, &unreadable);
             Box::new(move |entry| {
                 if cancel.load(Ordering::Relaxed) || truncated.load(Ordering::Relaxed) {
                     return WalkState::Quit;
                 }
                 let Ok(entry) = entry else {
+                    unreadable.fetch_add(1, Ordering::Relaxed);
                     return WalkState::Continue;
                 };
                 if !entry.file_type().is_some_and(|t| t.is_file()) {
@@ -191,11 +194,9 @@ pub fn search(
                             Ok(!cancel.load(Ordering::Relaxed))
                         }),
                     );
-                    if let Err(e) = result
-                        && let Ok(mut error) = error.lock()
-                    {
-                        // Unreadable files are skipped; the first error is kept.
-                        error.get_or_insert_with(|| format!("{}: {e}", path.display()));
+                    // A file deleted meanwhile is not missing.
+                    if result.is_err_and(|e| e.kind() != io::ErrorKind::NotFound) {
+                        unreadable.fetch_add(1, Ordering::Relaxed);
                     }
                     lines
                 };
@@ -217,12 +218,15 @@ pub fn search(
         });
     Ok(Outcome {
         truncated: truncated.load(Ordering::Relaxed),
+        unreadable: unreadable.load(Ordering::Relaxed),
         cancelled: cancel.load(Ordering::Relaxed),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
 
     struct TempDir(PathBuf);
@@ -294,6 +298,29 @@ mod tests {
 
     fn pairs(list: &[(&str, usize)]) -> Vec<(String, usize)> {
         list.iter().map(|(p, n)| ((*p).to_owned(), *n)).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_read_is_counted() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = project("unreadable");
+        let mode = |rel: &str, mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(dir.0.join(rel), mode).unwrap();
+        };
+        mode("a.rs", 0o000);
+        mode("src/deep", 0o000);
+        let found = AtomicUsize::new(0);
+        let none = HashMap::new();
+        let q = query("foo", "", "");
+        let outcome = search(&dir.0, &q, &none, &AtomicBool::new(false), &|f| {
+            found.fetch_add(f.count(), Ordering::Relaxed);
+        });
+        mode("src/deep", 0o755);
+        assert_eq!(outcome.unwrap().unreadable, 2);
+        // The rest is still found: b.txt and src/c.rs.
+        assert_eq!(found.into_inner(), 3);
     }
 
     #[test]
