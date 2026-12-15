@@ -215,11 +215,12 @@ impl App {
         let text = match self.ws.find_path(path).and_then(|id| self.ws.get(id)) {
             Some(doc) => {
                 let rope = doc.rope();
-                (line < rope.len_lines()).then(|| rope.line(line).to_string())
+                (line < rope.len_lines())
+                    .then(|| rope.line(line).chars().take(1000).collect::<String>())
             }
             None => std::fs::read_to_string(path)
                 .ok()
-                .and_then(|t| t.lines().nth(line).map(str::to_owned)),
+                .and_then(|t| Some(t.lines().nth(line)?.chars().take(1000).collect())),
         };
         text.map(|t| t.trim().to_owned()).unwrap_or_default()
     }

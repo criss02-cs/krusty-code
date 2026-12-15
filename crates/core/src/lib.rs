@@ -5,6 +5,7 @@
 
 pub mod buffer;
 pub mod byte_edit;
+pub mod columns;
 pub mod command;
 pub mod diff;
 pub mod document;

@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use editor_core::Movement;
-use editor_core::grapheme::line_text;
+use editor_core::grapheme::{line_end, line_start, line_text};
 use editor_core::ropey::Rope;
 use editor_git::{Hunk, Kind};
 use editor_syntax::{Span, Syntax};
@@ -22,7 +22,9 @@ use iced::{
 };
 
 use super::layout::{Font, LineCache, LineLayout, TextStyle, lock_fonts};
-use super::{EDITOR_ID, Renderer, SCROLL_MARGIN_COLS, SCROLLBAR_WIDTH, Scrollbar, WHEEL_LINES};
+use super::{
+    EDITOR_ID, LONG_LINE, Renderer, SCROLL_MARGIN_COLS, SCROLLBAR_WIDTH, Scrollbar, WHEEL_LINES,
+};
 use crate::commands::Cmd;
 use crate::keymap::{self, Action, Keymap};
 use crate::theme::{AppTheme, color};
@@ -317,7 +319,7 @@ impl<Message> DiffView<'_, Message> {
             for (_, old, new) in self.lines_in(&rows) {
                 for (rope, line) in [(self.old.text, old), (self.new.text, new)] {
                     if let Some(line) = line {
-                        let text = line_text(rope, line);
+                        let text = shown_text(rope, line);
                         widest = widest.max(cache.get(fonts.raw(), &style, &text).width);
                     }
                 }
@@ -629,7 +631,7 @@ impl<Message> Widget<Message, Theme, Renderer> for DiffView<'_, Message> {
         let mut texts: [Vec<(usize, usize, Arc<LineLayout>)>; 2] = Default::default();
         for &(row, old, new) in &shown {
             let lines = [(self.old.text, old), (self.new.text, new)];
-            let lines = lines.map(|(rope, line)| line.map(|l| (l, line_text(rope, l))));
+            let lines = lines.map(|(rope, line)| line.map(|l| (l, shown_text(rope, l))));
             let mut layouts = [None, None];
             for (i, line) in lines.iter().enumerate() {
                 let Some((line, text)) = line else { continue };
@@ -778,6 +780,13 @@ impl<'a, Message: 'a> From<DiffView<'a, Message>> for Element<'a, Message, Theme
     fn from(view: DiffView<'a, Message>) -> Self {
         Element::new(view)
     }
+}
+
+/// The text of a line, up to what can be shaped in time: the rest of a very
+/// long one is not shown.
+fn shown_text(rope: &Rope, line: usize) -> String {
+    let (start, end) = (line_start(rope, line), line_end(rope, line));
+    rope.slice(start..end.min(start + LONG_LINE)).to_string()
 }
 
 #[cfg(test)]

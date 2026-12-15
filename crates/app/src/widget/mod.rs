@@ -4,6 +4,7 @@
 pub mod diff;
 pub mod fold;
 mod layout;
+mod long;
 pub mod terminal;
 
 use std::cell::RefCell;
@@ -16,6 +17,7 @@ use editor_core::ropey::Rope;
 use editor_core::{Command, DocId, Document, Movement, PaneId, Range, Searcher, Selection};
 use editor_git::Kind;
 use editor_syntax::{Span, Syntax};
+use iced::advanced::graphics::text::cosmic_text::FontSystem;
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{Layout, Limits, Node};
@@ -33,7 +35,9 @@ use crate::keymap::{self, Action, Keymap};
 use crate::session::Scrolls;
 use crate::theme::{AppTheme, LINK, color};
 pub use layout::Font;
-use layout::{LineCache, LineLayout, TextStyle, lock_fonts};
+use layout::{LineCache, TextStyle, lock_fonts};
+pub use long::LONG_LINE;
+use long::{LongLines, Piece, is_long};
 
 type Renderer = iced::Renderer;
 
@@ -280,7 +284,22 @@ impl HighlightCache {
         if !covered {
             let first = visible.start.saturating_sub(HIGHLIGHT_MARGIN_LINES);
             let end = visible.end + HIGHLIGHT_MARGIN_LINES;
-            self.lines = syntax.highlight_lines(doc.rope(), first..end);
+            let rope = doc.rope();
+            let end = end.min(rope.len_lines());
+            self.lines.clear();
+            // Long lines are not colored: asking for them would take too long.
+            let mut from = first;
+            while from < end {
+                let to = (from..end).find(|l| is_long(rope, *l)).unwrap_or(end);
+                if from < to {
+                    self.lines.extend(syntax.highlight_lines(rope, from..to));
+                }
+                self.lines.resize(to - first, Vec::new());
+                if to < end {
+                    self.lines.push(Vec::new());
+                }
+                from = to + 1;
+            }
             self.first = first;
             self.key = key;
         }
@@ -298,6 +317,9 @@ struct State {
     theme_generation: u64,
     cache: RefCell<LineCache>,
     highlights: RefCell<HighlightCache>,
+    long_lines: RefCell<LongLines>,
+    /// The width of the widget: how much of a long line is shaped.
+    width: f32,
     /// Scroll in pixels (logical).
     scroll: Vector,
     modifiers: keyboard::Modifiers,
@@ -340,6 +362,8 @@ impl Default for State {
             theme_generation: 0,
             cache: RefCell::default(),
             highlights: RefCell::default(),
+            long_lines: RefCell::default(),
+            width: 0.0,
             scroll: Vector::ZERO,
             modifiers: keyboard::Modifiers::default(),
             is_focused: false,
@@ -521,20 +545,46 @@ impl State {
         })
     }
 
-    /// X of the caret at char `pos`, relative to the start of the text.
-    fn caret_x(&self, doc: &Document, pos: usize) -> f32 {
-        let Some(style) = self.style() else {
-            return 0.0;
-        };
+    /// The layout of a line; of a long one, only what is in view.
+    fn piece(
+        &self,
+        fonts: &mut FontSystem,
+        cache: &mut LineCache,
+        style: &TextStyle,
+        doc: &Document,
+        line: usize,
+    ) -> Piece {
+        let rope = doc.rope();
+        if !is_long(rope, line) {
+            return Piece::whole(cache.get(fonts, style, &line_text(rope, line)));
+        }
+        let columns = self.long_lines.borrow_mut().get(self.doc_id, doc, line);
+        let cells = |x: f32| (x / style.char_width).max(0.0) as usize;
+        let (bytes, column) = columns.window(cells(self.scroll.x), cells(self.width) + 1);
+        let start = rope.line_to_byte(line);
+        let text = rope.byte_slice(start + bytes.start..start + bytes.end);
+        let layout = cache.get(fonts, style, &text.to_string());
+        Piece::part(layout, columns, bytes, column, style.char_width)
+    }
+
+    /// The piece of the line of char `pos`, and the caret's x in it.
+    fn caret(&self, doc: &Document, pos: usize) -> Option<(Piece, f32)> {
+        let style = self.style()?;
         let rope = doc.rope();
         let line = rope.char_to_line(pos);
         let byte = rope.char_to_byte(pos) - rope.line_to_byte(line);
         let mut fonts = lock_fonts();
-        let layout = self
-            .cache
-            .borrow_mut()
-            .get(fonts.raw(), style, &line_text(rope, line));
-        layout.x_for_byte(byte)
+        let mut cache = self.cache.borrow_mut();
+        let piece = self.piece(fonts.raw(), &mut cache, style, doc, line);
+        let x = piece.x_for_byte(byte);
+        Some((piece, x))
+    }
+
+    /// X of the caret at char `pos` on screen, if the text starts at
+    /// `origin_x` when not scrolled.
+    fn caret_x(&self, doc: &Document, pos: usize, origin_x: f32) -> f32 {
+        self.caret(doc, pos)
+            .map_or(origin_x, |(p, x)| p.left(origin_x, self.scroll.x) + x)
     }
 
     /// Char offset under `point` (absolute window coordinates).
@@ -549,13 +599,13 @@ impl State {
         if line >= rope.len_lines() {
             return rope.len_chars();
         }
-        let text = line_text(rope, line);
-        let x = point.x - geo.origin_x + self.scroll.x;
         let mut fonts = lock_fonts();
-        let layout = self.cache.borrow_mut().get(fonts.raw(), style, &text);
-        let byte = layout.byte_at_x(x, style.line_height).min(text.len());
-        let chars = text.get(..byte).map_or(0, |s| s.chars().count());
-        line_start(rope, line) + chars
+        let mut cache = self.cache.borrow_mut();
+        let piece = self.piece(fonts.raw(), &mut cache, style, doc, line);
+        let x = point.x - piece.left(geo.origin_x, self.scroll.x);
+        let byte = rope.line_to_byte(line) + piece.byte_at_x(x, style.line_height);
+        rope.byte_to_char(byte.min(rope.len_bytes()))
+            .min(line_end(rope, line))
     }
 
     /// The char under `point` if it is on the text of a line (not past its
@@ -568,19 +618,24 @@ impl State {
         if line < 0.0 || line as usize >= rope.len_lines() {
             return None;
         }
-        let text = line_text(rope, line as usize);
-        let x = point.x - geo.origin_x + self.scroll.x;
-        let width = {
+        {
             let mut fonts = lock_fonts();
-            self.cache.borrow_mut().get(fonts.raw(), style, &text).width
-        };
-        if x < 0.0 || x >= width {
-            return None;
+            let mut cache = self.cache.borrow_mut();
+            let piece = self.piece(fonts.raw(), &mut cache, style, doc, line as usize);
+            let x = point.x - piece.left(geo.origin_x, self.scroll.x);
+            let start = -piece.start() as f32;
+            if x < start || x >= piece.end() {
+                return None;
+            }
         }
         // The char whose cell contains the point (not the nearest boundary).
         let pos = self.pos_at(doc, bounds, point);
-        let x_pos = self.caret_x(doc, pos);
-        Some(if x_pos > x && pos > 0 { pos - 1 } else { pos })
+        let x_pos = self.caret_x(doc, pos, geo.origin_x);
+        Some(if x_pos > point.x && pos > 0 {
+            pos - 1
+        } else {
+            pos
+        })
     }
 
     /// Top-left (absolute) of char `pos` and the line height, if its line
@@ -591,7 +646,7 @@ impl State {
         let geo = Geometry::new(bounds, style, rope.len_lines());
         let line = rope.char_to_line(pos.min(rope.len_chars()));
         let y = bounds.y + line as f32 * style.line_height - self.scroll.y;
-        let x = geo.origin_x - self.scroll.x + self.caret_x(doc, pos);
+        let x = self.caret_x(doc, pos, geo.origin_x);
         (y + style.line_height >= bounds.y && y <= bounds.y + bounds.height)
             .then(|| Point::new(x.clamp(geo.text.x, geo.text.x + geo.text.width), y))
     }
@@ -608,7 +663,13 @@ impl State {
         let mut cache = self.cache.borrow_mut();
         let widest = self
             .visible_lines(bounds.height, rope.len_lines())
-            .map(|line| cache.get(fonts.raw(), style, &line_text(rope, line)).width)
+            .map(|line| {
+                if is_long(rope, line) {
+                    let columns = self.long_lines.borrow_mut().get(self.doc_id, doc, line);
+                    return columns.width() as f32 * style.char_width;
+                }
+                cache.get(fonts.raw(), style, &line_text(rope, line)).width
+            })
             .fold(0.0, f32::max);
         widest + SCROLL_MARGIN_COLS * style.char_width
     }
@@ -715,12 +776,18 @@ impl State {
             self.scroll.y = top + lh - height;
         }
 
-        let x = self.caret_x(doc, head);
         let margin = (SCROLL_MARGIN_COLS * cw).min(geo.text.width / 3.0);
-        if x < self.scroll.x + margin {
-            self.scroll.x = (x - margin).max(0.0);
-        } else if x > self.scroll.x + geo.text.width - margin {
-            self.scroll.x = x - geo.text.width + margin;
+        // Twice: in a long line the place of what is not shaped yet is a guess.
+        for _ in 0..2 {
+            let Some((piece, x)) = self.caret(doc, head) else {
+                return;
+            };
+            let x = (piece.start() + f64::from(x)) as f32;
+            if x < self.scroll.x + margin {
+                self.scroll.x = (x - margin).max(0.0);
+            } else if x > self.scroll.x + geo.text.width - margin {
+                self.scroll.x = x - geo.text.width + margin;
+            }
         }
         self.clamp_scroll(doc, bounds);
     }
@@ -735,7 +802,7 @@ impl State {
         }
         let geo = Geometry::new(bounds, style, doc.rope().len_lines());
         let line = doc.rope().char_to_line(head);
-        let x = geo.origin_x - self.scroll.x + self.caret_x(doc, head);
+        let x = self.caret_x(doc, head, geo.origin_x);
         let y = bounds.y + line as f32 * style.line_height - self.scroll.y;
         InputMethod::Enabled {
             cursor: Rectangle::new(Point::new(x, y), Size::new(CURSOR_WIDTH, style.line_height)),
@@ -887,6 +954,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         // `layout` runs after every rebuild of the view, before `update` and `draw`.
         let first = self.scrolls.and_then(|s| s.get(self.pane, self.id));
         state.show_doc(self.id, first);
+        state.width = limits.max().width;
         Node::new(limits.max())
     }
 
@@ -1240,7 +1308,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         let visible = state.visible_lines(bounds.height, rope.len_lines());
         // Colored layouts first: the geometry lookups below (selections,
         // cursors) then find them in the cache instead of shaping again.
-        let layouts: Vec<Arc<LineLayout>> = {
+        let layouts: Vec<Piece> = {
             let mut highlights = state.highlights.borrow_mut();
             let spans = match self.syntax {
                 Some(syntax) => highlights.lines(self.id, self.doc, syntax, visible.clone()),
@@ -1252,11 +1320,15 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             visible
                 .clone()
                 .map(|line| {
+                    if is_long(rope, line) {
+                        return state.piece(fonts.raw(), &mut cache, style, self.doc, line);
+                    }
                     let line_spans = spans
                         .get(line - visible.start)
                         .map_or(&[][..], Vec::as_slice);
                     let text = line_text(rope, line);
-                    match link_bytes(rope, line, self.link.filter(|_| state.link_pos.is_some())) {
+                    let link = self.link.filter(|_| state.link_pos.is_some());
+                    Piece::whole(match link_bytes(rope, line, link) {
                         Some((from, to)) => cache.get_colored(
                             fonts.raw(),
                             style,
@@ -1265,7 +1337,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                             Some(&self.theme.syntax),
                         ),
                         None => cache.get_colored(fonts.raw(), style, &text, line_spans, theme),
-                    }
+                    })
                 })
                 .collect()
         };
@@ -1287,7 +1359,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         // Whole pixels: fractional positions make glyphs blurry.
         let line_y =
             |line: usize| (bounds.y + line as f32 * style.line_height - state.scroll.y).round();
-        let text_x = (geo.origin_x - state.scroll.x).round();
+        let left = |piece: &Piece| piece.left(geo.origin_x, state.scroll.x);
 
         for &line in &cursor_lines {
             renderer.fill_quad(
@@ -1308,10 +1380,10 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 let Some((from, to)) = link_bytes(rope, line, self.link) else {
                     continue;
                 };
-                let layout = cache.get(fonts.raw(), style, &line_text(rope, line));
+                let layout = state.piece(fonts.raw(), &mut cache, style, self.doc, line);
                 let (x1, x2) = (layout.x_for_byte(from), layout.x_for_byte(to));
                 let rect = Rectangle::new(
-                    Point::new(text_x + x1, line_y(line) + style.line_height - 2.0),
+                    Point::new(left(&layout) + x1, line_y(line) + style.line_height - 2.0),
                     Size::new(x2 - x1, 1.0),
                 );
                 if let Some(visible) = rect.intersection(&geo.text) {
@@ -1344,14 +1416,23 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 let (start, end) = (line_start(rope, line), line_end(rope, line));
                 let line_byte = rope.line_to_byte(line);
                 let mut layout = None;
+                // Of a long line only what is near the view: it may have
+                // thousands of matches.
+                let near = layouts[line - visible.start].bytes().map(|b| {
+                    let char = |byte| rope.byte_to_char(line_byte + byte);
+                    (char(b.start), char(b.end))
+                });
                 for &(span_from, span_to, color) in &spans {
+                    if near.is_some_and(|(a, b)| span_to < a || span_from > b) {
+                        continue;
+                    }
                     let (from, to) = (span_from.max(start), span_to.min(end));
                     let covers_newline = span_to > end && span_from <= end;
                     if from > to || (from == to && !covers_newline) {
                         continue;
                     }
                     let layout = layout.get_or_insert_with(|| {
-                        cache.get(fonts.raw(), style, &line_text(rope, line))
+                        state.piece(fonts.raw(), &mut cache, style, self.doc, line)
                     });
                     let x1 = layout.x_for_byte(rope.char_to_byte(from) - line_byte);
                     let mut x2 = layout.x_for_byte(rope.char_to_byte(to) - line_byte);
@@ -1359,7 +1440,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                         x2 += style.char_width * 0.5;
                     }
                     let rect = Rectangle::new(
-                        Point::new(text_x + x1, line_y(line)),
+                        Point::new(left(layout) + x1, line_y(line)),
                         Size::new(x2 - x1, style.line_height),
                     );
                     if let Some(visible) = rect.intersection(&geo.text) {
@@ -1385,7 +1466,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 let col = byte - rope.line_to_byte(line);
                 let (x1, x2) = (layout.x_for_byte(col), layout.x_for_byte(col + 1));
                 let rect = Rectangle::new(
-                    Point::new(text_x + x1, line_y(line)),
+                    Point::new(left(layout) + x1, line_y(line)),
                     Size::new(x2 - x1, style.line_height),
                 );
                 if let Some(bounds) = rect.intersection(&geo.text) {
@@ -1405,7 +1486,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             }
         }
 
-        self.draw_diagnostics(renderer, state, &geo, visible.clone(), text_x, &line_y);
+        self.draw_diagnostics(renderer, state, &geo, visible.clone(), &line_y);
         self.draw_changes(renderer, style, &geo, &visible, &line_y);
 
         if state.cursor_visible() {
@@ -1414,7 +1495,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 if !visible.contains(&line) {
                     continue;
                 }
-                let x = (text_x + state.caret_x(self.doc, r.head)).round();
+                let x = state.caret_x(self.doc, r.head, geo.origin_x).round();
                 if x >= geo.text.x && x < geo.text.x + geo.text.width {
                     renderer.fill_quad(
                         quad(Rectangle::new(
@@ -1432,8 +1513,8 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         renderer.with_layer(geo.text, |renderer| {
             for (line, text) in visible.clone().zip(&layouts) {
                 renderer.fill_raw(Raw {
-                    buffer: Arc::downgrade(&text.buffer),
-                    position: Point::new(text_x, line_y(line)),
+                    buffer: Arc::downgrade(&text.layout.buffer),
+                    position: Point::new(left(text), line_y(line)),
                     color: color(ui.foreground),
                     clip_bounds: geo.text,
                 });
@@ -1661,7 +1742,6 @@ impl<Message> EditorView<'_, Message> {
         state: &State,
         geo: &Geometry,
         visible: std::ops::Range<usize>,
-        text_x: f32,
         line_y: &dyn Fn(usize) -> f32,
     ) {
         let (Some(style), Some(last)) = (state.style(), visible.end.checked_sub(1)) else {
@@ -1693,7 +1773,8 @@ impl<Message> EditorView<'_, Message> {
             for line in lines {
                 let (start, end) = (line_start(rope, line), line_end(rope, line));
                 let (from, to) = (d.start.max(start), d.end.min(end));
-                let layout = cache.get(fonts.raw(), style, &line_text(rope, line));
+                let layout = state.piece(fonts.raw(), &mut cache, style, self.doc, line);
+                let left = layout.left(geo.origin_x, state.scroll.x);
                 let line_byte = rope.line_to_byte(line);
                 let x1 = layout.x_for_byte(rope.char_to_byte(from) - line_byte);
                 let mut x2 = layout.x_for_byte(rope.char_to_byte(to) - line_byte);
@@ -1702,7 +1783,7 @@ impl<Message> EditorView<'_, Message> {
                     x2 = x1 + style.char_width;
                 }
                 let y = line_y(line) + style.line_height - 3.0;
-                squiggle(renderer, text_x + x1, text_x + x2, y, color, geo.text);
+                squiggle(renderer, left + x1, left + x2, y, color, geo.text);
             }
         }
         for (line, severity) in gutter {

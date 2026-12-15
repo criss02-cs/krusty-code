@@ -1577,9 +1577,13 @@ impl App {
         let rope = doc.rope();
         let head = self.primary().head;
         let line = rope.char_to_line(head);
-        // Graphemes from the start of the line.
+        // Graphemes from the start of the line; chars if they are too many.
         let mut column = 1;
         let mut pos = rope.line_to_char(line);
+        if head - pos > widget::LONG_LINE {
+            column += head - pos;
+            pos = head;
+        }
         while pos < head {
             pos = next_grapheme_boundary(rope.slice(..), pos);
             column += 1;

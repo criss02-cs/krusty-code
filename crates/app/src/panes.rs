@@ -462,4 +462,52 @@ mod tests {
         ui.click(900.0, 600.0);
         assert!(ui.app.primary().head > 1);
     }
+
+    #[test]
+    fn a_very_long_line_is_edited_like_the_others() {
+        let dir = TempDir::new("long-line");
+        // 0000,0001,... 5 chars each; the second line starts with wide ones.
+        let numbers: String = (0..10_000).map(|i| format!("{i:04},")).collect();
+        let text = format!("corta\n{numbers}\n{}{numbers}\n", "è漢".repeat(50));
+        let path = dir.write("a.json", &text);
+        let mut ws = Workspace::new(&dir.0);
+        ws.open(path).unwrap();
+        let mut ui = Ui::new(ws);
+        let (x, y, lh) = ui.mark_position();
+        let line = |ui: &Ui, n: usize| ui.app.doc().rope().line(n).to_string();
+        // At the far end, then typing there.
+        ui.click(x + 100.0, y + lh * 1.5);
+        ui.key(Named::End, Modifiers::empty());
+        ui.type_text("fine");
+        assert!(line(&ui, 1).ends_with("9999,fine\n"));
+        ui.shot("long-end");
+        // A click there lands where it is seen: on the line below, the same
+        // place (the wide chars take 50 more columns).
+        let head = ui.app.primary().head;
+        let scrolled = ui
+            .app
+            .session
+            .scrolls
+            .get(ui.app.ws.pane(), ui.app.ws.active_id());
+        assert!(scrolled.unwrap().1 > 300_000.0);
+        ui.click(x + 300.0, y + lh * 1.5);
+        let a = ui.app.primary().head;
+        ui.click(x + 300.0, y + lh * 2.5);
+        let b = ui.app.primary().head;
+        let line_start = |n| ui.app.doc().rope().line_to_char(n);
+        assert!(a < head && a > head - 200, "{a} {head}");
+        assert_eq!((a - line_start(1)) - (b - line_start(2)), 50);
+        // What was clicked is what is selected and deleted.
+        ui.key(Named::ArrowLeft, Modifiers::SHIFT);
+        ui.key(Named::Backspace, Modifiers::empty());
+        assert_eq!(line(&ui, 2).chars().count(), 100 + 50_000);
+        ui.key(Named::Home, Modifiers::empty());
+        ui.shot("long-start");
+        let scrolled = ui
+            .app
+            .session
+            .scrolls
+            .get(ui.app.ws.pane(), ui.app.ws.active_id());
+        assert_eq!(scrolled.unwrap().1, 0.0);
+    }
 }

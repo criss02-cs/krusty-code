@@ -121,7 +121,11 @@ impl Files {
         }
         let lines = self.0.entry(path.to_path_buf()).or_insert_with(|| {
             let text = std::fs::read_to_string(path).ok()?;
-            Some(text.lines().map(|l| l.trim().to_owned()).collect())
+            Some(
+                text.lines()
+                    .map(|l| l.trim().chars().take(1000).collect())
+                    .collect(),
+            )
         });
         lines
             .as_ref()
