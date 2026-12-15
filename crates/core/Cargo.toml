@@ -11,6 +11,13 @@ similar = { version = "3.3.0", default-features = false, features = ["std"] } # 
 unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
 
+[dev-dependencies]
+criterion = { version = "0.8.2", default-features = false }
+
+[[bench]]
+name = "editing"
+harness = false
+
 [lints]
 workspace = true
 

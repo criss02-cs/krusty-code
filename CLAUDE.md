@@ -36,6 +36,7 @@ piccolo Zed/Lapce). Si lavora per milestone.
 cargo run -p editor -- <file>           # file; radice = repo git che lo contiene o la sua cartella
 cargo run -p editor -- <cartella>       # workspace con quella radice; senza argomenti: cartella corrente (vedi Workspace)
 cargo run --release -p editor-syntax --example timings   # tempi di parse/highlight su ~12.000 righe
+cargo bench -p editor-core              # criterion: 100.000 righe, 50 MB, una riga da 10 MB
 cargo build --release -p editor         # target\release\krustycode.exe (niente console)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
