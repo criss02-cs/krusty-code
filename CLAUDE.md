@@ -27,7 +27,7 @@ piccolo Zed/Lapce). Si lavora per milestone.
   albero e tab, branch). Commit, push, staging e blame: fuori perimetro, c'è il terminale.
 - **M6 (in corso, branch `m6-solidita`):** solidità, nessuna funzione nuova. Fatto: audit
   (`docs/audit.md`) e correzioni A1–A6, B1–B6, C1, C2; hot exit, backup e recupero dei
-  crash; prestazioni (vedi Prestazioni). Da fare: log, pacchetti e CI.
+  crash; prestazioni (vedi Prestazioni); log (vedi Log). Da fare: pacchetti e CI.
 - Da fare: code action, semantic tokens, inlay hint, debug (DAP).
 
 ## Comandi
@@ -41,7 +41,7 @@ cargo build --release -p editor         # target\release\krustycode.exe (niente 
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
-$env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # traffico JSON-RPC su file
+$env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # log LSP con il traffico, in un file a scelta
 ```
 
 - `cargo test`/`cargo clippy` **non** aggiornano `target\debug\krustycode.exe`: prima di
@@ -94,7 +94,7 @@ crates/lsp   (editor-lsp) lsp-types 0.97, serde_json, tokio (runtime proprio)
   jsonrpc.rs      Incoming (richiesta, risposta, notifica), builder dei messaggi
   position.rs     Encoding (utf-8/utf-16), to_lsp/from_lsp/advance sul Rope
   uri.rs          percorso ↔ URI file:// (lettere di unità, UNC, percent-encoding)
-  log.rs          log del traffico (EDITOR_LSP_LOG)
+  log.rs          log dei server (stderr, avvii, traffico se chiesto)
   client.rs       Client: processo o stream, richieste con ID, risposte al server,
                   cancel, initialize, shutdown
   sync.rs         SyncOptions, content_changes (didChange), Versions (risposte vecchie)
@@ -133,6 +133,9 @@ crates/session (editor-session) serde_json; nessuna dipendenza di UI
   lib.rs          Session (formato di session.json), Snapshot (sessione + testi)
   store.rs        Store: la cartella di una sessione, con lock; scrittura atomica
   saver.rs        Saver: il thread che scrive dopo 2 s di inattività (o ogni 10)
+crates/log   (editor-log)  tracing, tracing-subscriber; nessuna dipendenza di UI
+  lib.rs          init, set_level, recent (ultime righe, per i resoconti)
+  file.rs         RotatingFile: `a.log` → `a.1.log` → `a.2.log`, per dimensione
 crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore, trash
   build.rs        su Windows icona e nome del prodotto nell'exe (winresource, rc.exe)
   assets/         icon.png (512), krustycode.ico (PNG 16..256), window.rgba (64×64
@@ -140,6 +143,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
                   picker, chiusure, dialoghi), Message, update/view, subscription
   background.rs   thread con nome: run (None se va in panic), guard, report
+  logs.rs         avvio dei log, livello, "Apri log" e "Apri log LSP"
   crash.rs        panic hook: avviso (altri thread) o resoconto e copie (UI)
   session.rs      istantanea dopo ogni messaggio, ripristino, cambio di cartella
   mac_menu.rs     macOS: toglie "Quit" dal menu di sistema (Cmd+Q passa dall'app)
@@ -621,6 +625,22 @@ iced non permette.
   si avviano solo con `background::run`/`start`: chi aspetta riceve `None`, mai silenzio.
 - Messaggi all'utente: `App::notice` (barra di stato), o un modale se serve una risposta.
 
+### Log (`crates/log`, `lsp/src/log.rs`, `logs.rs`)
+- `editor_config::log_dir()` (`data_local_dir()/log`): `krustycode.log` (2 MB) e `lsp.log`
+  (10 MB), più due vecchi ciascuno. Rotazione nostra: `tracing-appender` gira solo per data.
+  Niente buffer: quello che precede un crash è nel file. Orari in UTC.
+- Si scrive con `tracing::{error,warn,info,debug}!` da qualsiasi crate; mai `eprintln!` (resta
+  solo per gli argomenti sbagliati e se il log non si apre). Avvisi ed errori vanno anche su
+  stderr. Mai il testo dei documenti.
+- `App::log_notice` e `show_modal` registrano già ogni messaggio della barra di stato e ogni
+  modale di errore: non ripeterli dove nascono.
+- `[log] level` vale per i nostri crate, anche a caldo; gli altri (wgpu, iced...) al più `warn`.
+  `[log] lsp_messages` aggiunge a `lsp.log` i messaggi JSON-RPC, con il testo dei file.
+  `EDITOR_LSP_LOG` vince: altro file, traffico compreso, senza rotazione.
+- La cartella dei log non è osservata (`watch.rs`): su macOS sta in quella della
+  configurazione e ogni riga ne genererebbe altre. "Apri log" rilegge il file.
+- I test non chiamano `init`: non scrivono niente.
+
 ### Split (`panes.rs`)
 - La disposizione (albero, proporzioni, separatori) è `pane_grid::State<PaneId>`; cosa
   contiene ogni pannello è nel `Workspace`. `sync_panes` toglie dalla griglia i pannelli
@@ -1039,8 +1059,8 @@ iced non permette.
 - Programma mancante → stato `NotFound` (nessun nuovo tentativo, l'editor funziona);
   crash → `Failed(messaggio)` con "Riavvia" nella barra di stato, che riapre tutti i
   documenti di quel server.
-- `EDITOR_LSP_LOG=<file>`: tutto il traffico (`-->` inviato, `<--` ricevuto, `err`
-  stderr, `!!` errori) con l'ora UTC.
+- `lsp.log`: `err` stderr, `log` `window/logMessage`, `!!` avvii, chiusure ed errori; con il
+  traffico anche `-->` inviato e `<--` ricevuto (vedi Log).
 - Test: `fake-lsp` è un `[[bin]]` del crate (`test = false`), usato da
   `tests/process.rs` tramite `CARGO_BIN_EXE_fake-lsp`: pubblica come diagnostica il
   testo che ha ricostruito dai `didChange` (così i test verificano la
@@ -1237,9 +1257,10 @@ dopo `SetForegroundWindow`.
 ## TODO e limiti noti
 Da fare quando serve (non sono stub nel codice):
 - Sessione: l'undo non sopravvive al riavvio; non si può disattivare; resoconti e sessioni
-  messe da parte non si cancellano mai; il resoconto non ha i log (arrivano con `tracing`);
+  messe da parte non si cancellano mai;
   i file si riaprono tutti prima della finestra. Crash (panic vero, `kill -9`) provati solo
   su macOS.
+- Log: due editor aperti insieme scrivono nello stesso file, e le righe non dicono quale dei due.
 - M4b: Invio non rientra la riga nuova (niente auto-indent), quindi neanche i
   rientri degli snippet su più righe oltre il primo livello; snippet annidati: vale
   l'ultimo; le choice (`${1|a,b|}`) inseriscono la prima senza menu; il popup del
