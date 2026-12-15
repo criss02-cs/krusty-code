@@ -30,6 +30,14 @@ pub enum Modal {
         name: String,
         hash: u64,
     },
+    /// Saving would overwrite what another program wrote; with `closing`,
+    /// the save was the answer to a close.
+    SaveConflict {
+        id: DocId,
+        name: String,
+        hash: u64,
+        closing: bool,
+    },
     /// "Replace N matches in M files?" (project search).
     ConfirmReplace {
         count: usize,
@@ -60,6 +68,8 @@ impl Modal {
             | Self::ConfirmDelete { .. }
             | Self::DiskConflict { .. }
             | Self::ConfirmReplace { .. } => Choice::Save,
+            // Reloading can be undone, overwriting cannot.
+            Self::SaveConflict { .. } => Choice::Discard,
             Self::Error { .. } | Self::Info { .. } => Choice::Dismiss,
         }
     }
@@ -96,6 +106,21 @@ impl Modal {
                     space::horizontal(),
                     action("Mantieni la mia", Choice::Dismiss, secondary),
                     action("Ricarica", Choice::Save, button::primary),
+                ]
+                .spacing(8)
+                .into(),
+            ),
+            Self::SaveConflict { name, .. } => (
+                "File modificato sul disco",
+                format!(
+                    "{name} è stato modificato da un altro programma: salvando si perdono quelle \
+                     modifiche. Ricarica prende il testo del disco (si può annullare)."
+                ),
+                row![
+                    action("Sovrascrivi", Choice::Save, button::danger),
+                    space::horizontal(),
+                    action("Annulla", Choice::Dismiss, secondary),
+                    action("Ricarica", Choice::Discard, button::primary),
                 ]
                 .spacing(8)
                 .into(),

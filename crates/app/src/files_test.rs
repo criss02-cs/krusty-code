@@ -7,7 +7,7 @@ use editor_project::watcher::FsEvent;
 use iced::keyboard::{Modifiers, key::Named};
 
 use crate::Message;
-use crate::modal::Modal;
+use crate::modal::{Choice, Modal};
 use crate::ui_test::{MOD, TempDir, Ui};
 
 /// The app with `name` open.
@@ -58,4 +58,36 @@ fn a_deleted_file_is_not_closed_without_asking() {
     ui.key(Named::Enter, Modifiers::empty());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "unica copia\n");
     assert!(ui.app.doc().buffer().path().is_none());
+}
+
+#[test]
+fn saving_does_not_overwrite_what_others_wrote() {
+    let (_dir, path, mut ui) = open("overwrite", "a.txt", "base\n");
+    let disk = || std::fs::read_to_string(&path).unwrap();
+    let asked = |ui: &Ui| matches!(ui.app.modal, Some(Modal::SaveConflict { .. }));
+    ui.type_text("x");
+    std::fs::write(&path, "altri\n").unwrap();
+    // The watcher has not said anything yet; it does while the modal is shown.
+    ui.chord("s", MOD);
+    assert!(asked(&ui));
+    ui.send(Message::Fs(vec![FsEvent::Changed(path.clone())]));
+    ui.shot("save-conflict");
+    ui.key(Named::Escape, Modifiers::empty());
+    assert!(ui.app.modal.is_none(), "asked once, not twice");
+    assert_eq!(disk(), "altri\n");
+    // Still unknown: asked again. Closing stops if the file is reloaded.
+    ui.chord("w", MOD);
+    ui.key(Named::Enter, Modifiers::empty());
+    assert!(asked(&ui));
+    ui.key(Named::Enter, Modifiers::empty());
+    assert_eq!(ui.app.doc().rope().to_string(), "altri\n");
+    assert!(ui.app.closing.is_none() && !ui.app.doc().is_modified());
+    ui.chord("z", MOD);
+    assert_eq!(ui.app.doc().rope().to_string(), "xbase\n");
+    // Overwriting, when chosen.
+    std::fs::write(&path, "ancora\n").unwrap();
+    ui.chord("s", MOD);
+    ui.send(Message::Modal(Choice::Save));
+    assert_eq!(disk(), "xbase\n");
+    assert!(ui.app.modal.is_none() && !ui.app.doc().is_modified());
 }

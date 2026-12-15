@@ -39,9 +39,8 @@ pub struct Watch {
     /// Whether the global configuration folder is watched (it may not
     /// exist yet).
     global: bool,
-    /// Documents changed on disk and here, waiting for the modal (with the
-    /// hash of the file's content).
-    pub conflicts: Vec<(DocId, u64)>,
+    /// Documents changed on disk and here, waiting for the modal.
+    pub conflicts: Vec<DocId>,
 }
 
 impl Default for Watch {
@@ -206,9 +205,9 @@ impl App {
                 continue;
             };
             match doc.check_disk(Instant::now()) {
-                Ok(DiskChange::Conflict(hash)) => {
-                    self.watch.conflicts.retain(|(c, _)| *c != id);
-                    self.watch.conflicts.push((id, hash));
+                Ok(DiskChange::Conflict(_)) => {
+                    self.watch.conflicts.retain(|c| *c != id);
+                    self.watch.conflicts.push(id);
                 }
                 Ok(DiskChange::Unchanged | DiskChange::Reloaded | DiskChange::Deleted) => {}
                 Err(e) => eprintln!("krustycode: rilettura non riuscita: {e}"),
@@ -222,13 +221,13 @@ impl App {
             return;
         }
         while !self.watch.conflicts.is_empty() {
-            let (id, hash) = self.watch.conflicts.remove(0);
-            if let Some(doc) = self.ws.get(id) {
-                self.show_modal(Modal::DiskConflict {
-                    id,
-                    name: doc.buffer().display_name(),
-                    hash,
-                });
+            let id = self.watch.conflicts.remove(0);
+            // Looked at again: it may have been saved or reloaded meanwhile.
+            if let Some(doc) = self.ws.get_mut(id)
+                && let Ok(DiskChange::Conflict(hash)) = doc.check_disk(Instant::now())
+            {
+                let name = doc.buffer().display_name();
+                self.show_modal(Modal::DiskConflict { id, name, hash });
                 return;
             }
         }
@@ -236,6 +235,7 @@ impl App {
 
     /// The answer to the conflict modal.
     pub(crate) fn resolve_conflict(&mut self, id: DocId, hash: u64, reload: bool) {
+        self.watch.conflicts.retain(|c| *c != id);
         let Some(doc) = self.ws.get_mut(id) else {
             return;
         };

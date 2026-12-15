@@ -1232,6 +1232,16 @@ impl App {
         if doc.buffer().path().is_none() {
             return Task::none();
         }
+        if let Some(hash) = doc.disk_conflict() {
+            let name = doc.buffer().display_name();
+            self.show_modal(Modal::SaveConflict {
+                id,
+                name,
+                hash,
+                closing,
+            });
+            return Task::none();
+        }
         let saved = doc.save();
         if saved.is_ok() {
             self.lsp_saved(id);
@@ -1348,6 +1358,24 @@ impl App {
         };
         if let Modal::DiskConflict { id, hash, .. } = modal {
             self.resolve_conflict(id, hash, choice == Choice::Save);
+            return operation::focus(widget::EDITOR_ID);
+        }
+        if let Modal::SaveConflict {
+            id, hash, closing, ..
+        } = modal
+        {
+            if choice == Choice::Save {
+                self.resolve_conflict(id, hash, false);
+                return self.save_now(id, closing);
+            }
+            // Nothing was saved: nothing closes.
+            if closing {
+                self.closing = None;
+            }
+            self.watch.conflicts.retain(|c| *c != id);
+            if choice == Choice::Discard {
+                self.resolve_conflict(id, hash, true);
+            }
             return operation::focus(widget::EDITOR_ID);
         }
         if let Modal::ConfirmReplace { .. } = modal {

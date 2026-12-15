@@ -60,6 +60,21 @@ impl Document {
         Ok(DiskChange::Reloaded)
     }
 
+    /// To be asked before saving: the hash of the file if it is not the one we
+    /// know and has another text. The watcher may not have told us yet (or
+    /// not at all, outside the root). A file that cannot be read is not a
+    /// conflict: saving it will say why.
+    pub fn disk_conflict(&self) -> Option<u64> {
+        let bytes = std::fs::read(self.buffer.path()?).ok()?;
+        let hash = ContentHash::of(&bytes);
+        if self.buffer.disk_hash() == Some(hash) {
+            return None;
+        }
+        let same_text = std::str::from_utf8(&bytes)
+            .is_ok_and(|text| self.rope() == line_ending::normalize(text).as_str());
+        (!same_text).then_some(hash)
+    }
+
     /// "Reload": the file's content replaces ours (one undo step).
     pub fn reload_from_disk(&mut self, now: Instant) -> io::Result<()> {
         let Some(path) = self.buffer.path().map(ToOwned::to_owned) else {
@@ -205,6 +220,29 @@ mod tests {
         doc.reload_from_disk(Instant::now()).unwrap();
         assert_eq!(text(&doc), "c\n");
         assert!(!doc.is_modified());
+    }
+
+    #[test]
+    fn a_conflict_is_seen_before_saving() {
+        let file = TempFile::new("before.txt", "a\n");
+        let mut doc = Document::open(&file.0).unwrap();
+        doc.execute(PaneId::default(), Command::InsertText("b".into()), &ctx());
+        assert_eq!(doc.disk_conflict(), None);
+        // The same text as ours, with other line endings.
+        file.write("ba\r\n");
+        assert_eq!(doc.disk_conflict(), None);
+        // Also what is not text.
+        std::fs::write(&file.0, b"\xff").unwrap();
+        let hash = doc.disk_conflict().unwrap();
+        doc.keep_mine(hash);
+        assert_eq!(doc.disk_conflict(), None);
+        std::fs::remove_file(&file.0).unwrap();
+        assert_eq!(doc.disk_conflict(), None);
+        // A file created by others where ours was to be.
+        let mut doc = Document::open(&file.0).unwrap();
+        file.write("di altri\n");
+        doc.execute(PaneId::default(), Command::InsertText("c".into()), &ctx());
+        assert!(doc.disk_conflict().is_some());
     }
 
     #[test]
