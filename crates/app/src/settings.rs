@@ -187,7 +187,7 @@ impl App {
             for e in &errors {
                 eprintln!("krustycode: {e}");
             }
-            self.modal = Some(Modal::Error {
+            self.show_modal(Modal::Error {
                 title: "Errori nella configurazione".to_owned(),
                 details: describe(&errors),
             });
@@ -224,7 +224,7 @@ impl App {
             self.watch_global_dir();
         }
         if let Err(e) = result {
-            self.modal = Some(Modal::Error {
+            self.show_modal(Modal::Error {
                 title: "Impossibile salvare il tema".to_owned(),
                 details: format!("{}\n{e}", path.display()),
             });
@@ -272,7 +272,7 @@ impl App {
             editor_config::global_file()
         };
         let Some(path) = path else {
-            self.modal = Some(Modal::Error {
+            self.show_modal(Modal::Error {
                 title: "Impostazioni non disponibili".to_owned(),
                 details: "Cartella home non trovata.".to_owned(),
             });
@@ -284,7 +284,7 @@ impl App {
                 .map_or(Ok(()), std::fs::create_dir_all)
                 .and_then(|()| std::fs::write(&path, EXAMPLE));
             if let Err(e) = created {
-                self.modal = Some(Modal::Error {
+                self.show_modal(Modal::Error {
                     title: "Impossibile creare il file delle impostazioni".to_owned(),
                     details: format!("{}\n{e}", path.display()),
                 });

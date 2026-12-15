@@ -535,7 +535,7 @@ impl App {
                     || path.display().to_string(),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                self.modal = Some(Modal::ConfirmDelete { path, name });
+                self.show_modal(Modal::ConfirmDelete { path, name });
                 Task::none()
             }
             MenuAction::CopyPath | MenuAction::CopyRelativePath => {
@@ -588,7 +588,7 @@ impl App {
             }
         };
         result.unwrap_or_else(|e| {
-            self.modal = Some(Modal::Error {
+            self.show_modal(Modal::Error {
                 title: "Operazione non riuscita".to_owned(),
                 details: e.to_string(),
             });
@@ -645,7 +645,7 @@ impl App {
                 }
             }
             Err(e) => {
-                self.modal = Some(Modal::Error {
+                self.show_modal(Modal::Error {
                     title: "Impossibile spostare nel cestino".to_owned(),
                     details: format!("{}\n{e}", path.display()),
                 });
@@ -658,7 +658,7 @@ impl App {
     fn open_file(&mut self, path: &Path) {
         self.git.compare = None;
         if let Err(e) = self.ws.open(path) {
-            self.modal = Some(Modal::Error {
+            self.show_modal(Modal::Error {
                 title: "Impossibile aprire il file".to_owned(),
                 details: format!("{}\n{e}", path.display()),
             });

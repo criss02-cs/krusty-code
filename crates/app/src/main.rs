@@ -7,6 +7,8 @@ mod completion;
 mod diagnostics;
 mod dialog;
 mod file_tree;
+#[cfg(test)]
+mod files_test;
 mod format;
 mod git;
 mod goto;
@@ -41,7 +43,7 @@ mod watch;
 mod widget;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -94,6 +96,9 @@ struct App {
     /// The in-app modal (close confirmation, error), when shown. Meanwhile
     /// the rest of the window ignores input.
     modal: Option<Modal>,
+    /// Modals that came while another was shown, in order (see
+    /// [`Self::show_modal`]).
+    modals: VecDeque<Modal>,
     /// The first key of a two-key shortcut: the next key completes it.
     chord: Option<Chord>,
     keymap: Keymap,
@@ -269,6 +274,7 @@ impl App {
             theme: AppTheme::dark(),
             dialogs: 0,
             modal: None,
+            modals: VecDeque::new(),
             chord: None,
             keymap: Keymap::default(),
             menu: false,
@@ -566,6 +572,9 @@ impl App {
             && let Some(path) = self.ws.active_doc().buffer().path()
         {
             self.sidebar.tree.reveal(path);
+        }
+        if self.modal.is_none() {
+            self.modal = self.modals.pop_front();
         }
         self.show_conflict();
         let parse = self.sync_docs();
@@ -1100,7 +1109,7 @@ impl App {
         match self.ws.open(&path) {
             Ok(_) => operation::focus(widget::EDITOR_ID),
             Err(e) => {
-                self.modal = Some(Modal::Error {
+                self.show_modal(Modal::Error {
                     title: "Impossibile aprire il file".to_owned(),
                     details: format!("{}\n{e}", path.display()),
                 });
@@ -1261,7 +1270,7 @@ impl App {
             .get(id)
             .map_or_else(String::new, |d| d.buffer().display_name());
         eprintln!("krustycode: impossibile salvare {name}: {e}");
-        self.modal = Some(Modal::Error {
+        self.show_modal(Modal::Error {
             title: format!("Impossibile salvare {name}"),
             details: e.to_string(),
         });
@@ -1309,7 +1318,7 @@ impl App {
                 Close::NeedsConfirmation => {
                     self.ws.activate(id);
                     let name = self.ws.active_doc().buffer().display_name();
-                    self.modal = Some(Modal::ConfirmClose { id, name });
+                    self.show_modal(Modal::ConfirmClose { id, name });
                     return Task::none();
                 }
             }
@@ -1319,6 +1328,16 @@ impl App {
             self.quit()
         } else {
             operation::focus(widget::EDITOR_ID)
+        }
+    }
+
+    /// Shows `modal`, after those already waiting for an answer: replacing
+    /// one would lose its question (and the close that depends on it).
+    pub(crate) fn show_modal(&mut self, modal: Modal) {
+        if self.modal.is_none() {
+            self.modal = Some(modal);
+        } else if self.modal.as_ref() != Some(&modal) && !self.modals.contains(&modal) {
+            self.modals.push_back(modal);
         }
     }
 

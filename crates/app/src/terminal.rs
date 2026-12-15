@@ -236,12 +236,12 @@ impl App {
         let terminal = match Terminal::spawn(options, size, notify) {
             Ok(terminal) => terminal,
             Err(e) => {
-                self.modal = Some(Modal::Error {
+                self.show_modal(Modal::Error {
                     title: "Impossibile avviare la shell".to_owned(),
                     details: e.to_string(),
                 });
-                return if t.tabs.is_empty() {
-                    t.hide()
+                return if self.terminals.tabs.is_empty() {
+                    self.terminals.hide()
                 } else {
                     Task::none()
                 };

@@ -6,7 +6,7 @@ use iced::widget::{button, column, container, mouse_area, opaque, row, space, te
 use iced::{Border, Color, Element, Length, Shadow, Theme, Vector};
 
 /// A question or a report waiting for the user.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Modal {
     /// "Save changes to `name`?" before closing document `id`.
     ConfirmClose {

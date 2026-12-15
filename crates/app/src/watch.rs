@@ -224,7 +224,7 @@ impl App {
         while !self.watch.conflicts.is_empty() {
             let (id, hash) = self.watch.conflicts.remove(0);
             if let Some(doc) = self.ws.get(id) {
-                self.modal = Some(Modal::DiskConflict {
+                self.show_modal(Modal::DiskConflict {
                     id,
                     name: doc.buffer().display_name(),
                     hash,
@@ -242,7 +242,7 @@ impl App {
         if !reload {
             doc.keep_mine(hash);
         } else if let Err(e) = doc.reload_from_disk(Instant::now()) {
-            self.modal = Some(Modal::Error {
+            self.show_modal(Modal::Error {
                 title: "Impossibile ricaricare il file".to_owned(),
                 details: e.to_string(),
             });

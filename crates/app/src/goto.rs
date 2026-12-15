@@ -187,7 +187,7 @@ impl App {
         let id = match self.ws.open(&jump.path) {
             Ok(id) => id,
             Err(e) => {
-                self.modal = Some(Modal::Error {
+                self.show_modal(Modal::Error {
                     title: "Impossibile aprire il file".to_owned(),
                     details: format!("{}\n{e}", jump.path.display()),
                 });

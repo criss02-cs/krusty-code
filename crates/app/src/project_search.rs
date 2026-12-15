@@ -485,10 +485,11 @@ impl App {
             Msg::ReplaceAll => {
                 let files = s.results.len();
                 let count = s.total();
-                self.modal = Some(Modal::ConfirmReplace {
+                let replacement = s.replace.clone();
+                self.show_modal(Modal::ConfirmReplace {
                     count,
                     files,
-                    replacement: s.replace.clone(),
+                    replacement,
                 });
                 return Task::none();
             }
@@ -502,7 +503,7 @@ impl App {
         let id = match self.ws.open(path) {
             Ok(id) => id,
             Err(e) => {
-                self.modal = Some(Modal::Error {
+                self.show_modal(Modal::Error {
                     title: "Impossibile aprire il file".to_owned(),
                     details: format!("{}\n{e}", path.display()),
                 });
@@ -558,7 +559,7 @@ impl App {
             details.push_str("\n\nNon modificati:\n");
             details.push_str(&errors.join("\n"));
         }
-        self.modal = Some(Modal::Info {
+        self.show_modal(Modal::Info {
             title: "Sostituisci nei file".to_owned(),
             details,
         });

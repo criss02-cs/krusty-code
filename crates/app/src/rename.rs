@@ -250,7 +250,7 @@ impl App {
         match self.apply_workspace_edit(pending, edit) {
             Ok(summary) => summary.report(self),
             Err(e) => {
-                self.modal = Some(Modal::Error {
+                self.show_modal(Modal::Error {
                     title: "Rinomina non applicata".into(),
                     details: e,
                 });
@@ -461,7 +461,7 @@ impl Summary {
                         format!("{label}: {n}{note}")
                     })
                     .collect();
-                app.modal = Some(Modal::Info {
+                app.show_modal(Modal::Info {
                     title: format!("Rinominati {edits} punti in {} file", self.files.len()),
                     details: format!("{}\n\nI file modificati non sono salvati.", list.join("\n")),
                 });
