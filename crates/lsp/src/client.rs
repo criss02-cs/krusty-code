@@ -228,7 +228,7 @@ impl Client {
         opts.rt.spawn(async move {
             while let Some(body) = out_rx.recv().await {
                 if let Some(log) = &log {
-                    log.write(&name, "-->", &String::from_utf8_lossy(&body));
+                    log.traffic(&name, "-->", &body);
                 }
                 if write_frame(&mut writer, &body).await.is_err() {
                     break;
@@ -263,7 +263,7 @@ impl Client {
                     }
                 };
                 if let Some(log) = &log {
-                    log.write(&name, "<--", &String::from_utf8_lossy(&body));
+                    log.traffic(&name, "<--", &body);
                 }
                 match Incoming::parse(&body) {
                     Ok(Incoming::Response { id, result }) => {
@@ -303,6 +303,12 @@ impl Client {
                         let _ = out.send(jsonrpc::response(&req_id, &result));
                     }
                     Ok(Incoming::Notification { method, params }) => {
+                        if let Some(log) = &log
+                            && method == "window/logMessage"
+                            && let Some(text) = params["message"].as_str()
+                        {
+                            log.write(&name, "log", text);
+                        }
                         let _ = events.send(ServerEvent {
                             server: id,
                             process,

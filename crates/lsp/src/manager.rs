@@ -148,6 +148,16 @@ impl Manager {
         Ok(manager)
     }
 
+    /// For the servers started from now on. A log asked for with
+    /// `EDITOR_LSP_LOG` stays.
+    pub fn set_log(&mut self, log: Log) {
+        self.log.get_or_insert(log);
+    }
+
+    pub fn log(&self) -> Option<&Log> {
+        self.log.as_ref()
+    }
+
     /// The `PATH` of the login shell (see [`shell_env`]), for [`set_path`].
     ///
     /// [`set_path`]: Self::set_path
@@ -280,11 +290,19 @@ impl Manager {
         let process = server.process;
         let Some(program) = servers::find_program(&server.config.command, path.as_deref()) else {
             server.status = Status::NotFound;
+            tracing::warn!("{} non trovato nel PATH", server.config.command);
             if let Some(log) = &log {
                 log.write(&server.config.name, "!!", "programma non trovato nel PATH");
             }
             return None;
         };
+        let (name, root) = (&server.config.name, server.root.display());
+        tracing::info!("{name}: avvio di {} in {root}", program.display());
+        if let Some(log) = &log {
+            let args = &server.config.args;
+            let text = format!("avvio: {} {args:?} in {root}", program.display());
+            log.write(name, "!!", &text);
+        }
         let mut command = tokio::process::Command::new(program);
         command.args(&server.config.args).current_dir(&server.root);
         // The servers start programs too (cargo, node).
@@ -315,6 +333,7 @@ impl Manager {
         let client = match Client::spawn(command, opts) {
             Ok(client) => client,
             Err(e) => {
+                tracing::error!("{}: avvio fallito: {e}", server.config.name);
                 server.status = if e.kind() == io::ErrorKind::NotFound {
                     Status::NotFound
                 } else {
@@ -354,6 +373,7 @@ impl Manager {
                 server.sync = SyncOptions::from_capabilities(&caps);
                 server.capabilities = Some(caps);
                 server.status = Status::Running;
+                tracing::info!("{}: pronto", server.config.name);
                 let docs: Vec<DocId> = self
                     .docs
                     .iter()
@@ -365,6 +385,7 @@ impl Manager {
                 }
             }
             Err(e) => {
+                tracing::error!("{}: initialize fallito: {e}", server.config.name);
                 server.status = Status::Failed(e.to_string());
                 if let Some(client) = server.client.take() {
                     // Not usable: shut it down (the task is already spawned).
@@ -565,8 +586,9 @@ impl Manager {
         // A new process registers again.
         server.watchers = Watchers::default();
         if !expected {
-            server.status =
-                Status::Failed(status.unwrap_or_else(|| "connessione chiusa".to_owned()));
+            let why = status.unwrap_or_else(|| "connessione chiusa".to_owned());
+            tracing::error!("{}: si è fermato: {why}", server.config.name);
+            server.status = Status::Failed(why);
         } else if !matches!(server.status, Status::Failed(_)) {
             // After a failed `initialize` the reason stays.
             server.status = Status::Stopped;

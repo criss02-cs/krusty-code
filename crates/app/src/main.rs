@@ -20,6 +20,7 @@ mod huge;
 mod keymap;
 mod link;
 mod locations;
+mod logs;
 mod lsp;
 #[cfg(target_os = "macos")]
 mod mac_menu;
@@ -154,6 +155,7 @@ struct App {
     session: session::Session,
     frame_times: frame_times::FrameTimes,
     huge: huge::Huge,
+    logs: logs::Logs,
     /// Everything is saved and the servers are stopping: no more input.
     quitting: bool,
 }
@@ -283,7 +285,7 @@ impl App {
             panes: panes::Panes::new(ws.pane()),
             ws,
             clipboard: arboard::Clipboard::new()
-                .inspect_err(|e| eprintln!("krustycode: appunti non disponibili: {e}"))
+                .inspect_err(|e| tracing::warn!("appunti non disponibili: {e}"))
                 .ok(),
             search: None,
             picker: None,
@@ -323,6 +325,7 @@ impl App {
             session: session::Session::default(),
             frame_times: frame_times::FrameTimes::default(),
             huge: huge::Huge::default(),
+            logs: logs::Logs::default(),
             quitting: false,
         }
     }
@@ -414,6 +417,7 @@ impl App {
     fn timed_update(&mut self, message: Message) -> Task<Message> {
         let start = Instant::now();
         let task = self.update(message);
+        self.log_notice();
         self.frame_times.updated(start);
         task
     }
@@ -734,10 +738,14 @@ impl App {
 
     /// The next start without a folder reopens this one.
     fn remember_folder(&self) {
+        match self.ws.root() {
+            Some(root) => tracing::info!("cartella: {}", root.display()),
+            None => tracing::info!("nessuna cartella"),
+        }
         if let Some(root) = self.ws.root()
             && let Err(e) = editor_config::save_last_folder(root)
         {
-            eprintln!("krustycode: ultima cartella non salvata: {e}");
+            tracing::warn!("ultima cartella non salvata: {e}");
         }
     }
 
@@ -973,6 +981,8 @@ impl App {
             Cmd::FolderOpen => self.open_folder(),
             Cmd::FileSave => self.save(self.ws.active_id(), false),
             Cmd::Quit => self.request_quit(),
+            Cmd::OpenLog => self.open_log(false),
+            Cmd::OpenLspLog => self.open_log(true),
             Cmd::Settings => self.open_settings(false),
             Cmd::ProjectSettings => self.open_settings(true),
             Cmd::Palette => {
@@ -1164,7 +1174,10 @@ impl App {
     fn open(&mut self, path: PathBuf) -> Task<Message> {
         self.git.compare = None;
         match self.ws.open(&path) {
-            Ok(_) => operation::focus(widget::EDITOR_ID),
+            Ok(_) => {
+                tracing::debug!("aperto {}", path.display());
+                operation::focus(widget::EDITOR_ID)
+            }
             Err(e) => {
                 self.show_modal(Modal::Error {
                     title: "Impossibile aprire il file".to_owned(),
@@ -1301,6 +1314,7 @@ impl App {
         }
         let saved = doc.save();
         if saved.is_ok() {
+            tracing::debug!("salvato {}", doc.buffer().display_name());
             self.lsp_saved(id);
         }
         match saved {
@@ -1336,7 +1350,6 @@ impl App {
             .ws
             .get(id)
             .map_or_else(String::new, |d| d.buffer().display_name());
-        eprintln!("krustycode: impossibile salvare {name}: {e}");
         self.show_modal(Modal::Error {
             title: format!("Impossibile salvare {name}"),
             details: e.to_string(),
@@ -1407,6 +1420,9 @@ impl App {
     /// Shows `modal`, after those already waiting for an answer: replacing
     /// one would lose its question (and the close that depends on it).
     pub(crate) fn show_modal(&mut self, modal: Modal) {
+        if let Modal::Error { title, details } = &modal {
+            tracing::error!("{title}: {details}");
+        }
         if self.modal.is_none() {
             self.modal = Some(modal);
         } else if self.modal.as_ref() != Some(&modal) && !self.modals.contains(&modal) {
@@ -1693,7 +1709,7 @@ const APP_TITLE: &str = "KrustyCode";
 fn window_icon() -> Option<window::Icon> {
     const RGBA: &[u8] = include_bytes!("../assets/window.rgba");
     window::icon::from_rgba(RGBA.to_vec(), 64, 64)
-        .inspect_err(|e| eprintln!("krustycode: icona non valida: {e}"))
+        .inspect_err(|e| tracing::warn!("icona non valida: {e}"))
         .ok()
 }
 
@@ -1722,6 +1738,7 @@ fn workspace_from_args() -> Result<Workspace, String> {
 }
 
 fn main() -> ExitCode {
+    logs::init();
     crash::install();
     let ws = match workspace_from_args() {
         Ok(ws) => ws,
@@ -1736,6 +1753,7 @@ fn main() -> ExitCode {
     let result = iced::application(
         move || {
             let mut app = App::new(ws.take().unwrap_or_else(Workspace::without_root));
+            app.open_logs(editor_config::log_dir());
             app.load_settings();
             // After the migration of the old configuration folder, which
             // must not find the new one already there (same folder on macOS).
@@ -1769,9 +1787,12 @@ fn main() -> ExitCode {
     .run();
 
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            tracing::info!("fine");
+            ExitCode::SUCCESS
+        }
         Err(e) => {
-            eprintln!("krustycode: {e}");
+            tracing::error!("{e}");
             ExitCode::FAILURE
         }
     }

@@ -43,7 +43,7 @@ pub fn listen() -> UnboundedReceiver<Swipe> {
         NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::Swipe, &handler)
     };
     if monitor.is_none() {
-        eprintln!("krustycode: swipe del mouse non disponibili");
+        tracing::warn!("swipe del mouse non disponibili");
     }
     rx
 }

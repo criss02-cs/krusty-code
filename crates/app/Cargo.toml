@@ -15,6 +15,7 @@ editor-config = { version = "0.1.0", path = "../config" }
 editor-core = { version = "0.1.0", path = "../core" }
 editor-git = { version = "0.1.0", path = "../git" }
 editor-lsp = { version = "0.1.0", path = "../lsp" }
+editor-log = { version = "0.1.0", path = "../log" }
 editor-project = { version = "0.1.0", path = "../project" }
 editor-session = { version = "0.1.0", path = "../session" }
 editor-syntax = { version = "0.1.0", path = "../syntax" }
@@ -27,6 +28,7 @@ rfd = "0.18"
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", default-features = false, features = ["sync"] }
 toml_edit = "0.25"
+tracing = "0.1.45"
 trash = "5"
 
 # The headless window of the tests (ui_test.rs); the version of iced.

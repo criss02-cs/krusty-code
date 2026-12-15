@@ -13,6 +13,8 @@ pub enum Cmd {
     TabNext,
     TabPrev,
     Quit,
+    OpenLog,
+    OpenLspLog,
     Settings,
     ProjectSettings,
     ThemeSelect,
@@ -188,6 +190,8 @@ pub static COMMANDS: &[Info] = &[
         &["ctrl+shift+tab"],
     ),
     app(Cmd::Quit, "app.quit", "Esci", QUIT),
+    app(Cmd::OpenLog, "log.open", "Apri log", &[]),
+    app(Cmd::OpenLspLog, "log.open_lsp", "Apri log LSP", &[]),
     app(
         Cmd::Settings,
         "settings.open",

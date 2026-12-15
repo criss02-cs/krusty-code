@@ -192,7 +192,7 @@ pub fn builtin() -> Vec<Theme> {
             Ok(theme) => Some(theme),
             Err(e) => {
                 // A test makes sure this never happens.
-                eprintln!("editor: tema integrato non valido: {e}");
+                tracing::error!("tema integrato non valido: {e}");
                 None
             }
         })

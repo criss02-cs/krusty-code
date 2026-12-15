@@ -16,6 +16,11 @@ pub fn backup_dir() -> Option<PathBuf> {
     file().map(|f| f.with_file_name("backup"))
 }
 
+/// Where the logs are.
+pub fn log_dir() -> Option<PathBuf> {
+    file().map(|f| f.with_file_name("log"))
+}
+
 /// The last folder opened, if it still exists.
 pub fn last_folder() -> Option<PathBuf> {
     read(&file()?)

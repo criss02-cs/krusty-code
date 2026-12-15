@@ -12,8 +12,10 @@ pub mod theme;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub use config::{Config, DEFAULT_THEME, Editor, Files, Ignored, Language, Lsp, Terminal};
-pub use last_folder::{backup_dir, last_folder, save_last_folder};
+pub use config::{
+    Config, DEFAULT_THEME, Editor, Files, Ignored, Language, Log, LogLevel, Lsp, Terminal,
+};
+pub use last_folder::{backup_dir, last_folder, log_dir, save_last_folder};
 pub use load::{ConfigError, Loaded, from_sources, load};
 
 /// The application's name, for its folders (one place to rename it).

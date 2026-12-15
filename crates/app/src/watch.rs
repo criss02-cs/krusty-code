@@ -92,15 +92,13 @@ impl App {
         let slot = Arc::downgrade(&self.watch.watcher);
         let root = self.ws.root().map(Path::to_path_buf);
         // On macOS inside the configuration folder: we write there all the time.
-        let backups = editor_config::backup_dir();
+        let ours = [editor_config::backup_dir(), editor_config::log_dir()];
         // Starting reads the whole root: seconds or minutes if it is huge.
         background::start("watcher", move || {
             let git_dirs = root.as_deref().map(editor_git::git_dirs);
             let git_dirs = git_dirs.unwrap_or_default();
             let watcher = Watcher::new(root.as_deref(), &extra, &git_dirs, move |mut events| {
-                if let Some(backups) = &backups {
-                    events.retain(|e| !is_inside(e, backups));
-                }
+                events.retain(|e| !ours.iter().flatten().any(|dir| is_inside(e, dir)));
                 if !events.is_empty() {
                     let _ = sender.unbounded_send(events);
                 }

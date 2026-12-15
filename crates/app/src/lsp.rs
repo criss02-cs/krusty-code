@@ -91,7 +91,7 @@ pub enum Msg {
 impl Lsp {
     pub fn new() -> Self {
         let mut manager = Manager::new()
-            .inspect_err(|e| eprintln!("krustycode: LSP non disponibile: {e}"))
+            .inspect_err(|e| tracing::error!("LSP non disponibile: {e}"))
             .ok();
         let receiver = manager.as_mut().and_then(Manager::take_events);
         Self {

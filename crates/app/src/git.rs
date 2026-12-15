@@ -495,7 +495,7 @@ impl App {
                 let snapshot = match result {
                     Some(Ok(snapshot)) => Some(Box::new(snapshot)),
                     Some(Err(e)) => {
-                        eprintln!("krustycode: stato di git non leggibile: {e}");
+                        tracing::warn!("stato di git non leggibile: {e}");
                         None
                     }
                     None => None,

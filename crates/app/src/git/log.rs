@@ -188,7 +188,7 @@ impl App {
                 let log = match result {
                     Some(Ok(log)) => Some(log.unwrap_or_default()),
                     Some(Err(e)) => {
-                        eprintln!("krustycode: commit non leggibili: {e}");
+                        tracing::warn!("commit non leggibili: {e}");
                         None
                     }
                     None => None,
@@ -226,7 +226,7 @@ impl App {
                 let files = match result {
                     Some(Ok(files)) => Some(files),
                     Some(Err(e)) => {
-                        eprintln!("krustycode: commit {} non leggibile: {e}", oid.short());
+                        tracing::warn!("commit {} non leggibile: {e}", oid.short());
                         None
                     }
                     None => None,

@@ -71,10 +71,7 @@ impl LanguageConfig {
                         })
                     }
                     Err(e) => {
-                        eprintln!(
-                            "editor: query di highlighting di {} non valida: {e}",
-                            self.name
-                        );
+                        tracing::error!("query di highlighting di {} non valida: {e}", self.name);
                         None
                     }
                 }

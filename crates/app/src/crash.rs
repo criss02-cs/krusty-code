@@ -8,12 +8,14 @@ use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io, thread};
 
 use editor_session::Saver;
 
 use crate::background;
+
+/// Of the log, in a report.
+const RECENT_LINES: usize = 200;
 
 /// Where the reports go; not set in the tests, which install no hook.
 static REPORTS: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -30,8 +32,9 @@ pub fn install() {
     std::panic::set_hook(Box::new(move |info| {
         default(info);
         let current = thread::current();
+        let name = current.name().unwrap_or("senza nome");
+        tracing::error!("panic ({name}): {}", message(info));
         if current.id() != ui {
-            let name = current.name().unwrap_or("senza nome");
             background::report(format!("Errore interno ({name}): {}", message(info)));
         } else if !CRASHED.swap(true, Ordering::Relaxed) {
             crashed(&message(info));
@@ -50,8 +53,9 @@ pub fn protect(saver: &Saver) {
 
 fn crashed(message: &str) {
     let report = REPORTS.get().and_then(Option::as_deref).and_then(|dir| {
-        write_report(dir, message, &Backtrace::force_capture())
-            .inspect_err(|e| eprintln!("krustycode: resoconto non scritto: {e}"))
+        let recent = editor_log::recent(RECENT_LINES);
+        write_report(dir, message, &Backtrace::force_capture(), &recent)
+            .inspect_err(|e| tracing::error!("resoconto non scritto: {e}"))
             .ok()
     });
     // Whoever holds the lock is this thread, and it will not go on.
@@ -60,40 +64,27 @@ fn crashed(message: &str) {
     };
     // Without a report the marker is there all the same.
     if let Err(e) = saver.crashed(&report.unwrap_or_default()) {
-        eprintln!("krustycode: copie di sicurezza non scritte: {e}");
+        tracing::error!("copie di sicurezza non scritte: {e}");
     }
 }
 
-fn write_report(dir: &Path, message: &str, backtrace: &Backtrace) -> io::Result<PathBuf> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let now = date_time(now.unwrap_or_default().as_secs());
+fn write_report(
+    dir: &Path,
+    message: &str,
+    backtrace: &Backtrace,
+    recent: &str,
+) -> io::Result<PathBuf> {
+    let now = editor_log::now();
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.txt", now.replace(':', "-").replace(' ', "_")));
     let text = format!(
-        "KrustyCode {} ({} {})\n{now} UTC\n\n{message}\n\n{backtrace}\n",
+        "KrustyCode {} ({} {})\n{now} UTC\n\n{message}\n\n{backtrace}\nUltime righe del log:\n{recent}\n",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
     fs::write(&path, text)?;
     Ok(path)
-}
-
-/// `2026-12-15 09:30:00`, from the seconds since 1970 (UTC).
-fn date_time(secs: u64) -> String {
-    let (days, time) = (secs / 86400, secs % 86400);
-    // Years from March, so that the leap day is the last one; eras of 400.
-    let z = days + 719_468;
-    let day_of_era = z % 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let m = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * m + 2) / 5 + 1;
-    let month = if m < 10 { m + 3 } else { m - 9 };
-    let year = z / 146_097 * 400 + year_of_era + u64::from(month <= 2);
-    let (h, min, s) = (time / 3600, time / 60 % 60, time % 60);
-    format!("{year}-{month:02}-{day:02} {h:02}:{min:02}:{s:02}")
 }
 
 fn message(info: &PanicHookInfo<'_>) -> String {
@@ -110,20 +101,19 @@ mod tests {
     use crate::ui_test::TempDir;
 
     #[test]
-    fn dates() {
-        assert_eq!(date_time(0), "1970-01-01 00:00:00");
-        assert_eq!(date_time(951_782_400), "2000-02-29 00:00:00");
-        assert_eq!(date_time(1_735_689_599), "2024-12-31 23:59:59");
-        assert_eq!(date_time(1_735_689_600), "2025-01-01 00:00:00");
-    }
-
-    #[test]
     fn a_report_says_what_and_where() {
         let dir = TempDir::new("report");
         let here = Backtrace::force_capture();
-        let path = write_report(&dir.0.join("crashes"), "prova [a.rs:1]", &here).unwrap();
+        let path = write_report(
+            &dir.0.join("crashes"),
+            "prova [a.rs:1]",
+            &here,
+            "ultima riga",
+        )
+        .unwrap();
         let text = fs::read_to_string(path).unwrap();
         assert!(text.contains("prova [a.rs:1]"));
+        assert!(text.ends_with("ultima riga\n"));
         assert!(text.contains("a_report_says_what_and_where"));
     }
 }

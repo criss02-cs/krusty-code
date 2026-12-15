@@ -55,6 +55,13 @@ pub const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` davanti a 
 # Comandi le cui scorciatoie valgono anche nel terminale: le altre vanno alla shell.
 # app_keys = ["terminal.toggle", "file.quick_open", "palette.open"]
 
+[log]
+# Quanto si scrive nel log ("Apri log" nella palette): "off", "error", "warn",
+# "info", "debug" o "trace".
+# level = "info"
+# Nel log LSP anche tutti i messaggi scambiati con i server (con il testo dei file).
+# lsp_messages = false
+
 # Scorciatoie: per ogni id di comando una combinazione, un elenco, o "" per toglierla.
 # Gli id sono nella palette dei comandi (Ctrl+Shift+P).
 [keys]
@@ -153,6 +160,7 @@ impl App {
         if let Some(manager) = self.lsp.manager_mut() {
             manager.set_registry(self.settings.servers());
         }
+        self.set_log_level();
         let (themes, theme_errors) =
             editor_config::theme::load_all(editor_config::theme::user_dir().as_deref());
         errors.extend(theme_errors);
@@ -184,9 +192,6 @@ impl App {
             self.apply_theme(editor_config::DEFAULT_THEME);
         }
         if !errors.is_empty() {
-            for e in &errors {
-                eprintln!("krustycode: {e}");
-            }
             self.show_modal(Modal::Error {
                 title: "Errori nella configurazione".to_owned(),
                 details: describe(&errors),

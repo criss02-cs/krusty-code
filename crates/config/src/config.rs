@@ -19,6 +19,7 @@ pub struct Config {
     pub languages: BTreeMap<String, Language>,
     pub files: Files,
     pub terminal: Terminal,
+    pub log: Log,
     /// Command id → shortcuts, replacing the command's defaults.
     pub keys: BTreeMap<String, Bindings>,
 }
@@ -31,6 +32,7 @@ impl Default for Config {
             languages: BTreeMap::new(),
             files: Files::default(),
             terminal: Terminal::default(),
+            log: Log::default(),
             keys: BTreeMap::new(),
         }
     }
@@ -127,6 +129,27 @@ impl Default for Terminal {
                 .to_vec(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Log {
+    pub level: LogLevel,
+    /// Every message exchanged with the language servers, in their log.
+    pub lsp_messages: bool,
+}
+
+/// From the least to the most talkative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Off,
+    Error,
+    Warn,
+    #[default]
+    Info,
+    Debug,
+    Trace,
 }
 
 /// Languages formatted on save when nothing says otherwise.
