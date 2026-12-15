@@ -1,0 +1,18 @@
+1. possibilità di cambiare branch
+2. editor/preview di markdown
+3. sistemare shortcut ctrl/cmd + k per conflitti
+4. rilevare in automatico il linguaggio del file aperto
+5. avvio del server all'apertura di un progetto (sotto richiesta), con conseguente rilevamento del tipo di progetto
+6. progetti C#
+7. ui delle impostazioni, per non far modificare il file a mano
+8. all'avvio dare una pagina di benvenuto, che però si può chiudere, lasciando vuoto l'editor... senza forzare ad avere un file 'untitled'
+9. fare comparazione con vscode in termini di prestazioni
+10. fix di eventuali bug grafici
+11. il terminale si deve aprire sulla cartella corrente che è aperta
+12. impostazioni apribili con una shortcut
+13. tab che fa vedere la lista degli errori e avvisi
+14. shortcut per chiudere tutte le tab
+15. gestione di altre codifiche oltre utf-8
+16. al tasto destro sull'icona (dock per macos o barra delle applicazioni) far vedere la lista delle cartelle recenti, come viene fatto in visual studio code
+17. installer dell'applicazione, che permetta di far aprire file e/o cartelle con il comando krustycode <nome>. e che aggiunga 'Apri con Krusty Code' sul tasto destro di windows e macos (se possibile)
+18. possibilità di fare commit e push (e anche pull) da git
