@@ -117,11 +117,11 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
-    pub fn new(root: &Path) -> Self {
+    pub fn new(root: Option<&Path>) -> Self {
         Self {
             visible: true,
             width: 240.0,
-            tree: Tree::new(root),
+            tree: root.map_or_else(Tree::empty, Tree::new),
             focused: false,
             resizing: false,
             mode: Mode::Files,
@@ -266,6 +266,28 @@ impl Sidebar {
         mouse_area(container(column![header, list]).height(Length::Fill))
             .on_right_press(Msg::RightClick(None))
             .into()
+    }
+
+    /// Both views when no folder is open.
+    pub fn no_folder<'a>(theme: &AppTheme) -> Element<'a, Message> {
+        let open = crate::menu::Msg::Pick(crate::commands::Cmd::FolderOpen);
+        column![
+            text("Nessuna cartella aperta")
+                .size(SIZE)
+                .color(color(theme.ui.muted)),
+            button(
+                text("Apri cartella")
+                    .size(SIZE)
+                    .center()
+                    .width(Length::Fill)
+            )
+            .width(Length::Fill)
+            .on_press(Message::Menu(open)),
+        ]
+        .spacing(10)
+        .padding(10)
+        .height(Length::Fill)
+        .into()
     }
 
     /// The panel: the two views' tabs and the current view.

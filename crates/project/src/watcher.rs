@@ -162,13 +162,14 @@ pub struct Watcher {
 }
 
 impl Watcher {
+    /// Without a `root` only the `extra` folders are watched.
     /// `on_events` is called on the watcher's thread with each batch.
     pub fn new(
-        root: &Path,
+        root: Option<&Path>,
         extra: &[PathBuf],
         on_events: impl Fn(Vec<FsEvent>) + Send + 'static,
     ) -> Result<Self, Error> {
-        let filter = Arc::new(Mutex::new(Filter::new(root)));
+        let filter = Arc::new(Mutex::new(Filter::new(root.unwrap_or(Path::new("")))));
         let mut debouncer = new_debouncer(DEBOUNCE, None, move |result: DebounceEventResult| {
             let events = match result {
                 Ok(events) => {
@@ -184,7 +185,9 @@ impl Watcher {
                 on_events(events);
             }
         })?;
-        debouncer.watch(root, RecursiveMode::Recursive)?;
+        if let Some(root) = root {
+            debouncer.watch(root, RecursiveMode::Recursive)?;
+        }
         for dir in extra {
             if dir.is_dir() {
                 debouncer.watch(dir, RecursiveMode::Recursive)?;
@@ -260,7 +263,7 @@ mod tests {
         let dir = TempDir::new("events");
         dir.file(".gitignore", "*.log\n");
         let (tx, rx) = mpsc::channel();
-        let _watcher = Watcher::new(&dir.0, &[], move |events| {
+        let _watcher = Watcher::new(Some(&dir.0), &[], move |events| {
             let _ = tx.send(events);
         })
         .unwrap();

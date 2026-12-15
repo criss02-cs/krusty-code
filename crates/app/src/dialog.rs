@@ -22,36 +22,42 @@ fn modal<T: Send + 'static>(
     })
 }
 
-pub fn pick_file(dir: &Path) -> Task<Option<PathBuf>> {
-    let dir = dir.to_path_buf();
+/// A dialog that starts in `dir`, or where the system wants.
+fn new_dialog(dir: Option<PathBuf>) -> AsyncFileDialog {
+    let dialog = AsyncFileDialog::new();
+    match dir {
+        Some(dir) => dialog.set_directory(dir),
+        None => dialog,
+    }
+}
+
+pub fn pick_file(dir: Option<&Path>) -> Task<Option<PathBuf>> {
+    let dir = dir.map(Path::to_path_buf);
     modal(move |parent| {
-        let dialog = AsyncFileDialog::new()
+        let dialog = new_dialog(dir)
             .set_title("Apri file")
-            .set_directory(dir)
             .set_parent(&parent)
             .pick_file();
         Box::pin(async move { dialog.await.map(|f| f.path().to_path_buf()) })
     })
 }
 
-pub fn pick_folder(dir: &Path) -> Task<Option<PathBuf>> {
-    let dir = dir.to_path_buf();
+pub fn pick_folder(dir: Option<&Path>) -> Task<Option<PathBuf>> {
+    let dir = dir.map(Path::to_path_buf);
     modal(move |parent| {
-        let dialog = AsyncFileDialog::new()
+        let dialog = new_dialog(dir)
             .set_title("Apri cartella")
-            .set_directory(dir)
             .set_parent(&parent)
             .pick_folder();
         Box::pin(async move { dialog.await.map(|f| f.path().to_path_buf()) })
     })
 }
 
-pub fn save_file(dir: &Path) -> Task<Option<PathBuf>> {
-    let dir = dir.to_path_buf();
+pub fn save_file(dir: Option<&Path>) -> Task<Option<PathBuf>> {
+    let dir = dir.map(Path::to_path_buf);
     modal(move |parent| {
-        let dialog = AsyncFileDialog::new()
+        let dialog = new_dialog(dir)
             .set_title("Salva con nome")
-            .set_directory(dir)
             .set_parent(&parent)
             .save_file();
         Box::pin(async move { dialog.await.map(|f| f.path().to_path_buf()) })

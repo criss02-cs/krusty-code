@@ -9,6 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use editor_core::workspace::find_root;
 use editor_core::{AppliedTxn, DocId};
 use editor_lsp::lsp_types::{InitializeResult, PublishDiagnosticsParams};
 use editor_lsp::manager::Start;
@@ -222,7 +223,9 @@ impl App {
             let language = path.and_then(language::for_path).map(|c| c.name);
             match (path, language) {
                 (Some(path), Some(language)) => {
-                    if let Some(start) = manager.open(id, path, language, doc.rope(), ws.root()) {
+                    // No folder open: the file's own project.
+                    let root = ws.root().map_or_else(|| find_root(path), Path::to_path_buf);
+                    if let Some(start) = manager.open(id, path, language, doc.rope(), &root) {
                         tasks.push(started(start));
                     }
                 }

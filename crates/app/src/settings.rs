@@ -253,7 +253,10 @@ impl App {
     /// creating it with the commented example if missing.
     pub(crate) fn open_settings(&mut self, project: bool) -> Task<Message> {
         let path = if project {
-            Some(editor_config::project_file(self.ws.root()))
+            let Some(root) = self.ws.root() else {
+                return self.no_folder();
+            };
+            Some(editor_config::project_file(root))
         } else {
             editor_config::global_file()
         };

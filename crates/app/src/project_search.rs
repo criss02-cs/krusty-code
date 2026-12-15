@@ -406,8 +406,10 @@ impl App {
     }
 
     fn restart_project_search(&mut self) -> Task<Message> {
+        let Some(root) = self.ws.root().map(Path::to_path_buf) else {
+            return Task::none();
+        };
         let open = self.open_texts();
-        let root = self.ws.root().to_path_buf();
         self.project_search.start(&root, open)
     }
 

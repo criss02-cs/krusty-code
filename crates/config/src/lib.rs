@@ -5,6 +5,7 @@
 
 mod config;
 pub mod keys;
+mod last_folder;
 mod load;
 pub mod theme;
 
@@ -12,6 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use config::{Config, DEFAULT_THEME, Editor, Files, Ignored, Language, Lsp};
+pub use last_folder::{last_folder, save_last_folder};
 pub use load::{ConfigError, Loaded, from_sources, load};
 
 /// The application's name, for its folders (one place to rename it).
@@ -42,8 +44,9 @@ pub fn project_file(root: &Path) -> PathBuf {
 /// Moves the folders of the old name, `editor`, to the new one: the global
 /// configuration (with its themes) and `.editor/` in `root`. Only folders
 /// holding a `config.toml` or `themes/` (ours, not another program's), and
-/// only if the new folder does not exist yet. Returns the folders moved.
-pub fn migrate(root: &Path) -> io::Result<Vec<PathBuf>> {
+/// only if the new folder does not exist yet. Without a `root` only the
+/// global one. Returns the folders moved.
+pub fn migrate(root: Option<&Path>) -> io::Result<Vec<PathBuf>> {
     let mut moved = Vec::new();
     if let (Some(old), Some(new)) = (
         directories::ProjectDirs::from("", "", OLD_APP_NAME),
@@ -59,7 +62,9 @@ pub fn migrate(root: &Path) -> io::Result<Vec<PathBuf>> {
         }
         moved.push(new.config_dir().to_path_buf());
     }
-    moved.extend(migrate_project(root)?);
+    if let Some(root) = root {
+        moved.extend(migrate_project(root)?);
+    }
     Ok(moved)
 }
 
@@ -83,9 +88,9 @@ fn move_dir(old: &Path, new: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Reads the global file and the one of `root`.
-pub fn load_for(root: &Path) -> Loaded {
-    load(global_file().as_deref(), Some(&project_file(root)))
+/// Reads the global file and the one of `root`, if any.
+pub fn load_for(root: Option<&Path>) -> Loaded {
+    load(global_file().as_deref(), root.map(project_file).as_deref())
 }
 
 #[cfg(test)]

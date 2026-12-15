@@ -45,6 +45,7 @@ use editor_config::keys::Chord;
 use editor_core::grapheme::next_grapheme_boundary;
 use editor_core::workspace::find_root;
 use editor_core::{Close, Command, Ctx, DocId, Document, Movement, Workspace};
+use editor_project::tree::Tree;
 use editor_syntax::{Parsed, Syntax, language};
 use iced::futures::channel::oneshot;
 use iced::widget::{column, container, mouse_area, opaque, operation, space, stack};
@@ -448,7 +449,8 @@ impl App {
             Message::FolderPicked(path) => {
                 if let Some(path) = path {
                     self.ws.set_root(path);
-                    self.sidebar.tree = editor_project::tree::Tree::new(self.ws.root());
+                    self.sidebar.tree = self.ws.root().map_or_else(Tree::empty, Tree::new);
+                    self.remember_folder();
                     self.start_watcher();
                     // Another project, maybe another `.krustycode/config.toml`.
                     self.load_settings();
@@ -569,6 +571,21 @@ impl App {
         Task::perform(rx, move |parsed| {
             Message::Parsed(id, ParseResult(Arc::new(Mutex::new(parsed.ok()))))
         })
+    }
+
+    /// The next start without a folder reopens this one.
+    fn remember_folder(&self) {
+        if let Some(root) = self.ws.root()
+            && let Err(e) = editor_config::save_last_folder(root)
+        {
+            eprintln!("krustycode: ultima cartella non salvata: {e}");
+        }
+    }
+
+    /// The answer to a command that needs a folder when none is open.
+    fn no_folder(&mut self) -> Task<Message> {
+        self.lsp.message = Some("Nessuna cartella aperta: usa File → Apri cartella".to_owned());
+        Task::none()
     }
 
     fn open_folder(&mut self) -> Task<Message> {
@@ -763,6 +780,9 @@ impl App {
                 operation::focus(palette::INPUT_ID)
             }
             Cmd::QuickOpen => {
+                let Some(root) = self.ws.root() else {
+                    return self.no_folder();
+                };
                 // The active file is not offered: Ctrl+P, Enter goes back to
                 // the previous one.
                 let active = self.doc().buffer().path();
@@ -773,7 +793,7 @@ impl App {
                     .filter(|p| Some(p.as_path()) != active)
                     .cloned()
                     .collect();
-                let (picker, task) = Picker::open(self.ws.root(), &recent);
+                let (picker, task) = Picker::open(root, &recent);
                 self.picker = Some(Overlay::Files(Box::new(picker)));
                 Task::batch([
                     task.map(Message::Picker),
@@ -1236,11 +1256,14 @@ impl App {
         let (side, splitter): (Element<'_, Message>, Element<'_, Message>) = if self.sidebar.visible
         {
             let active = self.doc().buffer().path();
-            let content = match self.sidebar.mode {
-                file_tree::Mode::Files => self.sidebar.view(active, &self.theme).map(Message::Tree),
-                file_tree::Mode::Search => self
+            let content = match (self.ws.root(), self.sidebar.mode) {
+                (None, _) => file_tree::Sidebar::no_folder(&self.theme),
+                (Some(_), file_tree::Mode::Files) => {
+                    self.sidebar.view(active, &self.theme).map(Message::Tree)
+                }
+                (Some(root), file_tree::Mode::Search) => self
                     .project_search
-                    .view(self.ws.root(), &self.theme)
+                    .view(root, &self.theme)
                     .map(Message::ProjectSearch),
             };
             (
@@ -1325,7 +1348,7 @@ impl App {
         let doc = self.doc();
         let dirty = if doc.is_modified() { " ●" } else { "" };
         // The workspace folder, like other editors ("main.rs — progetto — KrustyCode").
-        match self.ws.root().file_name() {
+        match self.ws.root().and_then(Path::file_name) {
             Some(root) => format!(
                 "{}{dirty} — {} — {APP_TITLE}",
                 doc.buffer().display_name(),
@@ -1344,12 +1367,12 @@ fn global_event(event: Event, status: event::Status, _window: window::Id) -> Opt
             None
         }
         // The side buttons of the mouse: back and forward in the history.
-        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Back)) => {
-            Some(Message::Global(Global::Run(Cmd::NavBack), status))
-        }
-        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Forward)) => {
-            Some(Message::Global(Global::Run(Cmd::NavForward), status))
-        }
+        Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Back | iced::mouse::Button::Other(3),
+        )) => Some(Message::Global(Global::Run(Cmd::NavBack), status)),
+        Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Forward | iced::mouse::Button::Other(4),
+        )) => Some(Message::Global(Global::Run(Cmd::NavForward), status)),
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             physical_key,
@@ -1378,11 +1401,20 @@ fn window_icon() -> Option<window::Icon> {
         .ok()
 }
 
+/// The root without arguments: the current folder, unless it is the root of
+/// the disk. macOS starts apps there from the Finder, and watching it would
+/// read the whole disk: the last folder instead, or none.
+fn start_root(current: Option<PathBuf>, last: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    let usable = |p: &PathBuf| p.parent().is_some();
+    current.filter(usable).or_else(|| last().filter(usable))
+}
+
 /// The workspace for the command line: `editor <folder>`, `editor <file>`
-/// (rooted at its git repository or folder) or `editor` (current folder).
+/// (rooted at its git repository or folder) or `editor` (see [`start_root`]).
 fn workspace_from_args() -> Result<Workspace, String> {
     let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
-        return Ok(Workspace::new("."));
+        let root = start_root(std::env::current_dir().ok(), editor_config::last_folder);
+        return Ok(root.map_or_else(Workspace::without_root, Workspace::new));
     };
     if path.is_dir() {
         return Ok(Workspace::new(&path));
@@ -1406,8 +1438,11 @@ fn main() -> ExitCode {
     let ws = Cell::new(Some(ws));
     let result = iced::application(
         move || {
-            let mut app = App::new(ws.take().unwrap_or_else(|| Workspace::new(".")));
+            let mut app = App::new(ws.take().unwrap_or_else(Workspace::without_root));
             app.load_settings();
+            // After the migration of the old configuration folder, which
+            // must not find the new one already there (same folder on macOS).
+            app.remember_folder();
             app.start_watcher();
             // The file given on the command line starts parsing right away.
             let task = app.sync_docs();
@@ -1434,5 +1469,26 @@ fn main() -> ExitCode {
             eprintln!("krustycode: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_disk_root_is_never_the_default_workspace() {
+        let tmp = std::env::temp_dir();
+        let disk = tmp.ancestors().last().unwrap().to_path_buf();
+        let last = || Some(tmp.join("ultima"));
+        assert_eq!(
+            start_root(Some(tmp.clone()), last).as_ref(),
+            Some(&tmp),
+            "the current folder wins"
+        );
+        assert_eq!(start_root(Some(disk.clone()), last), last());
+        assert_eq!(start_root(None, last), last());
+        assert_eq!(start_root(Some(disk.clone()), || None), None);
+        assert_eq!(start_root(Some(disk.clone()), || Some(disk)), None);
     }
 }

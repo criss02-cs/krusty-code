@@ -35,7 +35,8 @@ struct Entry {
 /// l'ultimo ne nasce uno vuoto.
 #[derive(Debug)]
 pub struct Workspace {
-    root: PathBuf,
+    /// None: no folder open (started from the Finder for the first time).
+    root: Option<PathBuf>,
     entries: Vec<Entry>,
     active: usize,
     /// Percorsi assoluti, il più recente per primo.
@@ -46,8 +47,15 @@ pub struct Workspace {
 impl Workspace {
     /// A workspace rooted at `root` with one empty buffer.
     pub fn new(root: impl AsRef<Path>) -> Self {
+        let mut ws = Self::without_root();
+        ws.set_root(root);
+        ws
+    }
+
+    /// A workspace with no folder open and one empty buffer.
+    pub fn without_root() -> Self {
         let mut ws = Self {
-            root: absolute(root.as_ref()),
+            root: None,
             entries: Vec::new(),
             active: 0,
             recent: Vec::new(),
@@ -57,14 +65,14 @@ impl Workspace {
         ws
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
     }
 
     /// Moves the workspace to another folder ("open folder"). Open documents
     /// stay open; their labels become relative to the new root.
     pub fn set_root(&mut self, root: impl AsRef<Path>) {
-        self.root = absolute(root.as_ref());
+        self.root = Some(absolute(root.as_ref()));
     }
 
     /// Opens `path`, or activates its tab if it is already open. An empty,
@@ -281,13 +289,13 @@ impl Workspace {
     /// `path` relative to the root with `/` separators, or the full path if
     /// it is outside the root.
     pub fn relative(&self, path: &Path) -> String {
-        match path.strip_prefix(&self.root) {
-            Ok(rel) => rel
+        match self.root().and_then(|r| path.strip_prefix(r).ok()) {
+            Some(rel) => rel
                 .components()
                 .map(|c| c.as_os_str().to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/"),
-            Err(_) => path.display().to_string(),
+            None => path.display().to_string(),
         }
     }
 
@@ -535,6 +543,16 @@ mod tests {
     }
 
     #[test]
+    fn without_root_paths_are_shown_in_full() {
+        let mut ws = Workspace::without_root();
+        assert_eq!((ws.root(), ws.len()), (None, 1));
+        let path = std::env::temp_dir().join("x.rs");
+        assert_eq!(ws.relative(&path), path.display().to_string());
+        ws.set_root(std::env::temp_dir());
+        assert_eq!(ws.relative(&path), "x.rs");
+    }
+
+    #[test]
     fn set_root_keeps_documents_and_relabels() -> io::Result<()> {
         let dir = temp_dir("set-root");
         fs::create_dir_all(dir.join("a/x"))?;
@@ -547,7 +565,7 @@ mod tests {
         assert_eq!(ws.relative(&dir.join("a/x/lib.rs")), "x/lib.rs");
 
         ws.set_root(dir.join("b"));
-        assert_eq!(ws.root(), dir.join("b"));
+        assert_eq!(ws.root(), Some(dir.join("b").as_path()));
         assert_eq!(ws.len(), 2);
         let labels: Vec<String> = ws.labels().into_iter().map(|(_, l)| l).collect();
         let outside = dir.join("a").join("x").join("lib.rs").display().to_string();

@@ -32,3 +32,14 @@ winresource = "0.1"
 
 [lints]
 workspace = true
+
+[package.metadata.bundle]
+name = "KrustyCode"
+identifier = "it.cristianoaloigi.krustycode.editor"
+icon = ["crates/app/assets/icon.png"]
+category = "public.app-category.developer-tools"
+short_description = "Editor di codice"
+copyright = "© 2026"
+
+[package.metadata.bundle.osx]
+minimum_system_version = "11.0"

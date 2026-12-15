@@ -164,8 +164,8 @@ impl App {
     }
 
     fn is_config_path(&self, path: &Path) -> bool {
-        let project = editor_config::project_file(self.ws.root());
-        path == project
+        let project = self.ws.root().map(editor_config::project_file);
+        project.is_some_and(|p| path == p)
             || editor_config::global_file().is_some_and(|g| path == g)
             || editor_config::theme::user_dir().is_some_and(|d| path.starts_with(d))
     }

@@ -78,13 +78,21 @@ impl Tree {
     pub fn new(root: &Path) -> Self {
         let mut tree = Self {
             root: root.to_path_buf(),
+            ..Self::empty()
+        };
+        tree.load(root);
+        tree
+    }
+
+    /// The tree of no folder: no rows, and it reads nothing from the disk.
+    pub fn empty() -> Self {
+        Self {
+            root: PathBuf::new(),
             loaded: HashMap::new(),
             expanded: HashSet::new(),
             selected: None,
             hide_ignored: false,
-        };
-        tree.load(root);
-        tree
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -150,6 +158,10 @@ impl Tree {
     /// Expands the folders down to `path` and selects it (if it is in the
     /// root).
     pub fn reveal(&mut self, path: &Path) {
+        // Every path "is in" the empty root.
+        if self.root.as_os_str().is_empty() {
+            return;
+        }
         let Ok(relative) = path.strip_prefix(&self.root) else {
             return;
         };
@@ -301,6 +313,16 @@ mod tests {
                 format!("{}{}{mark}", "  ".repeat(r.depth), r.entry.name)
             })
             .collect()
+    }
+
+    #[test]
+    fn the_empty_tree_reads_nothing() {
+        let dir = TempDir::new("empty");
+        dir.file("src/main.rs", "");
+        let mut tree = Tree::empty();
+        tree.reveal(&dir.0.join("src/main.rs"));
+        tree.refresh_all();
+        assert!(tree.loaded.is_empty() && tree.rows().is_empty() && tree.selected.is_none());
     }
 
     #[test]

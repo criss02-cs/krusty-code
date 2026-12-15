@@ -29,7 +29,7 @@ piccolo Zed/Lapce). Si lavora per milestone.
 
 ```powershell
 cargo run -p editor -- <file>           # file; radice = repo git che lo contiene o la sua cartella
-cargo run -p editor -- <cartella>       # workspace con quella radice; senza argomenti: cartella corrente
+cargo run -p editor -- <cartella>       # workspace con quella radice; senza argomenti: cartella corrente (vedi Workspace)
 cargo run --release -p editor-syntax --example timings   # tempi di parse/highlight su ~12.000 righe
 cargo build --release -p editor         # target\release\krustycode.exe (niente console)
 cargo test --workspace
@@ -98,6 +98,7 @@ crates/lsp   (editor-lsp) lsp-types 0.97, serde_json, tokio (runtime proprio)
 crates/config (editor-config) serde, toml 1, directories; nessuna dipendenza di UI
   config.rs       Config tipizzata con default (editor, languages, files, keys)
   load.rs         lettura, validazione per file, merge globale + progetto, ConfigError
+  last_folder.rs  ultima cartella aperta (riaperta avviando dal Finder)
   keys.rs         combinazioni di tasti: Binding, Chord, parsing e Display
   theme.rs        temi: Rgba, Ui/Diagnostics (macro `colors!`), integrati, inherits
   themes/         dark.toml ("Scuro") e light.toml ("Chiaro"), con include_str!
@@ -240,6 +241,13 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
 - `set_root(cartella)` (Apri cartella, Ctrl+K Ctrl+O): cambia solo la radice; le
   tab aperte restano, con etichette relative alla nuova radice (o percorso
   completo se ne sono fuori). Il picker aperto viene chiuso.
+- **Nessuna cartella** (`Workspace::without_root`, `root()` → `None`): senza
+  argomenti, se la cartella corrente è la radice del disco (il Finder avvia le app in
+  `/`: osservarla leggeva tutto il disco prima di creare la finestra), `start_root`
+  riapre l'ultima cartella usata, altrimenti nessuna: la barra laterale mostra "Apri
+  cartella", Ctrl+P e le impostazioni del progetto un messaggio nella barra di stato,
+  l'LSP usa `find_root` del file. L'ultima cartella è in `data_local_dir()/last_folder`
+  (`config/src/last_folder.rs`), scritta all'avvio e da "Apri cartella".
 - `find_root(path)`: l'antenato più vicino con `.git` (cartella o file, per i
   worktree), altrimenti la cartella stessa.
 

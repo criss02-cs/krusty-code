@@ -204,9 +204,9 @@ impl App {
 
     /// `path` relative to the workspace root (with `/`), or in full.
     pub(crate) fn label(&self, path: &Path) -> String {
-        match path.strip_prefix(self.ws.root()) {
-            Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
-            Err(_) => path.display().to_string(),
+        match self.ws.root().and_then(|r| path.strip_prefix(r).ok()) {
+            Some(rel) => rel.to_string_lossy().replace('\\', "/"),
+            None => path.display().to_string(),
         }
     }
 
