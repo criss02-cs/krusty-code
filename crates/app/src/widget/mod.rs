@@ -1599,7 +1599,10 @@ impl<Message> EditorView<'_, Message> {
                             Point::new(x + f32::from(i), y - half),
                             Size::new(1.0, 2.0 * half),
                         );
-                        fill(column, color(git.removed));
+                        // Above the first line there is the tab bar.
+                        if let Some(column) = column.intersection(&geo.gutter) {
+                            fill(column, color(git.removed));
+                        }
                     }
                     continue;
                 }

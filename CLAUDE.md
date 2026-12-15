@@ -611,7 +611,7 @@ iced non permette.
   `status`, `sha1`, `parallel` (niente rete).
 - `Snapshot::read(cartella, aperti)`: branch (o id corto) e stati rispetto a HEAD (indice +
   disco). Le cartelle prendono lo stato di ciò che contengono (conflitto > modificato >
-  nuovo); una cartella tutta nuova è una voce sola. I percorsi di git sono canonici:
+  nuovo); i file nuovi sono elencati uno per uno. I percorsi di git sono canonici:
   `Names` li riporta alla forma usata dall'editor.
 - `base(file)`: il testo nell'indice, altrimenti in HEAD (conflitto), con `\n`. `None` per
   file non tracciati, non UTF-8, puntatori LFS, oltre 16 MB: nessun segno nel gutter.
@@ -627,6 +627,12 @@ iced non permette.
   `Pointer::Change` → popup (ultimo in `popups()`: ha stato), "Ripristina" = una
   `ReplaceRanges`, un undo. Si chiude con Esc (che non fa altro), con un tasto, un click
   nell'editor o una modifica. Colori: `[git]` nei temi.
+
+- Vista **GIT** della barra laterale (Ctrl+Shift+G, `view.git`; `Git::view`): i file diversi
+  dall'ultimo commit (`Snapshot::changes`; N nuovo, M modificato, E eliminato, ! conflitto),
+  il loro numero nell'etichetta. Click = apre il file sulla prima modifica con il popup
+  (`going_to`: aspetta il diff), di nuovo = la successiva; un file eliminato si apre vuoto,
+  con il contenuto di prima nel popup. Sola lettura: niente commit né staging.
 
 ### Highlighting nell'app
 - `App::syntaxes: HashMap<DocId, DocSyntax { path, syntax }>`. `sync_syntax` dopo
@@ -707,7 +713,7 @@ iced non permette.
   `didChangeWatchedFiles` con `dynamicRegistration` e `relativePatternSupport`.
 
 ### Ricerca nel progetto (`project/src/search.rs`, `app/src/project_search.rs`)
-- La barra laterale ha due viste (`file_tree::Mode`): ESPLORA (albero) e CERCA.
+- La barra laterale ha tre viste (`file_tree::Mode`): ESPLORA (albero), CERCA e GIT.
   Ctrl+Shift+F apre CERCA con il testo selezionato (se è su una riga) e il focus
   sul campo; Ctrl+Shift+E torna all'albero.
 - Campi: query con Aa / parola intera / regex (stessa `SearchQuery` della barra di
@@ -1172,7 +1178,8 @@ Da fare quando serve (non sono stub nel codice):
 - Git: stato e branch solo del repository che contiene la cartella aperta (non di quelli in
   sottocartelle); senza cartella, o per file di altri repository, la base si legge
   all'apertura e non segue i commit. I colori dei file seguono il disco, non le modifiche non salvate.
-  Niente comando da tastiera per le modifiche, niente filtri (`working-tree-encoding`, LFS).
+  Un file con modifiche solo in staging è nell'elenco ma senza segni. Niente comando da
+  tastiera per passare tra le modifiche, niente filtri (`working-tree-encoding`, LFS).
   Su Windows e Linux mai provato.
 - Le selezioni che si toccano si uniscono: Ctrl+Shift+L su `a` in `aaaa` dà **una**
   selezione `0..4` (VS Code le terrebbe separate).

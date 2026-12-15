@@ -26,6 +26,8 @@ const MAX_BASE: usize = 16 * 1024 * 1024;
 pub enum Status {
     New,
     Modified,
+    /// Only of files: their folders are modified.
+    Deleted,
     Conflict,
 }
 
@@ -43,9 +45,12 @@ pub enum Head {
 pub struct Snapshot {
     pub head: Option<Head>,
     files: HashMap<PathBuf, Status>,
+    /// The same, sorted by path.
+    changes: Vec<(PathBuf, Status)>,
     /// Folders with something different inside.
     folders: HashMap<PathBuf, Status>,
-    /// Folders with nothing tracked: all they contain is new.
+    /// Untracked folders given whole (another repository): all they contain
+    /// is new.
     new_folders: HashSet<PathBuf>,
     ignored: HashSet<PathBuf>,
 }
@@ -78,7 +83,7 @@ impl Snapshot {
     fn read_statuses(&mut self, repo: &gix::Repository, names: &Names) -> gix::Result<()> {
         let items = repo
             .status(gix::progress::Discard)?
-            .untracked_files(UntrackedFiles::Collapsed)
+            .untracked_files(UntrackedFiles::Files)
             .index_worktree_rewrites(None)
             .tree_index_track_renames(TrackRenames::Disabled)
             .into_iter(None::<BString>)?;
@@ -86,11 +91,13 @@ impl Snapshot {
             let item = item?;
             let status = match &item {
                 Item::TreeIndex(gix::diff::index::Change::Addition { .. }) => Status::New,
+                Item::TreeIndex(gix::diff::index::Change::Deletion { .. }) => Status::Deleted,
                 Item::TreeIndex(_) => Status::Modified,
                 Item::IndexWorktree(item) => match item.summary() {
                     None => continue,
                     Some(Summary::Conflict) => Status::Conflict,
                     Some(Summary::Added | Summary::IntentToAdd) => Status::New,
+                    Some(Summary::Removed) => Status::Deleted,
                     Some(_) => Status::Modified,
                 },
             };
@@ -100,34 +107,60 @@ impl Snapshot {
             if status == Status::New && path.is_dir() {
                 self.new_folders.insert(path.clone());
             }
-            self.add(path, status, &names.top());
+            self.add(path, status);
         }
+        for (path, status) in &self.files {
+            self.changes.push((path.clone(), *status));
+        }
+        self.changes.sort_by(|a, b| a.0.cmp(&b.0));
+        self.add_folders(&names.top());
         Ok(())
     }
 
-    /// A file and the folders that contain it, up to `top`.
-    fn add(&mut self, path: PathBuf, status: Status, top: &Path) {
-        for folder in path.ancestors().skip(1) {
-            if folder == top || !folder.starts_with(top) {
-                break;
-            }
-            // A folder with a modified file is modified, even if it also
-            // has new ones.
-            let rank = |s: Status| {
-                [Status::New, Status::Modified, Status::Conflict]
-                    .iter()
-                    .position(|x| *x == s)
+    /// A file may come twice: what is staged and what is on disk, in any
+    /// order.
+    fn add(&mut self, path: PathBuf, status: Status) {
+        use Status::{Conflict, Deleted, Modified, New};
+        let both = match (self.files.get(&path), status) {
+            (None, s) => s,
+            (Some(Conflict), _) | (_, Conflict) => Conflict,
+            // Removed from the index and still there, or staged and gone.
+            (Some(New), Deleted) | (Some(Deleted), New) if path.exists() => Modified,
+            (Some(Deleted), _) | (_, Deleted) => Deleted,
+            (Some(New), _) | (_, New) => New,
+            (Some(Modified), Modified) => Modified,
+        };
+        self.files.insert(path, both);
+    }
+
+    /// The folders that contain the files, up to `top`: one with a modified
+    /// file is modified, even if it also has new ones.
+    fn add_folders(&mut self, top: &Path) {
+        let rank = |s| match s {
+            Status::New => 0,
+            Status::Modified | Status::Deleted => 1,
+            Status::Conflict => 2,
+        };
+        for (path, status) in &self.changes {
+            let status = match status {
+                Status::Deleted => Status::Modified,
+                s => *s,
             };
-            let old = self.folders.entry(folder.to_path_buf()).or_insert(status);
-            if rank(status) > rank(*old) {
-                *old = status;
+            for folder in path.ancestors().skip(1) {
+                if folder == top || !folder.starts_with(top) {
+                    break;
+                }
+                let old = self.folders.entry(folder.to_path_buf()).or_insert(status);
+                if rank(status) > rank(*old) {
+                    *old = status;
+                }
             }
         }
-        // Staged as new and then modified: still new.
-        let old = self.files.entry(path).or_insert(status);
-        if status == Status::Conflict || (status == Status::New && *old == Status::Modified) {
-            *old = status;
-        }
+    }
+
+    /// Every file that differs from the last commit, by path.
+    pub fn changes(&self) -> &[(PathBuf, Status)] {
+        &self.changes
     }
 
     pub fn status(&self, path: &Path) -> Option<Status> {
@@ -377,6 +410,22 @@ mod tests {
         assert_eq!(status(untracked.parent().unwrap()), Some(Status::New));
         assert_eq!(status(&staged), Some(Status::New));
         assert_eq!(status(&log), None);
+        let changes = s.changes().iter().map(|(p, s)| (p.as_path(), *s));
+        assert_eq!(
+            changes.collect::<Vec<_>>(),
+            [
+                (untracked.as_path(), Status::New),
+                (&removed, Status::Deleted),
+                (&modified, Status::Modified),
+                (&staged, Status::New),
+            ]
+        );
+        // Staged as removed, but still on disk; staged as new, but gone.
+        repo.git(&["rm", "-q", "--cached", "src/same.rs"]);
+        std::fs::remove_file(&staged).unwrap();
+        let after = repo.read(&[]);
+        assert_eq!(after.status(&same), Some(Status::Modified));
+        assert_eq!(after.status(&staged), Some(Status::Deleted));
         assert!(s.is_ignored(&log) && !s.is_ignored(&same));
         // From a folder inside the repository.
         let inner = Snapshot::read(&repo.0.join("src"), &[]).unwrap().unwrap();

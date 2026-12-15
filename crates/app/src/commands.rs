@@ -43,6 +43,7 @@ pub enum Cmd {
     ToggleSidebar,
     ShowExplorer,
     ProjectSearch,
+    ShowChanges,
     SplitRight,
     SplitDown,
     FocusPane1,
@@ -214,6 +215,12 @@ pub static COMMANDS: &[Info] = &[
         "search.project",
         "Cerca nel progetto",
         &["mod+shift+f"],
+    ),
+    app(
+        Cmd::ShowChanges,
+        "view.git",
+        "Vista: modifiche di git",
+        &["mod+shift+g"],
     ),
     app(
         Cmd::SplitRight,

@@ -347,7 +347,9 @@ impl App {
             | Message::Formatted(..)
             | Message::References(..) => false,
             Message::Lsp(_) => false,
-            Message::Git(msg) => matches!(msg, git::Msg::Revert | git::Msg::Close),
+            Message::Git(msg) => {
+                matches!(msg, git::Msg::Revert | git::Msg::Close | git::Msg::Open(_))
+            }
             Message::Status(_) => true,
             Message::Completion(msg) => matches!(msg, completion::Msg::Click(_)),
             Message::Rename(msg) => matches!(msg, rename::Msg::Input(_) | rename::Msg::Submit),
@@ -406,6 +408,7 @@ impl App {
         // Any key or click hides the popup.
         if matches!(message, Message::Edit(..) | Message::Global(..)) {
             self.hide_popup();
+            self.git.going_to = None;
             let was_open = self.git.popup.take().is_some();
             if was_open && matches!(message, Message::Global(Global::Escape, _)) {
                 return Task::none();
@@ -489,10 +492,7 @@ impl App {
             Message::Global(key, status) => self.global(key, status),
             Message::Palette(msg) => self.palette_message(msg),
             Message::Tree(msg) => self.tree_message(msg),
-            Message::Git(msg) => {
-                self.git_message(msg);
-                Task::none()
-            }
+            Message::Git(msg) => self.git_message(msg),
             Message::ProjectSearch(msg) => self.project_search_message(msg),
             Message::Fs(events) => {
                 self.fs_events(events);
@@ -810,6 +810,10 @@ impl App {
             }
             Cmd::ToggleSidebar => self.toggle_sidebar(),
             Cmd::ProjectSearch => self.open_project_search(),
+            Cmd::ShowChanges => {
+                self.sidebar.visible = true;
+                self.tree_message(file_tree::Msg::Mode(file_tree::Mode::Git))
+            }
             Cmd::ShowExplorer => {
                 self.sidebar.visible = true;
                 self.sidebar.mode = file_tree::Mode::Files;
@@ -1362,9 +1366,13 @@ impl App {
                     .project_search
                     .view(root, &self.theme)
                     .map(Message::ProjectSearch),
+                (Some(root), file_tree::Mode::Git) => {
+                    self.git.view(root, active, &self.theme).map(Message::Git)
+                }
             };
             (
-                self.sidebar.frame(content, &self.theme),
+                self.sidebar
+                    .frame(content, self.git.files().len(), &self.theme),
                 self.sidebar.splitter(&self.theme).map(Message::Tree),
             )
         } else {

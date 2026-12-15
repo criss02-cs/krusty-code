@@ -82,6 +82,8 @@ pub enum MenuAction {
 pub enum Mode {
     Files,
     Search,
+    /// The files changed since the last commit.
+    Git,
 }
 
 #[derive(Debug, Clone)]
@@ -297,14 +299,16 @@ impl Sidebar {
         .into()
     }
 
-    /// The panel: the two views' tabs and the current view.
+    /// The panel: the views' tabs (git's with the number of changed files)
+    /// and the current view.
     pub fn frame<'a>(
         &self,
         content: Element<'a, Message>,
+        changes: usize,
         theme: &AppTheme,
     ) -> Element<'a, Message> {
         let ui = theme.ui;
-        let tab = |label: &'static str, mode: Mode| -> Element<'a, Message> {
+        let tab = |label: String, mode: Mode| -> Element<'a, Message> {
             let active = self.mode == mode;
             let fg = color(if active { ui.foreground } else { ui.muted });
             button(text(label).size(11).color(fg))
@@ -313,7 +317,17 @@ impl Sidebar {
                 .on_press(Message::Tree(Msg::Mode(mode)))
                 .into()
         };
-        let tabs = row![tab("ESPLORA", Mode::Files), tab("CERCA", Mode::Search)];
+        let tabs = row![
+            tab("ESPLORA".to_owned(), Mode::Files),
+            tab("CERCA".to_owned(), Mode::Search),
+            tab(
+                match changes {
+                    0 => "GIT".to_owned(),
+                    n => format!("GIT ({n})"),
+                },
+                Mode::Git
+            ),
+        ];
         container(column![tabs, rule::horizontal(1), content])
             .width(self.width)
             .height(Length::Fill)

@@ -9,8 +9,8 @@ use std::sync::Arc;
 use editor_core::{Command, DocId, Document};
 use editor_git::{Head, Hunk, Snapshot, Status};
 use iced::futures::channel::oneshot;
-use iced::widget::{Column, button, column, container, row, scrollable, space, text};
-use iced::{Alignment, Color, Element, Font, Length, Task, Theme};
+use iced::widget::{Column, button, column, container, mouse_area, row, scrollable, space, text};
+use iced::{Alignment, Color, Element, Font, Length, Task, Theme, mouse};
 
 use crate::theme::{AppTheme, color};
 use crate::{App, Message, widget};
@@ -18,6 +18,8 @@ use crate::{App, Message, widget};
 const SIZE: u32 = 13;
 /// Lines shown in the popup, at most, of each side.
 const MAX_LINES: usize = 300;
+/// Files shown in the list, at most.
+const MAX_FILES: usize = 1000;
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -25,6 +27,8 @@ pub enum Msg {
     /// reading failed).
     Status(u64, Option<Box<Option<Snapshot>>>),
     Diff(DocId, Diff),
+    /// A click in the list of the changed files.
+    Open(PathBuf),
     /// "Ripristina" in the popup.
     Revert,
     Close,
@@ -72,6 +76,8 @@ pub struct Git {
     commits: u64,
     docs: HashMap<DocId, DocGit>,
     pub popup: Option<Popup>,
+    /// Opened from the list: its first change is shown once it is known.
+    pub going_to: Option<DocId>,
 }
 
 impl Default for Git {
@@ -85,6 +91,7 @@ impl Default for Git {
             commits: 0,
             docs: HashMap::new(),
             popup: None,
+            going_to: None,
         }
     }
 }
@@ -118,10 +125,87 @@ impl Git {
         Some(color(match snapshot.status(path) {
             Some(Status::New) => git.added,
             Some(Status::Modified) => git.modified,
+            Some(Status::Deleted) => git.removed,
             Some(Status::Conflict) => git.conflict,
             None if snapshot.is_ignored(path) => theme.ui.muted,
             None => return None,
         }))
+    }
+
+    /// The files that differ from the last commit.
+    pub fn files(&self) -> &[(PathBuf, Status)] {
+        self.snapshot.as_ref().map_or(&[], Snapshot::changes)
+    }
+
+    /// The sidebar's list of the changed files; `active` is the one in the
+    /// editor.
+    pub fn view<'a>(
+        &'a self,
+        root: &Path,
+        active: Option<&Path>,
+        theme: &AppTheme,
+    ) -> Element<'a, Msg> {
+        let ui = theme.ui;
+        let muted = color(ui.muted);
+        let note = |s: String| container(text(s).size(SIZE).color(muted)).padding([8, 10]);
+        let files = self.files();
+        if files.is_empty() {
+            let label = match &self.snapshot {
+                Some(_) => "Nessuna modifica dall'ultimo commit",
+                None if self.running => "Lettura del repository…",
+                None => "La cartella non è in un repository git",
+            };
+            return note(label.to_owned()).into();
+        }
+        let mut rows =
+            Column::new().push(container(text("MODIFICHE").size(11).color(muted)).padding([6, 10]));
+        for (path, status) in files.iter().take(MAX_FILES) {
+            let letter = match status {
+                Status::New => "N",
+                Status::Modified => "M",
+                Status::Deleted => "E",
+                Status::Conflict => "!",
+            };
+            let tint = self.color(path, theme).unwrap_or(muted);
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let folder = path.parent().unwrap_or(path);
+            let folder = folder.strip_prefix(root).unwrap_or(folder);
+            let one_line = |s: String| text(s).size(SIZE).wrapping(text::Wrapping::None);
+            let label = row![
+                one_line(name.into_owned()).color(tint),
+                one_line(folder.to_string_lossy().replace('\\', "/"))
+                    .size(SIZE - 1)
+                    .color(muted),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            let is_active = active == Some(path.as_path());
+            let bg = is_active.then(|| color(ui.current_line).into());
+            let cell = container(
+                row![
+                    container(label).width(Length::Fill).clip(true),
+                    one_line(letter.to_owned()).color(tint),
+                ]
+                .spacing(8),
+            )
+            .padding([3, 10])
+            .style(move |_| container::Style {
+                background: bg,
+                ..container::Style::default()
+            });
+            rows = rows.push(
+                mouse_area(cell)
+                    .on_press(Msg::Open(path.clone()))
+                    .interaction(mouse::Interaction::Pointer),
+            );
+        }
+        if files.len() > MAX_FILES {
+            rows = rows.push(note(format!("… altri {} file", files.len() - MAX_FILES)));
+        }
+        scrollable(rows)
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .into()
     }
 
     /// The marks of a document. While a new diff is computed, the last one
@@ -263,7 +347,7 @@ impl App {
         )
     }
 
-    pub(crate) fn git_message(&mut self, msg: Msg) {
+    pub(crate) fn git_message(&mut self, msg: Msg) -> Task<Message> {
         match msg {
             Msg::Status(folder, snapshot) => {
                 self.git.running = false;
@@ -279,10 +363,59 @@ impl App {
                     entry.running = false;
                     entry.last = Some(diff);
                 }
+                self.arrive_at_change();
             }
             Msg::Close => self.git.popup = None,
             Msg::Revert => self.revert_change(),
+            Msg::Open(path) => return self.open_change(&path),
         }
+        Task::none()
+    }
+
+    /// A file of the list, on its first change; again, on the next one. A
+    /// deleted file opens empty, with what it contained in the popup.
+    fn open_change(&mut self, path: &Path) -> Task<Message> {
+        if path.is_dir() {
+            return Task::none();
+        }
+        let from = self.place();
+        let before = self.ws.active_id();
+        let task = self.open(path.to_path_buf());
+        if self.modal.is_some() {
+            return task;
+        }
+        let id = self.ws.active_id();
+        if id != before {
+            self.nav.push(from);
+            self.git.popup = None;
+        }
+        self.git.going_to = Some(id);
+        self.arrive_at_change();
+        task
+    }
+
+    fn arrive_at_change(&mut self) {
+        if self.git.going_to != Some(self.ws.active_id()) {
+            return;
+        }
+        let Some((_, hunks)) = self.current_diff() else {
+            return;
+        };
+        let next = self.git.popup.as_ref().map_or(0, |p| p.index + 1);
+        let index = if next < hunks.len() { next } else { 0 };
+        let start = hunks.get(index).map(|h| h.new.start);
+        self.git.going_to = None;
+        // Nothing to show: the changes are all staged.
+        let Some(start) = start else {
+            return;
+        };
+        let rope = self.doc().rope();
+        let line = start.min(rope.len_lines() - 1);
+        let pos = rope.line_to_char(line);
+        self.execute(Command::SetCursor { pos, extend: false });
+        self.center += 1;
+        self.git.popup = None;
+        self.show_change(index, line);
     }
 
     /// The diff of the active document, if it is for its current text.
@@ -550,6 +683,45 @@ mod tests {
             ui.chord("z", MOD);
         }
         assert_eq!(ui.app.doc().rope().to_string(), edited);
+    }
+
+    #[test]
+    fn the_list_opens_files_on_their_changes() {
+        let (dir, mut ui) = repo("git-list");
+        let a = dir.0.join("a.txt");
+        let text = std::fs::read_to_string(&a).unwrap();
+        let text = text.replace("riga 20\n", "venti\n");
+        dir.write("a.txt", &text.replace("riga 28\n", ""));
+        std::fs::remove_file(dir.0.join("sub/b.txt")).unwrap();
+        dir.write("sub/nuovo/c.txt", "c\n");
+        ui.send(Message::Fs(vec![FsEvent::Changed(a.clone())]));
+        ui.chord("g", MOD | Modifiers::SHIFT);
+        ui.wait("elenco", |app| app.git.files().len() == 3);
+        ui.chord("n", MOD);
+        // Below the tabs and the title: a.txt, sub/b.txt, sub/nuovo/c.txt.
+        let row = |i: f32| 62.0 + i * 23.0;
+        let index = |app: &App| app.git.popup.as_ref().map(|p| p.index);
+        ui.click(60.0, row(0.0));
+        ui.wait("prima modifica", |app| index(app) == Some(0));
+        assert_eq!(ui.app.doc().buffer().path(), Some(a.as_path()));
+        assert_eq!(ui.app.doc().rope().char_to_line(ui.app.primary().head), 19);
+        ui.shot("git-list");
+        // Again: the next one, then back to the first.
+        ui.click(60.0, row(0.0));
+        assert_eq!(index(&ui.app), Some(1));
+        ui.click(60.0, row(0.0));
+        assert_eq!(index(&ui.app), Some(0));
+        // Deleted: what it contained.
+        ui.click(60.0, row(1.0));
+        ui.wait("eliminato", |app| {
+            let popup = app.git.popup.as_ref();
+            popup.is_some_and(|p| p.old == ["b"] && p.new.is_empty())
+        });
+        ui.shot("git-deleted");
+        // New: just open.
+        ui.click(60.0, row(2.0));
+        ui.wait("nuovo", |app| app.doc().rope() == "c\n");
+        assert!(ui.app.git.popup.is_none());
     }
 
     #[test]
