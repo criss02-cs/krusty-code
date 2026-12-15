@@ -470,6 +470,20 @@ impl Summary {
 }
 
 #[cfg(test)]
+impl App {
+    /// The field, for the screenshots.
+    pub(crate) fn rename_for_tests(&mut self, anchor: usize) {
+        self.rename = Some(Field {
+            ticket: self.ticket(),
+            anchor,
+            pos: anchor,
+            old: "changes".into(),
+            text: "changes".into(),
+        });
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 

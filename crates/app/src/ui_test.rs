@@ -420,6 +420,14 @@ fn look() {
     ui.shot("hover");
 
     ui.app.popup = None;
+    crate::completion::tests::open(&mut ui.app, at(60, 12));
+    ui.shot("completion");
+    ui.app.completion = None;
+    crate::signature::tests::open(&mut ui.app, at(60, 24));
+    ui.app.rename_for_tests(at(60, 12));
+    ui.shot("signature");
+    (ui.app.signature, ui.app.rename) = (None, None);
+
     ui.chord("k", MOD);
     ui.type_text("trans");
     ui.wait("file", |app| {
@@ -428,6 +436,12 @@ fn look() {
     ui.frame();
     ui.shot("omnibar");
     ui.key(Named::Escape, iced::keyboard::Modifiers::empty());
+
+    ui.app.settings.themes = editor_config::theme::builtin();
+    assert!(ui.app.apply_theme("Chiaro"));
+    ui.frame();
+    ui.shot("light");
+    ui.app.apply_theme("Carapace");
 
     ui.app.settings.config.terminal.shell = Some("/bin/sh".into());
     ui.chord("`", iced::keyboard::Modifiers::CTRL);

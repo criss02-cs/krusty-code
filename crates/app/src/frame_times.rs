@@ -6,12 +6,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use editor_config::theme::Ui;
 use iced::advanced::layout::{Layout, Limits, Node};
 use iced::advanced::mouse;
 use iced::advanced::renderer::{self, Quad, Renderer as _};
 use iced::advanced::text::{self, Renderer as _, Text};
 use iced::advanced::widget::{Tree, Widget};
-use iced::{Color, Element, Length, Pixels, Point, Rectangle, Size, Theme, alignment};
+use iced::{Element, Length, Pixels, Point, Rectangle, Size, Theme, alignment};
+
+use crate::theme::{AppTheme, color};
 
 /// The worst and the median are of this time.
 const WINDOW: Duration = Duration::from_secs(3);
@@ -77,12 +80,12 @@ impl FrameTimes {
     }
 
     /// To be drawn last: it ends the frame.
-    pub fn overlay<'a, Message: 'a>(&'a self) -> Element<'a, Message> {
-        Element::new(Overlay(self))
+    pub fn overlay<'a, Message: 'a>(&'a self, theme: &AppTheme) -> Element<'a, Message> {
+        Element::new(Overlay(self, theme.ui))
     }
 }
 
-struct Overlay<'a>(&'a FrameTimes);
+struct Overlay<'a>(&'a FrameTimes, Ui);
 
 impl<Message> Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
     fn size(&self) -> Size<Length> {
@@ -97,7 +100,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
         &self,
         _tree: &Tree,
         renderer: &mut iced::Renderer,
-        theme: &Theme,
+        _theme: &Theme,
         _style: &renderer::Style,
         layout: Layout<'_>,
         _cursor: mouse::Cursor,
@@ -111,17 +114,13 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
         );
         let bounds = Rectangle::new(corner, SIZE);
         renderer.with_layer(bounds, |renderer| {
-            let background = theme.extended_palette().background.strong;
             renderer.fill_quad(
                 Quad {
                     bounds,
-                    border: iced::border::rounded(5.0),
+                    border: iced::border::rounded(crate::ui::RADIUS),
                     ..Quad::default()
                 },
-                Color {
-                    a: 0.9,
-                    ..background.color
-                },
+                color(self.1.popup).scale_alpha(0.9),
             );
             for (i, line) in lines.into_iter().enumerate() {
                 let text = Text {
@@ -137,7 +136,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
                 };
                 let y = corner.y + 6.0 + i as f32 * LINE_HEIGHT;
                 let at = Point::new(corner.x + 10.0, y);
-                renderer.fill_text(text, at, background.text, bounds);
+                renderer.fill_text(text, at, color(self.1.foreground), bounds);
             }
         });
     }

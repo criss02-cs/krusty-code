@@ -339,8 +339,36 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use editor_lsp::lsp_types::{Documentation, ParameterInformation, SignatureInformation};
+
     use super::*;
+
+    /// As a server would fill it, for the screenshots.
+    pub(crate) fn open(app: &mut App, anchor: usize) {
+        let parameter = ParameterInformation {
+            label: ParameterLabel::Simple("char_range: R".into()),
+            documentation: None,
+        };
+        let signature = SignatureInformation {
+            label: "fn slice<R>(&self, char_range: R) -> RopeSlice".into(),
+            documentation: Some(Documentation::String("Una parte del rope.".into())),
+            parameters: Some(vec![parameter]),
+            active_parameter: Some(0),
+        };
+        let help = SignatureHelp {
+            signatures: vec![signature],
+            active_signature: None,
+            active_parameter: None,
+        };
+        app.signature = Some(Session {
+            doc: app.ws.active_id(),
+            server: 1,
+            key: (app.doc().revision(), anchor),
+            pending: None,
+            shown: Shown::new(anchor, help, &app.theme.syntax),
+        });
+    }
 
     #[test]
     fn parameter_by_substring_after_the_parenthesis() {

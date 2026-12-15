@@ -656,7 +656,7 @@ impl Cache {
 }
 
 fn rgb(c: Rgb) -> Color {
-    Color::from_rgb8(c.r, c.g, c.b)
+    crate::theme::from_rgb(c.r, c.g, c.b)
 }
 
 fn fill(renderer: &mut Renderer, bounds: Rectangle, color: Color) {

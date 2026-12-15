@@ -829,8 +829,37 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use editor_lsp::lsp_types::CompletionItemKind;
+
     use super::*;
+
+    /// The list as a server would fill it, for the screenshots.
+    pub(crate) fn open(app: &mut App, start: usize) {
+        let items = [
+            (
+                "slice",
+                CompletionItemKind::METHOD,
+                "fn(&self, R) -> RopeSlice",
+            ),
+            ("sleep", CompletionItemKind::FUNCTION, "fn(Duration)"),
+            ("Selection", CompletionItemKind::STRUCT, ""),
+            ("self", CompletionItemKind::KEYWORD, ""),
+        ];
+        let items = items.map(|(label, kind, detail)| CompletionItem {
+            kind: Some(kind),
+            detail: Some(detail.into()),
+            documentation: Some(editor_lsp::lsp_types::Documentation::String(
+                "Restituisce una parte del rope, con indici in char.".into(),
+            )),
+            ..item(label, label)
+        });
+        let mut s = session(items.into());
+        (s.doc, s.start) = (app.ws.active_id(), start);
+        s.filter("s");
+        s.prepare_docs(&app.theme.syntax);
+        app.completion = Some(s);
+    }
 
     fn item(label: &str, sort: &str) -> CompletionItem {
         CompletionItem {

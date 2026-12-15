@@ -11,7 +11,7 @@ use editor_syntax::{Syntax, language};
 use iced::Color;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
-use crate::theme::SyntaxTheme;
+use crate::theme::{SyntaxTheme, from_glyph};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Piece {
@@ -194,9 +194,7 @@ fn highlight(code: &str, lang: &str, theme: &SyntaxTheme) -> Vec<CodeLine> {
                     out.push((gap.to_owned(), None));
                 }
                 if let Some(text) = line.get(start.max(at)..end) {
-                    let color = theme
-                        .color(span.highlight)
-                        .map(|c| Color::from_rgba8(c.r(), c.g(), c.b(), f32::from(c.a()) / 255.0));
+                    let color = theme.color(span.highlight).map(from_glyph);
                     out.push((text.to_owned(), color));
                 }
                 at = at.max(end);

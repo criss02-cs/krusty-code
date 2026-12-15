@@ -35,6 +35,16 @@ pub fn color(c: Rgba) -> Color {
     Color::from_rgba8(r, g, b, f32::from(a) / 255.0)
 }
 
+/// The color of a syntax style, for the texts of iced.
+pub fn from_glyph(c: ct::Color) -> Color {
+    Color::from_rgba8(c.r(), c.g(), c.b(), f32::from(c.a()) / 255.0)
+}
+
+/// A color a program asked the terminal for.
+pub fn from_rgb(r: u8, g: u8, b: u8) -> Color {
+    Color::from_rgb8(r, g, b)
+}
+
 impl AppTheme {
     pub fn new(theme: &config_theme::Theme, generation: u64) -> Self {
         let ui = theme.ui;
@@ -97,10 +107,7 @@ impl AppTheme {
     pub fn syntax_color(&self, name: &str) -> Color {
         Highlight::resolve(name)
             .and_then(|h| self.syntax.color(h))
-            .map_or_else(
-                || color(self.ui.foreground),
-                |c| Color::from_rgba8(c.r(), c.g(), c.b(), f32::from(c.a()) / 255.0),
-            )
+            .map_or_else(|| color(self.ui.foreground), from_glyph)
     }
 }
 
@@ -181,5 +188,40 @@ mod tests {
         assert_eq!(p.background.base.color, color(light.ui.background));
         assert_eq!(p.background.weak.color, color(light.ui.popup));
         assert!(AppTheme::dark().iced.extended_palette().is_dark);
+    }
+
+    /// The views take their colors from the theme, by way of this file.
+    #[test]
+    fn no_color_is_written_by_hand() {
+        fn visit(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, found);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                if path.ends_with("src/theme.rs") {
+                    continue;
+                }
+                for (i, line) in text.lines().enumerate() {
+                    let by_hand = [
+                        "Color::from_",
+                        "Color::new(",
+                        "Color::BLACK",
+                        "Color::WHITE",
+                        "color!(",
+                        "extended_palette",
+                    ];
+                    if by_hand.iter().any(|w| line.contains(w)) {
+                        found.push(format!("{}:{}", path.display(), i + 1));
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        visit(&src, &mut found);
+        assert!(found.is_empty(), "colori fuori dal tema: {found:?}");
     }
 }

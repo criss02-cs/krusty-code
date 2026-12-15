@@ -28,6 +28,8 @@ piccolo Zed/Lapce). Si lavora per milestone.
 - **M6 (in corso, branch `m6-solidita`):** solidità, nessuna funzione nuova. Fatto: audit
   (`docs/audit.md`) e correzioni A1–A6, B1–B6, C1, C2; hot exit, backup e recupero dei
   crash; prestazioni (vedi Prestazioni); log (vedi Log). Da fare: pacchetti e CI.
+- **Restyling (fatto, branch `restyling-carapace`):** nuovo aspetto "Carapace" (vedi Aspetto):
+  finestra senza decorazioni, pannelli a gusci, struttura del file, breadcrumb, omnibar (Ctrl+K).
 - Da fare: code action, semantic tokens, inlay hint, debug (DAP).
 
 ## Comandi
@@ -83,6 +85,7 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
   workspace.rs    Workspace (documenti, pannelli con le loro tab, radice, recenti,
                   etichette), find_root
 crates/syntax (editor-syntax) tree-sitter 0.27 + grammatiche
+  outline.rs      simboli di un file con una query per linguaggio
   language.rs     registro LANGUAGES (estensioni, grammatica, query), for_path
   highlight.rs    NAMES, Highlight (capture → nome con fallback), Span
   syntax.rs       Syntax: edit, parse (budget), ParseJob, highlight_lines,
@@ -108,10 +111,10 @@ crates/lsp   (editor-lsp) lsp-types 0.97, serde_json, tokio (runtime proprio)
 crates/config (editor-config) serde, toml 1, directories; nessuna dipendenza di UI
   config.rs       Config tipizzata con default (editor, languages, files, keys)
   load.rs         lettura, validazione per file, merge globale + progetto, ConfigError
-  last_folder.rs  ultima cartella aperta (riaperta avviando dal Finder)
+  last_folder.rs  ultima cartella aperta (riaperta avviando dal Finder) e cartelle recenti
   keys.rs         combinazioni di tasti: Binding, Chord, parsing e Display
   theme.rs        temi: Rgba, Ui/Diagnostics (macro `colors!`), integrati, inherits
-  themes/         dark.toml ("Scuro") e light.toml ("Chiaro"), con include_str!
+  ../themes/      carapace.toml e light.toml ("Chiaro"), con include_str!
 crates/project (editor-project) ignore, notify-debouncer-full; nessuna dipendenza di UI
   tree.rs         Tree: albero dei file (cartelle lette quando si aprono, ignorati
                   marcati, tastiera, reveal, refresh, rename di cartelle)
@@ -141,7 +144,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   assets/         icon.png (512), krustycode.ico (PNG 16..256), window.rgba (64×64
                   RGBA grezzo per l'icona della finestra, senza il crate `image`)
   main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
-                  picker, chiusure, dialoghi), Message, update/view, subscription
+                  omnibar, chiusure, dialoghi), Message, update/view, subscription
   background.rs   thread con nome: run (None se va in panic), guard, report
   logs.rs         avvio dei log, livello, "Apri log" e "Apri log LSP"
   crash.rs        panic hook: avviso (altri thread) o resoconto e copie (UI)
@@ -151,7 +154,11 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   huge.rs         file enormi: quali sono, niente colori né LSP
   commands.rs     registro dei comandi: Cmd, id, etichetta, ambito, tasti di default
   keymap.rs       Keymap (default + [keys]), chord, risoluzione; modificatore primario
-  palette.rs      command palette e scelta del tema (overlay del picker)
+  ui/             kit dell'interfaccia: font e misure (tokens), icone, comandi, superfici
+  titlebar.rs     finestra senza decorazioni: barra del titolo, bordi per ridimensionare
+  mac_window.rs   macOS: nasconde i tre pulsanti nativi
+  omnibar.rs      omnibar (Ctrl+K): file, comandi, simboli, righe; temi e posizioni
+  outline.rs      struttura del file (LSP o tree-sitter), breadcrumb
   tabs.rs         barra delle tab di un pannello
   panes.rs        split: griglia dei pannelli (pane_grid), focus, trascinamento tab
   terminal.rs     pannello dei terminali: tab, avvio delle shell, focus, copia/incolla
@@ -167,8 +174,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
                   sui file (nuovo, rinomina, cestino, copia percorso)
   dialog.rs       dialoghi di file rfd asincroni con la finestra come parent
   modal.rs        modale disegnato dall'app: conferma di chiusura, errori, resoconti
-  menu.rs         menu "File" disegnato dall'app: voci = comandi del registro
-  picker.rs       fuzzy file picker: scan con ignore, matching con nucleo
+  menu.rs         menu disegnati dall'app (logo, progetto, "⋯" dei pannelli)
+  picker.rs       i file per l'omnibar: scan con ignore, matching con nucleo
   theme.rs        AppTheme: palette di iced, colori di UI e diagnostiche, SyntaxTheme
   search_bar.rs   barra cerca/sostituisci (widget iced normali), conteggio asincrono
   widget/mod.rs   EditorView: widget custom (disegno, input, scroll, IME)
@@ -185,7 +192,6 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   markdown.rs     Markdown semplice (pulldown-cmark) → blocchi per rich_text
   goto.rs         go-to-definition, Ticket, salto centrato, cronologia
   link.rs         Ctrl sopra un simbolo: richiesta di definizione, range del link
-  locations.rs    elenco filtrabile di posizioni (nell'overlay del picker)
   nav.rs          cronologia delle posizioni (Alt+←/→)
   swipe.rs        macOS: pulsanti laterali mandati come swipe (AppKit, unsafe)
   completion.rs   completamento: Session, filtro nucleo, resolve, accettazione
@@ -310,7 +316,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
 - `recent`: percorsi aperti o attivati, il più recente prima (max 100).
 - `set_root(cartella)` (Apri cartella, Ctrl+K Ctrl+O): cambia solo la radice; le
   tab aperte restano, con etichette relative alla nuova radice (o percorso
-  completo se ne sono fuori). Il picker aperto viene chiuso.
+  completo se ne sono fuori). L'omnibar aperta viene chiusa.
 - **Nessuna cartella** (`Workspace::without_root`, `root()` → `None`): senza
   argomenti, se la cartella corrente è la radice del disco (il Finder avvia le app in
   `/`: osservarla leggeva tutto il disco prima di creare la finestra), `start_root`
@@ -445,33 +451,54 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   (`servers::defaults()`, ora `ServerConfig` di proprietà in `Arc`); i server già
   avviati con la stessa configurazione restano (`Manager::set_registry`).
 - Font: `widget::Font` passato a `EditorView::font`; se cambia, il widget rifà il
-  `TextStyle` e svuota la `LineCache`. Una famiglia non installata ricade sui
-  preferiti.
+  `TextStyle` e svuota la `LineCache`. Una famiglia non installata ricade su
+  quello incluso.
 - Menu File → "Impostazioni"/"Impostazioni del progetto": apre il file, creandolo
   con `settings::EXAMPLE` (tutto commentato; un test verifica che resti valido
   anche scommentato).
 
+## Aspetto (`ui/`, temi, `docs/design/`)
+Regole per ogni vista nuova:
+- **Nessun colore fuori dal tema**: `theme::color(theme.ui.…)`. Lo verifica il test
+  `no_color_is_written_by_hand`; le conversioni stanno solo in `app/src/theme.rs`.
+- **Solo componenti del kit** (`ui::`): `action`, `icon_button`, `pill`, `chip`, `segmented`,
+  `tab`, `field`, `list_row`, `kbd`, `badge`, `caption`, `matched`, `pane`, `popover`,
+  `divider`, `scrim`, `tip`. Se manca qualcosa si aggiunge al kit, non nella vista.
+- **Spazi multipli di `GRID` (4 px)** o della sua metà; `GAP` (8) tra i gusci e intorno. Raggi: 8
+  comandi, 12 gusci e popup, 16 omnibar, pillole. Ombre solo su ciò che galleggia.
+- Arancio = attivo, focus, marchio; **mai uno stato**. Sull'arancio pieno solo `on_accent`
+  (scuro). `accent_deep` mai sotto o come testo. Testo con contrasto ≥ 4,5:1 nei due temi
+  (test `text_is_readable`).
+- Font inclusi: Inter (interfaccia: 11/12/13/14) e JetBrains Mono (codice 13,5/22). Mai
+  widget, decorazioni, icone o emoji di sistema: l'aspetto è lo stesso ovunque. Icone = Lucide
+  in `assets/icons`, nell'elenco di `ui/icon.rs`.
+- Niente transizioni: i `button` di iced 0.14 non ne hanno e servirebbero widget nostri.
+
+Finestra (`titlebar.rs`): Windows e Linux `decorations: false`, con bordi nostri per ridimensionare;
+su macOS la finestra resta "titled" ma con barra trasparente e pulsanti nativi nascosti, perché
+winit non ridimensiona quelle senza bordi. Il menu File si apre dal logo.
+
+Struttura (`outline.rs`): `documentSymbol` del server, altrimenti la query di tree-sitter; i simboli
+seguono le modifiche fino alla risposta dopo. Barra laterale STRUTTURA e breadcrumb. Messaggi delle
+diagnostiche a fine riga: `[editor] inline_diagnostics`.
+
 ## Temi (`config/src/theme.rs`, `app/src/theme.rs`)
-- Un tema è `name`, `inherits` (default "Scuro"), `[ui]`, `[syntax]` (capture →
+- Un tema è `name`, `inherits` (default "Carapace"), `[ui]`, `[syntax]` (capture →
   colore, fallback al genitore), `[diagnostics]`; colori `#rrggbb`/`#rrggbbaa`.
   `Ui`/`Diagnostics` e le loro versioni parziali (tutto `Option`, come nel file)
   nascono da una sola lista di campi (macro `colors!`). I temi integrati devono
   essere completi (test); quelli dell'utente (`config_dir/themes/*.toml`, in ordine
   di nome: un tema può ereditare da quelli prima) prendono le chiavi mancanti dal
   tema di `inherits`; uno con il nome di un integrato lo sostituisce.
-- `AppTheme::new`: `iced::Theme::custom_with_fn` con una `Palette` dal tema e la
-  `Extended` generata da iced con `background.weak` = popup, `weakest` = panel,
-  `strong` = border: così popup, picker, menu, modale e completamento (che usano
-  `extended_palette()`) seguono il tema senza toccarli. Editor (gutter, numeri,
-  riga corrente, selezione, occorrenze, cursore, parentesi, squiggle), tab e barra
-  di stato usano i colori di `ui` direttamente. I colori fissi di prima
-  (icone del completamento, caratteri trovati, firma) vengono dalla sintassi o da
-  `accent`/`muted`.
+- `AppTheme`: `ui`, `diagnostics`, `git`, `syntax` sono i colori da usare. `iced::Theme` è
+  costruito dagli stessi valori, ma solo per i default dei widget: non leggerne la palette.
+  "Scuro" è il nome vecchio di "Carapace" e vale ancora. Le chiavi di `[ui]` non più usate sono
+  accettate e ignorate (`colors!`, "no longer used").
 - Le `LineCache` contengono layout già colorati: `AppTheme::generation` cambia a
   ogni tema e il widget svuota la cache. I blocchi Markdown di hover e
   documentazione sono colorati quando arrivano (un cambio di tema vale dai
   successivi).
-- Tema sconosciuto nella configurazione → errore con l'elenco dei temi, e "Scuro".
+- Tema sconosciuto nella configurazione → errore con l'elenco dei temi, e "Carapace".
 
 ## Syntax (`crates/syntax`)
 
@@ -542,9 +569,8 @@ iced non permette.
    **Nessuna logica di editing nel widget.**
 4. Al `RedrawRequested` successivo, se `(revision, head primario)` è cambiato, lo
    scroll segue il cursore e il lampeggio riparte.
-5. `view` è sempre `stack![column![tab, barra o space(0), editor], picker o space,
-   menu o space, modale o space]`: con figli fissi l'editor conserva il suo stato
-   quando barra, picker, menu e modale si aprono.
+5. `view` è uno `stack` con sempre lo stesso numero di figli (omnibar, menu e modale, `space`
+   quando sono chiusi): così l'editor conserva il suo stato quando si aprono.
 6. Dopo ogni messaggio `App::sync_docs`: per ogni documento prende le
    `AppliedTxn` e le passa a syntax, diagnostiche, cronologia e LSP (`didChange`);
    poi `sync_lsp` (apre/chiude i documenti sui server) e `sync_syntax` (documento
@@ -562,8 +588,7 @@ iced non permette.
   - Invio `Ignored` con la barra aperta = dal campo di ricerca (che non ha `on_submit`)
     → successiva, Maiusc+Invio precedente. Il campo sostituisci ha `on_submit` =
     Sostituisci.
-  - Con il picker (o la palette) aperto Esc e la sua scorciatoia lo chiudono, ↑/↓
-    (senza modificatori) muovono la selezione, Invio è l'`on_submit` del suo campo.
+  - Con l'omnibar aperta Esc, Invio, ↑/↓ e Tab sono suoi (`App::omnibar_key`).
 
 ### Tab, chiusura e dialoghi
 - Lo scroll appartiene al documento: lo stato del widget tiene
@@ -578,9 +603,9 @@ iced non permette.
   subscription) si esce senza domande, perché la sessione torna al prossimo avvio (vedi
   Sessione); solo se le copie non si possono scrivere si chiede, e non si chiude niente finché non si è risposto per tutti: Annulla
   lascia aperte tutte le tab. Poi `iced::exit()`.
-- Menu "File" (`menu.rs`): iced non ha menu nativi (con `muda` servirebbe codice
-  `unsafe` per agganciarlo all'HWND), quindi è un overlay disegnato dall'app sotto il
-  pulsante "File" della barra delle tab. Ogni voce è un `Cmd` del registro (con la
+- Menu (`menu.rs`): iced non ha menu nativi (con `muda` servirebbe codice
+  `unsafe` per agganciarlo all'HWND), quindi è un overlay disegnato dall'app sotto la
+  barra del titolo (logo e progetto) o al mouse ("⋯" di un pannello). Ogni voce è un `Cmd` del registro (con la
   scorciatoia attuale) eseguito da `App::run`; Esci = chiusura della finestra. Click
   fuori o Esc lo chiudono, qualsiasi tasto dell'app anche.
 - Conferma ed errori (`modal.rs`): `App::modal: Option<Modal>`, disegnato
@@ -594,7 +619,7 @@ iced non permette.
   della finestra (`window::latest` + `window::run`). Girano in un altro thread e
   **non disabilitano** la finestra: `App::dialogs` conta quelli aperti e `update`
   scarta l'input dell'utente (non i risultati asincroni) finché sono aperti.
-- Errori di apertura (Ctrl+O, picker) e di salvataggio: modale di errore.
+- Errori di apertura (Ctrl+O, omnibar) e di salvataggio: modale di errore.
 
 ### Sessione, copie di sicurezza e crash (`crates/session`, `session.rs`, `crash.rs`)
 - Tutto sta in `editor_config::backup_dir()` (`data_local_dir()/backup`): `sessions/`,
@@ -809,7 +834,7 @@ iced non permette.
   Ricarica fermano anche la chiusura in corso.
 - Rinominati: le tab seguono il file (`Workspace::rename_path`). Albero: si rilegge
   la cartella. Config globale, di progetto o un tema cambiati → `load_settings`.
-  Picker: riscansiona già a ogni apertura.
+  Omnibar: riscansiona già a ogni apertura.
 - LSP: `client/registerCapability` è inoltrato come evento al `Manager`
   (`register_capability`), che tiene i watcher per server (`watch.rs`: glob con
   `globset`, `*` non attraversa `/`, pattern relativi a `baseUri`, `kind`);
@@ -848,20 +873,23 @@ iced non permette.
   testo attuale come una `ReplaceRanges` (un undo per file); niente viene salvato;
   riepilogo in un modale e nuova ricerca.
 
-### Picker (`picker.rs`)
-- `Picker::open` avvia la scansione (`ignore::WalkBuilder`, parallela, `hidden(false)`,
-  `require_git(false)` perché `.gitignore` valga anche fuori da git, `.git/` e
-  `target/` esclusi con `filter_entry`) che spinge i percorsi relativi (con `/`) in un
-  `nucleo::Injector`. Riscansiona a ogni apertura (niente file watcher).
-- `nucleo` chiama `notify` per ogni elemento: un `AtomicBool` lo riduce a un solo
-  `Msg::Tick` in coda, che arriva da un canale con `Task::run` (abortito con il
-  picker). `tick(10)` a ogni tasto e a ogni Tick.
-- Si mostrano solo le prime 15 righe dello snapshot (per vederne altre si restringe la
-  query). Query vuota: prima i recenti (escluso il file attivo, così Ctrl+P, Invio
-  torna al precedente), poi gli altri.
-- Indici dei caratteri trovati con `Pattern::indices`; evidenziati **solo con il
-  colore** (vedi limiti di cosmic-text).
-- Misurato: 50.000 file scansionati in meno di ~150 ms (release), query istantanee.
+### Omnibar (`omnibar.rs`, `picker.rs`)
+- Ctrl+K: ambiti Tutto, File (Ctrl+P), Comandi (`>`, Ctrl+Shift+P), Simboli (`@`, Ctrl+Shift+O),
+  Riga (`:`, Ctrl+G; anche `riga:colonna`). Il prefisso digitato per primo cambia ambito e
+  sparisce dal campo; Tab passa al successivo. La scorciatoia dell'ambito già aperto chiude.
+- Lo stesso pannello (`Fixed`) mostra i temi (anteprima con ↑/↓, Esc torna a quello di prima) e le
+  posizioni di definizioni e riferimenti.
+- **Ctrl+K è anche l'inizio di Ctrl+K Ctrl+O/T/I/\\**: `Resolved::RunPending` apre subito
+  l'omnibar e tiene l'accordo in sospeso; se il tasto dopo lo completa e il campo è vuoto,
+  l'omnibar si chiude e parte quel comando.
+- Invio apre, Ctrl+Invio (Cmd su macOS) apre a lato: in un pannello nuovo, o nell'altro.
+- File (`picker::Files`): scansione con `ignore` (parallela, `hidden(false)`,
+  `require_git(false)`, `.git/` e `target/` esclusi) a ogni apertura, percorsi in un
+  `nucleo::Injector`. `notify` è chiamato per ogni elemento: un `AtomicBool` lo riduce a un solo
+  `Msg::Tick` in coda. Query vuota: prima i recenti, escluso il file attivo.
+- Simboli: quelli del file (`outline`) e `workspace/symbol` del server, richiesto a ogni tasto
+  (la richiesta superata è annullata). Il resto si filtra con `Fuzzy` (nucleo).
+- Nel terminale Ctrl+K resta alla shell (taglia la riga); Cmd+K su macOS apre l'omnibar.
 
 ### Barra di ricerca (`search_bar.rs`)
 - Evidenziazione: il widget riceve `Option<&Searcher>` e chiama `find_in_lines` sulle
@@ -939,11 +967,10 @@ iced non permette.
   modifiche che spostano le righe, e i numeri del gutter si condividono tra righe.
 - `end_frame()` scarta le voci non usate nel frame precedente. Il renderer tiene solo
   `Weak`: ciò che è stato disegnato deve restare vivo fino al frame dopo.
-- `TextStyle::new` sceglie il primo font installato tra Cascadia Mono, Consolas, SF Mono,
-  Menlo, JetBrains Mono, DejaVu Sans Mono, Liberation Mono (`Family::Monospace` di
-  fontdb su Windows è Courier New). `char_width` è misurata su "0000000000".
+- Il font di default è JetBrains Mono, incluso; una famiglia configurata ma non installata
+  ricade su quello. `char_width` è misurata su "0000000000".
 
-### Comandi, scorciatoie e palette (`commands.rs`, `keymap.rs`, `palette.rs`)
+### Comandi, scorciatoie e palette (`commands.rs`, `keymap.rs`)
 - `commands::COMMANDS`: **unico registro** (`Cmd`, id per `[keys]`, etichetta per la
   palette, ambito, scorciatoie di default scritte come in configurazione, `mod` =
   Ctrl/Cmd). Lo usano palette, menu File e `Keymap`. `App::run(cmd)` è l'unico
@@ -967,21 +994,16 @@ iced non permette.
   così Ctrl+Z resta sul tasto Z con layout non latini. Ctrl+Alt con un carattere è
   AltGr su Windows (es. `[` = AltGr+è, € = AltGr+E): mai una scorciatoia.
   Ctrl+Alt+↑/↓ sì (non producono testo).
-- Default notevoli: Ctrl+Shift+P/F1 palette, Ctrl+P file, Ctrl+K Ctrl+O apri
+- Default notevoli: Ctrl+K omnibar, Ctrl+Shift+P/F1 comandi, Ctrl+P file, Ctrl+G riga, Ctrl+K Ctrl+O apri
   cartella, Ctrl+K Ctrl+I hover, Ctrl+K Ctrl+T tema, Ctrl+, impostazioni,
   Ctrl+Tab (Ctrl anche su macOS), Ctrl+Space, Ctrl+Shift+Space, Shift+Alt+F,
   F2/F8/F12, Alt+←/→ cronologia (su macOS Ctrl+- / Ctrl+Shift+-), Ctrl+B barra
   laterale, Ctrl+Shift+E esplora file, Ctrl+Shift+F cerca nel progetto.
-  Ctrl+Shift+O è lasciato libero per "vai al simbolo"; su questa macchina è anche
-  un tasto rapido globale di un altro programma (`RegisterHotKey` → errore 1409) e
-  non arriva mai all'app.
-- Palette (`Overlay::Palette` nell'overlay del picker): comandi con la scorciatoia
-  attuale, filtro nucleo su etichetta (caratteri evidenziati) e id; 14 righe che
-  scorrono con la selezione. "Tema…" apre lo stesso elenco con i temi: ↑/↓ e il
-  filtro applicano il tema in anteprima, Esc torna a quello di prima, Invio lo
-  scrive in `theme` della configurazione globale con `toml_edit` (commenti e resto
-  del file restano; il file nasce dall'esempio se manca; se non è leggibile
-  o non è TOML valido, errore e file intatto).
+  Ctrl+Shift+O simboli: sul PC Windows usato per i test è anche un tasto rapido globale di un
+  altro programma (`RegisterHotKey` → errore 1409) e lì non arriva all'app.
+- Il tema scelto si scrive in `theme` della configurazione globale con `toml_edit` (commenti e
+  resto del file restano; il file nasce dall'esempio se manca; se non è leggibile o non è TOML
+  valido, errore e file intatto).
 
 ## LSP (`crates/lsp`)
 
@@ -1090,7 +1112,7 @@ iced non permette.
 - Go-to-definition: F12 o Ctrl+click (il click sposta prima il cursore). Un risultato:
   apre o attiva il file, cursore sulla posizione (`targetSelectionRange` per i link),
   vista centrata (`EditorView::center(n)`: il widget centra quando `n` cambia). Più
-  risultati: `locations::List` nell'overlay del picker (`Overlay::Locations`),
+  risultati: elenco nel pannello dell'omnibar (`App::open_locations`),
   filtrabile, con la riga di anteprima (dal documento aperto o dal disco).
 - Link con Ctrl (Cmd su macOS) premuto (`link.rs`): il widget manda
   `Pointer::Link { pos }` quando il carattere sotto il mouse cambia con il
@@ -1221,12 +1243,12 @@ iced non permette.
 - L'IME va richiesto a ogni `RedrawRequested` (come fa il `text_editor` di iced): la richiesta vale per un solo ciclo.
 - **cosmic-text 0.15 sceglie il font per parola**: un pezzo in grassetto a metà parola
   rende grassetta tutta la parola (il colore invece è per glifo). Per questo
-  highlighting e picker usano solo colori.
-- `Rich` di iced non intercetta i click se non ci sono link: le righe del picker
+  l'highlighting usa solo colori e `ui::matched` spezza il testo in più widget.
+- `Rich` di iced non intercetta i click se non ci sono link: le righe degli elenchi
   sono `button` con dentro un `rich_text`.
 - I dialoghi asincroni di rfd non disabilitano la finestra parent (vedi sopra).
-- Il tema `Dark` di iced ha `button::secondary` grigio chiaro: il modale usa uno
-  stile più scuro (`palette.background.strong`).
+- iced ritaglia solo a rettangoli: gli angoli tondi di un guscio non tagliano il contenuto.
+- iced non ha la spaziatura tra lettere: le etichette maiuscole sono un widget (`ui::caption`).
 - tree-sitter: con `Tree::edit` un nodo che inizia nel punto d'inserimento si
   sposta dopo il testo inserito (vedi Syntax). Una virgolette isolata in Rust non
   trasforma il resto del file in stringa: l'errore resta locale (anche da zero).
@@ -1340,9 +1362,11 @@ Da fare quando serve (non sono stub nel codice):
   enormi (file minificati) costano: l'array dei colori è per byte delle righe visibili.
 - Il parse in background non è annullabile: su un file enorme il thread lavora fino
   alla fine anche se la tab viene chiusa.
-- Picker: una sola colonna (percorso relativo), al più 15 risultati visibili, nessuno
-  scroll della lista; riscansione completa a ogni apertura (un picker aperto non vede
-  i file creati nel frattempo); file fuori dalla radice non compaiono.
+- Omnibar: al più 200 righe per elenco; riscansione dei file a ogni apertura (aperta, non vede i
+  file creati nel frattempo); file fuori dalla radice non compaiono; rust-analyzer in
+  `workspace/symbol` dà di norma solo i tipi, non le funzioni.
+- Finestra senza decorazioni: provata solo su macOS. Su Windows e Linux da verificare
+  ridimensionamento, snap, menu di sistema e ombra.
 - File watcher: i file aperti fuori dalla radice non sono osservati; un file
   modificato mentre la sua tab è in conflitto aggiorna solo l'hash da chiedere;
   nessuna ricarica dei `.editorconfig` modificati.

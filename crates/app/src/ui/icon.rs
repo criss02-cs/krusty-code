@@ -24,7 +24,6 @@ icons! {
     Search => "search",
     ChevronDown => "chevron-down",
     ChevronRight => "chevron-right",
-    ChevronUp => "chevron-up",
     Close => "x",
     Plus => "plus",
     Minimize => "minus",
@@ -38,14 +37,11 @@ icons! {
     Enter => "corner-down-left",
     ArrowUp => "arrow-up",
     ArrowDown => "arrow-down",
-    ArrowLeft => "arrow-left",
-    ArrowRight => "arrow-right",
     Error => "circle-x",
     Warning => "warning",
     Case => "case-sensitive",
     Word => "whole-word",
     Regex => "regex",
-    Undo => "undo-2",
 }
 
 impl Icon {

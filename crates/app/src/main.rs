@@ -48,7 +48,6 @@ mod tabs;
 mod terminal;
 mod theme;
 mod titlebar;
-#[allow(dead_code, unused_imports)] // le viste lo adottano un passo alla volta
 mod ui;
 #[cfg(test)]
 mod ui_test;
@@ -1508,7 +1507,7 @@ impl App {
             None => space().into(),
         };
         let times = if self.frame_times.shown {
-            self.frame_times.overlay()
+            self.frame_times.overlay(&self.theme)
         } else {
             space().into()
         };
