@@ -12,7 +12,7 @@ use editor_session::{Backup, Doc, Layout, Loaded, Pane, Saver, Snapshot, Store, 
 use iced::widget::pane_grid::{Axis, Configuration};
 
 use crate::modal::{Choice, Modal};
-use crate::{App, background, file_tree};
+use crate::{App, background, crash, file_tree};
 
 /// Where the views are scrolled to: the first line (with its fraction) and
 /// the pixels on the left. The editors, which own their scroll, write it at
@@ -84,7 +84,10 @@ impl App {
     fn save_session_to(&mut self, store: Store) {
         let on_error = |e| background::report(format!("Copie di sicurezza non scritte: {e}"));
         match Saver::start(store, on_error) {
-            Ok(saver) => self.session.saver = Some(saver),
+            Ok(saver) => {
+                crash::protect(&saver);
+                self.session.saver = Some(saver);
+            }
             Err(e) => self.no_backups(&e),
         }
         self.session.last = None;
