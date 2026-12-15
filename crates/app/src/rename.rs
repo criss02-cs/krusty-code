@@ -19,11 +19,12 @@ use editor_lsp::lsp_types::{
 };
 use editor_lsp::position::from_lsp;
 use editor_lsp::{Encoding, uri};
-use iced::widget::{Id, container, text_input};
-use iced::{Element, Length, Task};
+use iced::widget::Id;
+use iced::{Element, Task};
 
 use crate::goto::Ticket;
 use crate::modal::Modal;
+use crate::ui::{self, GRID};
 use crate::{App, Message, widget};
 
 pub const INPUT_ID: Id = Id::new("rename");
@@ -351,16 +352,14 @@ impl App {
             .rename
             .as_ref()
             .filter(|f| f.ticket.doc == self.ws.active_id())?;
-        let input = text_input("Nuovo nome", &field.text)
+        let input = ui::field("Nuovo nome", &field.text, &self.theme)
             .id(INPUT_ID)
             .on_input(|t| Message::Rename(Msg::Input(t)))
             .on_submit(Message::Rename(Msg::Submit))
-            .size(14)
-            .padding([4, 6]);
-        let content: Element<'_, Message> = container(input)
-            .width(Length::Fixed(260.0))
-            .padding(4)
-            .style(crate::picker::overlay_style)
+            .font(ui::MONO);
+        let content: Element<'_, Message> = ui::popover(input, &self.theme)
+            .width(65.0 * GRID)
+            .padding(1.5 * GRID)
             .into();
         Some(widget::Popup {
             anchor: field.anchor,

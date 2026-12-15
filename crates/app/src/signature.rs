@@ -16,15 +16,13 @@ use editor_lsp::lsp_types::{
     SignatureHelpTriggerKind,
 };
 use iced::widget::text::Span;
-use iced::widget::{Column, container, rich_text, rule};
-use iced::{Element, Font, Task, Theme};
+use iced::widget::{container, rich_text};
+use iced::{Element, Font, Task};
 
 use crate::markdown::{self, Block};
-use crate::popup::markdown_block;
 use crate::theme::{AppTheme, SyntaxTheme, color};
-use crate::{App, Message, widget};
-
-const SIZE: u32 = 13;
+use crate::ui::{self, GRID};
+use crate::{App, Message, popup, widget};
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -92,12 +90,16 @@ impl Shown {
     }
 
     fn view<'a>(&'a self, theme: &AppTheme) -> Element<'a, Message> {
-        let accent = color(theme.ui.accent);
+        let accent = color(theme.ui.accent_bright);
         let mut spans: Vec<Span<'a, (), Font>> = Vec::new();
         if let Some((active, count)) = self.overload {
             spans.push(Span::new(format!("{active}/{count}  ")).color(color(theme.ui.muted)));
         }
-        let code = |s: &'a str| Span::new(s).font(crate::ui::MONO);
+        let code = |s: &'a str| {
+            Span::new(s)
+                .font(ui::MONO)
+                .color(color(theme.ui.foreground))
+        };
         match self.param {
             Some((start, end)) => {
                 spans.push(code(&self.label[..start]));
@@ -106,30 +108,10 @@ impl Shown {
             }
             None => spans.push(code(&self.label)),
         }
-        let mut column = Column::new().spacing(6).push(rich_text(spans).size(SIZE));
-        if !self.docs.is_empty() {
-            column = column.push(rule::horizontal(1));
-            for block in &self.docs {
-                column = column.push(markdown_block(block, theme));
-            }
-        }
-        container(column)
-            .padding([6, 8])
-            .clip(true)
-            .style(|theme: &Theme| {
-                let palette = theme.extended_palette();
-                container::Style {
-                    background: Some(palette.background.weak.color.into()),
-                    text_color: Some(palette.background.weak.text),
-                    border: iced::Border {
-                        color: palette.background.strong.color,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..container::Style::default()
-                }
-            })
-            .into()
+        let label = container(rich_text(spans).size(ui::TEXT)).padding([2.0 * GRID, 3.0 * GRID]);
+        let mut parts = vec![label.into()];
+        parts.extend(popup::docs(&self.docs, None, theme));
+        popup::sections(parts, theme)
     }
 }
 

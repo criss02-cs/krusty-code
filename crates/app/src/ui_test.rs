@@ -366,6 +366,9 @@ pub const MOD: Modifiers = Modifiers::COMMAND;
 #[ignore = "da guardare"]
 fn look() {
     use editor_core::Command;
+
+    use crate::diagnostics::{Diagnostic, Severity};
+
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let root = root.canonicalize().unwrap();
     let mut ws = Workspace::new(&root);
@@ -385,4 +388,34 @@ fn look() {
     ui.send(Message::Fs(Vec::new()));
     ui.frame();
     ui.shot("main");
+
+    // A diagnostic and the popups, as the servers would fill them.
+    let rope = ui.app.doc().rope().clone();
+    let at = |line: usize, col: usize| rope.line_to_char(line) + col;
+    let diagnostic = |from, to, severity| Diagnostic {
+        start: from,
+        end: to,
+        severity,
+        message: "len() conta i byte: usa chars().count()".into(),
+        source: Some("clippy".into()),
+        code: Some("needless_borrow".into()),
+    };
+    let id = ui.app.ws.active_id();
+    let list = vec![
+        diagnostic(at(52, 12), at(52, 19), Severity::Warning),
+        diagnostic(at(63, 16), at(63, 24), Severity::Error),
+    ];
+    ui.app.diagnostics.set_for_tests(id, list.clone());
+    let hover = "```rust\nropey::rope::Rope\n```\n```rust\npub fn slice<R>(&self, char_range: R) \
+                 -> RopeSlice<'_>\n```\n---\nRestituisce una slice immutabile del rope, con \
+                 indici in `char`.";
+    ui.app.popup = Some(crate::popup::Popup {
+        doc: id,
+        anchor: at(60, 12),
+        diagnostics: vec![list[0].clone()],
+        hover: crate::markdown::parse(hover, &ui.app.theme.syntax),
+        hover_ticket: None,
+    });
+    ui.frame();
+    ui.shot("hover");
 }

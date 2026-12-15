@@ -20,16 +20,15 @@ use editor_lsp::lsp_types::{
     CompletionResponse, CompletionTextEdit, CompletionTriggerKind, InsertTextFormat,
 };
 use editor_lsp::position::from_lsp;
-use iced::widget::text::Wrapping;
-use iced::widget::{Column, button, container, rich_text, row, space, text};
-use iced::{Alignment, Element, Length, Task, Theme};
+use iced::widget::{Column, container, row, space};
+use iced::{Alignment, Element, Task};
 use nucleo::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo::{Config, Matcher, Utf32String};
 
 use crate::markdown::{self, Block};
-use crate::picker::{highlighted, row_style};
 use crate::popup::markdown_block;
 use crate::theme::{AppTheme, SyntaxTheme, color};
+use crate::ui::{self, GRID, RowState};
 use crate::{App, Message, widget};
 
 /// Typing a word opens the completion after this pause (counted from the
@@ -257,86 +256,47 @@ impl Session {
                 let item = &self.items[*i].raw;
                 let (icon, icon_color) = kind_icon(item.kind, theme);
                 let muted = color(theme.ui.muted);
-                let mut label = highlighted(&item.label, indices, color(theme.ui.accent));
                 let details = item.label_details.as_ref();
-                if let Some(d) = details.and_then(|d| d.detail.as_deref()) {
-                    label.push(text::Span::new(d.to_owned()).color(muted));
-                }
+                let detail = details.and_then(|d| d.detail.clone());
                 let right = details
                     .and_then(|d| d.description.as_deref())
                     .or(item.detail.as_deref())
                     .unwrap_or_default();
-                let selected = row == self.selected;
+                let (state, tint) = if row == self.selected {
+                    (RowState::Selected, theme.ui.foreground)
+                } else {
+                    (RowState::Normal, theme.ui.secondary)
+                };
                 let content = row![
-                    text(icon)
-                        .size(13)
-                        .font(crate::ui::MONO)
-                        .color(icon_color)
-                        .width(14),
-                    rich_text(label).size(13).wrapping(Wrapping::None),
+                    container(ui::letter(icon, icon_color)).width(4.0 * GRID),
+                    ui::matched(&item.label, indices, ui::TEXT, color(tint), theme),
+                    detail.map(|d| ui::label(d).color(muted)),
                     space::horizontal(),
-                    text(first_line(right))
-                        .size(12)
-                        .color(muted)
-                        .wrapping(Wrapping::None),
+                    ui::small(first_line(right)).color(muted),
                 ]
-                .spacing(6)
+                .spacing(1.5 * GRID)
                 .align_y(Alignment::Center);
-                let row_index = row - self.offset;
-                button(container(content).clip(true))
-                    .width(Length::Fill)
-                    .padding([1, 6])
-                    .style(move |theme: &Theme, status| row_style(theme, status, selected))
-                    .on_press(Msg::Click(row_index))
+                ui::list_row(content, state, theme)
+                    .on_press(Msg::Click(row - self.offset))
                     .into()
             });
         let list = container(Column::with_children(rows))
             .width(LIST_WIDTH)
-            .padding(2)
+            .padding(1.5 * GRID)
             .clip(true);
         let docs = self
             .selected_item()
             .and_then(|i| self.items[i].docs.as_ref())
             .filter(|d| !d.is_empty());
-        let content: Element<'_, Msg> = match docs {
-            Some(blocks) => {
-                let blocks = Column::with_children(blocks.iter().map(|b| markdown_block(b, theme)))
-                    .spacing(6);
-                let panel = container(blocks)
-                    .width(DOCS_WIDTH)
-                    .padding(8)
-                    .clip(true)
-                    .style(|theme: &Theme| {
-                        let palette = theme.extended_palette();
-                        container::Style {
-                            border: iced::Border {
-                                color: palette.background.strong.color,
-                                width: 1.0,
-                                radius: 0.0.into(),
-                            },
-                            ..container::Style::default()
-                        }
-                    });
-                row![list, panel].into()
-            }
-            None => list.into(),
-        };
-        container(content)
-            .clip(true)
-            .style(|theme: &Theme| {
-                let palette = theme.extended_palette();
-                container::Style {
-                    background: Some(palette.background.weak.color.into()),
-                    text_color: Some(palette.background.weak.text),
-                    border: iced::Border {
-                        color: palette.background.strong.color,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..container::Style::default()
-                }
-            })
-            .into()
+        let docs = docs.map(|blocks| {
+            let blocks = Column::with_children(blocks.iter().map(|b| markdown_block(b, theme)))
+                .spacing(2.0 * GRID);
+            container(blocks)
+                .width(DOCS_WIDTH)
+                .padding([2.5 * GRID, 3.0 * GRID])
+                .clip(true)
+        });
+        ui::popover(row![list, docs], theme).clip(true).into()
     }
 }
 
@@ -346,27 +306,27 @@ fn first_line(s: &str) -> &str {
 
 /// A glyph and a color for each kind of item.
 fn kind_icon(kind: Option<CompletionItemKind>, theme: &AppTheme) -> (&'static str, iced::Color) {
-    let purple = theme.syntax_color("keyword");
-    let blue = theme.syntax_color("function");
-    let orange = theme.syntax_color("constant");
-    let green = theme.syntax_color("string");
+    let keyword = theme.syntax_color("keyword");
+    let function = theme.syntax_color("function");
+    let constant = theme.syntax_color("constant");
+    let kind_of_type = theme.syntax_color("type");
     let gray = color(theme.ui.muted);
     let Some(kind) = kind else {
         return ("·", gray);
     };
     match kind {
-        CompletionItemKind::FUNCTION | CompletionItemKind::METHOD => ("ƒ", purple),
-        CompletionItemKind::CONSTRUCTOR => ("ƒ", orange),
-        CompletionItemKind::VARIABLE | CompletionItemKind::VALUE => ("x", blue),
-        CompletionItemKind::FIELD | CompletionItemKind::PROPERTY => ("◆", blue),
-        CompletionItemKind::CLASS | CompletionItemKind::STRUCT => ("S", orange),
-        CompletionItemKind::INTERFACE => ("I", green),
-        CompletionItemKind::ENUM => ("E", orange),
-        CompletionItemKind::ENUM_MEMBER => ("e", orange),
-        CompletionItemKind::MODULE => ("M", blue),
-        CompletionItemKind::CONSTANT => ("C", blue),
-        CompletionItemKind::TYPE_PARAMETER => ("T", green),
-        CompletionItemKind::KEYWORD => ("k", purple),
+        CompletionItemKind::FUNCTION | CompletionItemKind::METHOD => ("ƒ", function),
+        CompletionItemKind::CONSTRUCTOR => ("ƒ", function),
+        CompletionItemKind::VARIABLE | CompletionItemKind::VALUE => ("x", gray),
+        CompletionItemKind::FIELD | CompletionItemKind::PROPERTY => ("◆", gray),
+        CompletionItemKind::CLASS | CompletionItemKind::STRUCT => ("S", kind_of_type),
+        CompletionItemKind::INTERFACE => ("I", kind_of_type),
+        CompletionItemKind::ENUM => ("E", kind_of_type),
+        CompletionItemKind::ENUM_MEMBER => ("e", constant),
+        CompletionItemKind::MODULE => ("M", gray),
+        CompletionItemKind::CONSTANT => ("C", constant),
+        CompletionItemKind::TYPE_PARAMETER => ("T", kind_of_type),
+        CompletionItemKind::KEYWORD => ("k", keyword),
         CompletionItemKind::SNIPPET => ("⋯", gray),
         _ => ("·", gray),
     }

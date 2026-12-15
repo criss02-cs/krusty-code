@@ -5,13 +5,14 @@
 use editor_core::DocId;
 use iced::font::{Style, Weight};
 use iced::widget::text::{Span, Wrapping};
-use iced::widget::{Column, column, container, rich_text, rule, text};
-use iced::{Color, Element, Font, Theme};
+use iced::widget::{Column, column, container, rich_text, row, text};
+use iced::{Alignment, Element, Font, Length};
 
-use crate::diagnostics::Diagnostic;
+use crate::diagnostics::{Diagnostic, Severity};
 use crate::goto::Ticket;
 use crate::markdown::{Block, Piece};
-use crate::theme::AppTheme;
+use crate::theme::{AppTheme, color};
+use crate::ui::{self, GRID, Icon};
 
 pub struct Popup {
     pub doc: DocId,
@@ -24,7 +25,8 @@ pub struct Popup {
     pub hover_ticket: Option<Ticket>,
 }
 
-const SIZE: u32 = 13;
+/// The words wrap here.
+const DOCS_WIDTH: f32 = 480.0;
 
 impl Popup {
     /// Nothing to show (yet): no diagnostics and no hover.
@@ -33,94 +35,140 @@ impl Popup {
     }
 
     pub fn view<'a, Message: 'a>(&'a self, theme: &AppTheme) -> Element<'a, Message> {
-        let mut items = Column::new().spacing(8);
-        for d in &self.diagnostics {
-            items = items.push(diagnostic(d, theme));
+        let mut parts: Vec<Element<'a, Message>> = Vec::new();
+        if !self.diagnostics.is_empty() {
+            let items = self.diagnostics.iter().map(|d| diagnostic(d, theme));
+            let items = Column::with_children(items).spacing(2.0 * GRID);
+            parts.push(container(items).padding([2.5 * GRID, 3.0 * GRID]).into());
         }
-        if !self.diagnostics.is_empty() && !self.hover.is_empty() {
-            items = items.push(rule::horizontal(1));
-        }
-        for block in &self.hover {
-            items = items.push(markdown_block(block, theme));
-        }
-        container(items)
-            .padding(8)
-            .clip(true)
-            .style(|theme: &Theme| {
-                let palette = theme.extended_palette();
-                container::Style {
-                    background: Some(palette.background.weak.color.into()),
-                    text_color: Some(palette.background.weak.text),
-                    border: iced::Border {
-                        color: palette.background.strong.color,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..container::Style::default()
-                }
-            })
-            .into()
+        parts.extend(card(&self.hover, theme));
+        sections(parts, theme)
     }
 }
 
+/// The parts of a popup, one below the other with a line between them.
+pub fn sections<'a, Message: 'a>(
+    parts: Vec<Element<'a, Message>>,
+    theme: &AppTheme,
+) -> Element<'a, Message> {
+    let mut all = Column::new();
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+            all = all.push(ui::divider(theme));
+        }
+        all = all.push(part);
+    }
+    // After the lines, which would make it as wide as it can be.
+    let all = all.width(Length::Shrink);
+    ui::popover(all, theme).clip(true).into()
+}
+
+/// The answer of a hover: the signature (the code it starts with) in a part
+/// of its own, then the documentation, then where it comes from (the path
+/// rust-analyzer sends before the signature).
+fn card<'a, Message: 'a>(blocks: &'a [Block], theme: &AppTheme) -> Vec<Element<'a, Message>> {
+    let code = blocks
+        .iter()
+        .take_while(|b| matches!(b, Block::Code(_)))
+        .count();
+    let (head, rest) = blocks.split_at(code);
+    let (source, head) = match head {
+        [Block::Code(path), signature @ ..] if !signature.is_empty() && path.len() == 1 => {
+            let path: String = path[0].iter().map(|(t, _)| t.as_str()).collect();
+            (Some(path.replace("::", " · ")), signature)
+        }
+        _ => (None, head),
+    };
+    let mut parts = Vec::new();
+    if !head.is_empty() {
+        let lines = head.iter().map(|b| markdown_block(b, theme));
+        parts.push(
+            container(Column::with_children(lines))
+                .padding([2.5 * GRID, 3.0 * GRID])
+                .into(),
+        );
+    }
+    let rest = match rest {
+        [Block::Rule, rest @ ..] => rest,
+        rest => rest,
+    };
+    if let Some(docs) = docs(rest, source, theme) {
+        parts.push(docs);
+    }
+    parts
+}
+
+/// Paragraphs, and a small line below them.
+pub fn docs<'a, Message: 'a>(
+    blocks: &'a [Block],
+    source: Option<String>,
+    theme: &AppTheme,
+) -> Option<Element<'a, Message>> {
+    if blocks.is_empty() && source.is_none() {
+        return None;
+    }
+    let mut column = Column::new().spacing(2.0 * GRID).max_width(DOCS_WIDTH);
+    for block in blocks {
+        column = column.push(markdown_block(block, theme));
+    }
+    column = column.push(source.map(|s| ui::small(s).color(color(theme.ui.muted))));
+    Some(container(column).padding([2.5 * GRID, 3.0 * GRID]).into())
+}
+
 fn diagnostic<'a, Message: 'a>(d: &'a Diagnostic, theme: &AppTheme) -> Element<'a, Message> {
-    let severity_color = theme.severity(d.severity);
-    let severity = d.severity;
+    let tint = theme.severity(d.severity);
     let origin = match (&d.source, &d.code) {
-        (Some(s), Some(c)) => format!("{s}({c})"),
+        (Some(s), Some(c)) => format!("{s} · {c}"),
         (Some(s), None) => s.clone(),
         (None, Some(c)) => c.clone(),
         (None, None) => String::new(),
     };
-    let header = format!("{}  {origin}", severity.label());
-    column![
-        text(header).size(SIZE - 2).color(severity_color),
-        text(d.message.as_str()).size(SIZE),
+    let which = match d.severity {
+        Severity::Error => Icon::Error,
+        _ => Icon::Warning,
+    };
+    let title = row![
+        ui::icon(which, 14.0, tint),
+        ui::small(d.severity.label()).color(tint),
+        ui::small(origin).color(color(theme.ui.muted)),
     ]
-    .spacing(2)
-    .into()
+    .spacing(1.5 * GRID)
+    .align_y(Alignment::Center);
+    column![title, text(d.message.as_str()).size(ui::TEXT)]
+        .spacing(GRID)
+        .max_width(DOCS_WIDTH)
+        .into()
 }
 
 pub fn markdown_block<'a, Message: 'a>(block: &'a Block, theme: &AppTheme) -> Element<'a, Message> {
-    let code = theme.syntax_color("constant");
     match block {
         Block::Text(pieces) => {
-            let spans: Vec<Span<'a, (), Font>> = pieces.iter().map(|p| piece(p, code)).collect();
-            rich_text(spans).size(SIZE).into()
+            let spans: Vec<Span<'a, (), Font>> = pieces.iter().map(|p| piece(p, theme)).collect();
+            rich_text(spans).size(ui::TEXT).into()
         }
         Block::Code(lines) => {
+            let bright = color(theme.ui.foreground);
             let lines = lines.iter().map(|line| {
                 let spans: Vec<Span<'a, (), Font>> = line
                     .iter()
-                    .map(|(t, color)| Span::new(t.as_str()).color_maybe(*color))
+                    .map(|(t, tint)| Span::new(t.as_str()).color(tint.unwrap_or(bright)))
                     .collect();
                 rich_text(spans)
-                    .size(SIZE)
-                    .font(crate::ui::MONO)
+                    .size(ui::TEXT)
+                    .font(ui::MONO)
                     .wrapping(Wrapping::None)
                     .into()
             });
-            container(Column::with_children(lines))
-                .padding([4, 6])
-                .style(|theme: &Theme| {
-                    let palette = theme.extended_palette();
-                    container::Style {
-                        background: Some(palette.background.base.color.into()),
-                        border: iced::Border::default().rounded(3),
-                        ..container::Style::default()
-                    }
-                })
-                .clip(true)
-                .into()
+            Column::with_children(lines).clip(true).into()
         }
-        Block::Rule => rule::horizontal(1).into(),
+        Block::Rule => ui::divider(theme),
     }
 }
 
 /// A styled piece of a paragraph. Bold and italic change the font, which
 /// cosmic-text 0.15 chooses per word: fine for Markdown, where emphasis
 /// covers whole words.
-fn piece(p: &Piece, code: Color) -> Span<'_, (), Font> {
+fn piece<'a>(p: &'a Piece, theme: &AppTheme) -> Span<'a, (), Font> {
     let mut font = if p.code {
         crate::ui::MONO
     } else {
@@ -133,5 +181,11 @@ fn piece(p: &Piece, code: Color) -> Span<'_, (), Font> {
         font.style = Style::Italic;
     }
     let span = Span::new(p.text.as_str()).font(font);
-    if p.code { span.color(code) } else { span }
+    if p.code {
+        span.color(color(theme.ui.foreground))
+            .background(color(theme.ui.tab_active))
+            .padding([0.0, GRID])
+    } else {
+        span
+    }
 }

@@ -115,6 +115,13 @@ impl Diagnostics {
         }
     }
 
+    #[cfg(test)]
+    pub fn set_for_tests(&mut self, doc: DocId, diagnostics: Vec<Diagnostic>) {
+        let severities = diagnostics.iter().map(|d| d.severity).collect();
+        self.published.insert((0, PathBuf::new()), severities);
+        self.docs.insert(doc, (0, diagnostics));
+    }
+
     /// Moves the diagnostics of `doc` through its edits. Text inserted at
     /// their edges does not widen them; deleted ones shrink to a point.
     pub fn map(&mut self, doc: DocId, changes: &[AppliedTxn]) {
