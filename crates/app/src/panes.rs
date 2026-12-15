@@ -1,0 +1,404 @@
+//! I pannelli sullo schermo: l'albero degli split (`pane_grid` di iced, che
+//! conserva lo stato dei widget per pannello comunque cambi l'albero), il
+//! focus e il trascinamento delle tab da un pannello all'altro. Quali tab ha
+//! ogni pannello lo sa il `Workspace`.
+
+use editor_core::{Close, DocId, PaneId};
+use iced::widget::pane_grid::{self, Axis, Node, Pane};
+use iced::widget::{column, container, mouse_area, opaque, operation, space, stack};
+use iced::{Color, Element, Length, Task, mouse};
+
+use crate::search_bar::SearchBar;
+use crate::theme::color;
+use crate::{App, Message, tabs, widget};
+
+/// The separator between two panes, and how far from it the mouse can be to
+/// drag it.
+const GAP: f32 = 3.0;
+const LEEWAY: f32 = 3.0;
+const MIN_SIZE: f32 = 120.0;
+
+#[derive(Debug, Clone, Copy)]
+pub enum Msg {
+    Resize(pane_grid::ResizeEvent),
+    /// A dragged tab is over a pane, or has left it.
+    Over(PaneId),
+    Left(PaneId),
+    /// The left button was released, anywhere.
+    Released,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    pane: PaneId,
+    doc: DocId,
+    over: Option<PaneId>,
+}
+
+pub struct Panes {
+    grid: pane_grid::State<PaneId>,
+    /// The tab under the pressed button.
+    drag: Option<Drag>,
+}
+
+impl Panes {
+    pub fn new(first: PaneId) -> Self {
+        Self {
+            grid: pane_grid::State::new(first).0,
+            drag: None,
+        }
+    }
+
+    fn find(&self, id: PaneId) -> Option<Pane> {
+        self.grid.iter().find(|(_, p)| **p == id).map(|(p, _)| *p)
+    }
+
+    /// From left to right and from top to bottom, as in the tree of splits:
+    /// Ctrl+1 is the first.
+    pub fn order(&self) -> Vec<PaneId> {
+        fn visit(node: &Node, grid: &pane_grid::State<PaneId>, out: &mut Vec<PaneId>) {
+            match node {
+                Node::Split { a, b, .. } => {
+                    visit(a, grid, out);
+                    visit(b, grid, out);
+                }
+                Node::Pane(p) => out.extend(grid.get(*p)),
+            }
+        }
+        let mut out = Vec::new();
+        visit(self.grid.layout(), &self.grid, &mut out);
+        out
+    }
+
+    /// `new` next to (or below) `pane`.
+    fn split(&mut self, pane: PaneId, new: PaneId, axis: Axis) {
+        if let Some(p) = self.find(pane) {
+            self.grid.split(axis, p, new);
+        }
+    }
+
+    /// Takes `pane` off the screen; returns the one that gets its space.
+    fn close(&mut self, pane: PaneId) -> Option<PaneId> {
+        let (_, sibling) = self.grid.close(self.find(pane)?)?;
+        self.grid.get(sibling).copied()
+    }
+
+    pub fn start_drag(&mut self, pane: PaneId, doc: DocId) {
+        self.drag = Some(Drag {
+            pane,
+            doc,
+            over: None,
+        });
+    }
+
+    pub fn cancel_drag(&mut self) {
+        self.drag = None;
+    }
+}
+
+impl App {
+    /// Moves the focus to a pane: what belonged to the other's cursor goes.
+    pub(crate) fn focus_pane(&mut self, pane: PaneId) {
+        if pane == self.ws.pane() {
+            return;
+        }
+        self.close_completion();
+        self.close_signature();
+        self.hide_popup();
+        self.clear_link();
+        self.rename = None;
+        self.ws.focus_pane(pane);
+    }
+
+    /// Ctrl+\ and Ctrl+K Ctrl+\.
+    pub(crate) fn split(&mut self, axis: Axis) -> Task<Message> {
+        let from = self.ws.pane();
+        self.close_completion();
+        self.close_signature();
+        let new = self.ws.split();
+        self.panes.split(from, new, axis);
+        // The new view has no scroll yet: it shows the cursor.
+        self.center += 1;
+        operation::focus(widget::EDITOR_ID)
+    }
+
+    /// Ctrl+1/2/3.
+    pub(crate) fn focus_nth(&mut self, n: usize) -> Task<Message> {
+        if let Some(&pane) = self.panes.order().get(n) {
+            self.focus_pane(pane);
+        }
+        operation::focus(widget::EDITOR_ID)
+    }
+
+    /// Closes a tab; if its pane goes with it, the focus passes to the pane
+    /// that takes its space.
+    pub(crate) fn close_tab(&mut self, pane: PaneId, id: DocId) -> Close {
+        let focused = self.ws.pane() == pane;
+        let outcome = self.ws.close_tab(pane, id);
+        if self.ws.panes().all(|p| p != pane)
+            && let Some(sibling) = self.panes.close(pane)
+            && focused
+        {
+            self.ws.focus_pane(sibling);
+        }
+        outcome
+    }
+
+    /// After every message: panes the workspace closed leave the screen.
+    pub(crate) fn sync_panes(&mut self) {
+        let open: Vec<PaneId> = self.ws.panes().collect();
+        for pane in self.panes.order() {
+            if !open.contains(&pane) {
+                self.panes.close(pane);
+            }
+        }
+    }
+
+    pub(crate) fn pane_message(&mut self, msg: Msg) -> Task<Message> {
+        match msg {
+            Msg::Resize(e) => self.panes.grid.resize(e.split, e.ratio),
+            Msg::Over(pane) => {
+                if let Some(drag) = &mut self.panes.drag {
+                    drag.over = Some(pane);
+                }
+            }
+            Msg::Left(pane) => {
+                if let Some(drag) = &mut self.panes.drag
+                    && drag.over == Some(pane)
+                {
+                    drag.over = None;
+                }
+            }
+            Msg::Released => {
+                if let Some(Drag {
+                    pane,
+                    doc,
+                    over: Some(to),
+                }) = self.panes.drag.take()
+                    && to != pane
+                {
+                    self.focus_pane(to);
+                    self.ws.move_tab(pane, doc, to);
+                    self.center += 1;
+                    return operation::focus(widget::EDITOR_ID);
+                }
+            }
+        }
+        Task::none()
+    }
+
+    pub(crate) fn panes_view(&self) -> Element<'_, Message> {
+        let order = self.panes.order();
+        let first = order.first().copied();
+        let border = color(self.theme.ui.border);
+        let grid = pane_grid::PaneGrid::new(&self.panes.grid, |_, pane, _| {
+            self.pane_view(*pane, Some(*pane) == first, order.len() > 1)
+                .into()
+        })
+        .spacing(GAP)
+        .min_size(MIN_SIZE)
+        .on_resize(LEEWAY, |e| Message::Pane(Msg::Resize(e)));
+        // The separators are what shows between the panes.
+        container(grid)
+            .style(move |_| container::background(border))
+            .into()
+    }
+
+    /// Always the same children, whatever is open: the editor keeps its
+    /// state (scroll, focus).
+    fn pane_view(&self, pane: PaneId, first: bool, many: bool) -> Element<'_, Message> {
+        let focused = pane == self.ws.pane();
+        let tabs = tabs::view(&self.ws, pane, focused, first, &self.theme)
+            .map(move |msg| Message::Tab(pane, msg));
+        // The bar works on the active view, and is shown over it.
+        let bar: Element<'_, Message> = match &self.search {
+            Some(bar) if focused => bar.view(self.doc(), self.primary()).map(Message::Search),
+            _ => space().height(0).into(),
+        };
+        let layer: Element<'_, Message> = match &self.panes.drag {
+            Some(drag) if many => {
+                let target = drag.over == Some(pane) && drag.pane != pane;
+                let tint = Color {
+                    a: if target { 0.2 } else { 0.0 },
+                    ..color(self.theme.ui.accent)
+                };
+                let area = container(space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_| container::background(tint));
+                opaque(
+                    mouse_area(area)
+                        .on_enter(Message::Pane(Msg::Over(pane)))
+                        .on_exit(Message::Pane(Msg::Left(pane)))
+                        .interaction(mouse::Interaction::Grabbing),
+                )
+            }
+            _ => space().into(),
+        };
+        stack![column![tabs, bar, self.editor(pane, focused)], layer].into()
+    }
+
+    fn editor(&self, pane: PaneId, focused: bool) -> Element<'_, Message> {
+        let Some(id) = self.ws.active_in(pane) else {
+            return space().into();
+        };
+        let Some(doc) = self.ws.get(id) else {
+            return space().into();
+        };
+        let syntax = self.syntaxes.get(&id).and_then(|s| s.syntax.as_ref());
+        let search = self.search.as_ref().filter(|_| focused);
+        widget::editor_view(id, doc, pane, &self.theme, move |e| Message::Edit(pane, e))
+            .on_pointer(move |p| Message::Pointer(pane, p))
+            .active(focused)
+            .link(self.link_range().filter(|_| focused))
+            .popups(if focused { self.popups() } else { Vec::new() })
+            .center(self.center)
+            .search(search.and_then(SearchBar::searcher))
+            .search_marks(search.map_or(&[][..], |bar| bar.matches(doc)))
+            .diagnostics(self.diagnostics.of(id))
+            .font(&self.settings.font)
+            .keymap(&self.keymap, self.chord.is_some())
+            .syntax(syntax)
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use editor_core::{Range, Workspace};
+    use iced::keyboard::{Modifiers, key::Named};
+
+    use super::*;
+    use crate::ui_test::{MOD, TempDir, Ui};
+
+    fn two_files(name: &str) -> (TempDir, Ui) {
+        let dir = TempDir::new(name);
+        let lines: String = (1..=200).map(|i| format!("riga {i}\n")).collect();
+        let a = dir.write("a.txt", &lines);
+        let b = dir.write("b.txt", "altro file\n");
+        let mut ws = Workspace::new(&dir.0);
+        ws.open(b).unwrap();
+        ws.open(a).unwrap();
+        (dir, Ui::new(ws))
+    }
+
+    #[test]
+    fn splits_share_the_text_and_keep_their_focus() {
+        let (_dir, mut ui) = two_files("split");
+        let left = ui.app.ws.pane();
+        ui.type_text("x");
+        ui.chord("\\", MOD);
+        let right = ui.app.ws.pane();
+        assert_ne!(left, right);
+        // The keyboard goes to the new pane only.
+        ui.type_text("y");
+        assert!(ui.app.doc().rope().to_string().starts_with("xyriga 1\n"));
+        ui.chord("1", MOD);
+        assert_eq!(ui.app.ws.pane(), left);
+        ui.key(Named::End, MOD);
+        ui.key(Named::Enter, Modifiers::empty());
+        ui.type_text("z");
+        assert!(ui.app.doc().rope().to_string().ends_with("\nz"));
+        // The other view did not move.
+        let doc = ui.app.doc();
+        assert_eq!(doc.selection(right).primary(), Range::point(2));
+        // Nested, below.
+        ui.chord("k", MOD);
+        ui.chord("\\", MOD);
+        assert_eq!(ui.app.panes.order().len(), 3);
+        ui.shot("split");
+        // The wheel scrolls the pane under the mouse, not the active one.
+        let before = ui.shot("before");
+        ui.move_to(900.0, 300.0);
+        ui.wheel(-3.0);
+        ui.frame();
+        assert_ne!(before, ui.shot("scrolled"));
+        assert_ne!(ui.app.ws.pane(), right);
+        ui.wheel(3.0);
+        // A click moves the focus.
+        ui.click(900.0, 300.0);
+        assert_eq!(ui.app.ws.pane(), right);
+        // Ctrl+W on the only tab closes the pane, without questions: the
+        // document is still open elsewhere.
+        ui.chord("w", MOD);
+        assert_eq!(ui.app.panes.order().len(), 2);
+        assert!(ui.app.modal.is_none());
+        ui.type_text("w");
+        assert!(ui.app.doc().rope().to_string().contains('w'));
+    }
+
+    #[test]
+    fn a_tab_is_dragged_to_another_pane() {
+        let (_dir, mut ui) = two_files("drag");
+        let left = ui.app.ws.pane();
+        let id = ui.app.ws.active_id();
+        ui.chord("\\", MOD);
+        let right = ui.app.ws.pane();
+        ui.chord("1", MOD);
+        ui.chord("n", MOD);
+        let new = ui.app.ws.active_id();
+        ui.type_text("nuovo");
+        assert_eq!(ui.app.ws.tabs(left).last(), Some(&new));
+        // "File", b.txt, a.txt, untitled.
+        ui.move_to(445.0, 12.0);
+        ui.press();
+        assert_eq!(ui.app.ws.active_id(), new, "the tab under the mouse");
+        ui.move_to(800.0, 300.0);
+        ui.shot("drag");
+        ui.release();
+        assert_eq!(ui.app.ws.tabs(right), [id, new]);
+        assert_eq!(ui.app.ws.pane(), right);
+        assert!(!ui.app.ws.tabs(left).contains(&new));
+        // Released outside: nothing moves.
+        ui.move_to(640.0, 12.0);
+        ui.press();
+        ui.move_to(50.0, 400.0);
+        ui.release();
+        assert_eq!(ui.app.ws.tabs(right), [id, new]);
+    }
+
+    #[test]
+    fn panes_are_numbered_as_on_the_screen() {
+        let mut ws = Workspace::new(".");
+        let a = ws.pane();
+        let mut panes = Panes::new(a);
+        // a | b, then a over c, then b | d.
+        let b = ws.split();
+        panes.split(a, b, Axis::Vertical);
+        let c = ws.split();
+        panes.split(a, c, Axis::Horizontal);
+        let d = ws.split();
+        panes.split(b, d, Axis::Vertical);
+        assert_eq!(panes.order(), [a, c, b, d]);
+        // The space of a closed pane goes to the one it was split from.
+        assert_eq!(panes.close(c), Some(a));
+        assert_eq!(panes.order(), [a, b, d]);
+        panes.close(b);
+        panes.close(d);
+        assert_eq!(panes.close(a), None, "the last one stays");
+        assert_eq!(panes.order(), [a]);
+    }
+
+    #[test]
+    fn the_separator_resizes_and_the_search_counts_in_the_active_pane() {
+        let (_dir, mut ui) = two_files("resize");
+        ui.chord("\\", MOD);
+        let ratio = |ui: &Ui| match ui.app.panes.grid.layout() {
+            pane_grid::Node::Split { ratio, .. } => *ratio,
+            pane_grid::Node::Pane(_) => panic!("non diviso"),
+        };
+        assert_eq!(ratio(&ui), 0.5);
+        ui.move_to(621.0, 300.0);
+        ui.press();
+        ui.move_to(700.0, 300.0);
+        ui.release();
+        assert!(ratio(&ui) > 0.55, "{}", ratio(&ui));
+        ui.chord("f", MOD);
+        ui.type_text("riga 19");
+        // 19, 190..199.
+        ui.wait("conteggio", |app| {
+            let bar = app.search.as_ref();
+            bar.is_some_and(|bar| bar.matches(app.doc()).len() == 11)
+        });
+    }
+}

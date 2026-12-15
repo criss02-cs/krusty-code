@@ -1,5 +1,7 @@
 mod disk;
+mod view;
 
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -26,20 +28,19 @@ pub struct Ctx {
     pub now: Instant,
 }
 
-/// Un buffer aperto con le sue selezioni e la sua cronologia.
+/// Un buffer aperto con la sua cronologia e una vista per ogni pannello che
+/// lo mostra. Ogni modifica del testo, da qualunque parte arrivi, sposta le
+/// selezioni di tutte le viste (vedi `apply`).
 #[derive(Debug, Clone)]
 pub struct Document {
     buffer: Buffer,
-    selection: Selection,
+    views: BTreeMap<PaneId, View>,
+    /// The pane of the last command: typing in another one starts a new
+    /// undo entry.
+    last_pane: PaneId,
     history: History,
     saved_state: u64,
-    /// Incrementata a ogni modifica del testo (per le cache della UI).
-    revision: u64,
-    /// Transazioni applicate non ancora lette con `take_changes`; `None`
-    /// se nessuno le segue (vedi `track_changes`).
-    changes: Option<Vec<AppliedTxn>>,
-    /// I tab stop dello snippet inserito per ultimo, finché ci si lavora.
-    tab_stops: Option<TabStops>,
+    log: Log,
     /// Rientro (Tab, snippet) e opzioni di formattazione: da `.editorconfig`
     /// o dal testo, all'apertura e a ogni "salva con nome".
     settings: Settings,
@@ -50,42 +51,8 @@ pub struct Document {
 }
 
 pub use disk::DiskChange;
-
-/// The tab stops of an inserted snippet, kept in step with every edit.
-#[derive(Debug, Clone)]
-struct TabStops {
-    /// In tab order, each with its ranges at every cursor and the index of
-    /// the primary's; the last is where the cursors end (`$0`).
-    stops: Vec<(Vec<(usize, usize)>, usize)>,
-    current: usize,
-    /// The text inserted at each cursor: the snippet ends when the primary
-    /// leaves it.
-    extents: Vec<(usize, usize)>,
-}
-
-impl TabStops {
-    fn map(&mut self, txn: &Transaction) {
-        let map = |(s, e): (usize, usize)| {
-            let s = txn.map_pos(s, Assoc::Before);
-            (s, txn.map_pos(e, Assoc::After).max(s))
-        };
-        for (ranges, _) in &mut self.stops {
-            for r in ranges.iter_mut() {
-                *r = map(*r);
-            }
-        }
-        for r in &mut self.extents {
-            *r = map(*r);
-        }
-    }
-
-    /// The selection of stop `i` (each range selected, the primary's primary).
-    fn selection(&self, i: usize) -> Option<Selection> {
-        let (ranges, primary) = self.stops.get(i)?;
-        let ranges = ranges.iter().map(|&(s, e)| Range::new(s, e)).collect();
-        Some(Selection::new(ranges, *primary))
-    }
-}
+pub use view::PaneId;
+use view::{TabStops, View};
 
 impl Default for Document {
     fn default() -> Self {
@@ -97,12 +64,11 @@ impl Document {
     pub fn from_buffer(buffer: Buffer) -> Self {
         Self {
             buffer,
-            selection: Selection::point(0),
+            views: BTreeMap::new(),
+            last_pane: PaneId::default(),
             history: History::default(),
             saved_state: 0,
-            revision: 0,
-            changes: None,
-            tab_stops: None,
+            log: Log::default(),
             settings: Settings::default(),
             prefs: Prefs::default(),
             deleted: false,
@@ -170,28 +136,40 @@ impl Document {
         self.buffer.rope()
     }
 
-    pub fn selection(&self) -> &Selection {
-        &self.selection
+    /// Grows at every change of the text (one per transaction).
+    pub fn revision(&self) -> u64 {
+        self.log.revision
     }
 
-    pub fn revision(&self) -> u64 {
-        self.revision
+    /// Where line `line` of the text at `revision` is now: what was drawn or
+    /// computed for an older text (the scroll of a view, the changed lines)
+    /// stays on its lines. Too old a revision: the line unchanged.
+    pub fn map_line(&self, revision: u64, line: usize) -> usize {
+        let mut line = line;
+        for (r, a) in &self.log.recent {
+            if *r > revision && line < a.before.len_lines() {
+                let pos = a.txn.map_pos(a.before.line_to_char(line), Assoc::After);
+                line = a.after.char_to_line(pos.min(a.after.len_chars()));
+            }
+        }
+        line.min(self.rope().len_lines() - 1)
     }
 
     /// From now on every change of the text (edits, undo, redo) is recorded
     /// as an [`AppliedTxn`], in the order they apply, for
     /// [`Self::take_changes`].
     pub fn track_changes(&mut self) {
-        self.changes.get_or_insert_with(Vec::new);
+        self.log.changes.get_or_insert_with(Vec::new);
     }
 
     pub fn is_tracking_changes(&self) -> bool {
-        self.changes.is_some()
+        self.log.changes.is_some()
     }
 
     /// The transactions applied since the last call (empty unless tracking).
     pub fn take_changes(&mut self) -> Vec<AppliedTxn> {
-        self.changes
+        self.log
+            .changes
             .as_mut()
             .map(std::mem::take)
             .unwrap_or_default()
@@ -208,9 +186,9 @@ impl Document {
     }
 
     /// Text of every range (empty for cursors), in document order.
-    pub fn selected_texts(&self) -> Vec<String> {
+    pub fn selected_texts(&self, pane: PaneId) -> Vec<String> {
         let rope = self.rope();
-        self.selection
+        self.selection(pane)
             .ranges()
             .iter()
             .map(|r| rope.slice(r.from()..r.to()).to_string())
@@ -219,24 +197,27 @@ impl Document {
 
     /// Text for the clipboard: one line per range, or `None` if nothing is
     /// selected. Pasting it with as many cursors puts one line on each.
-    pub fn copy_text(&self) -> Option<String> {
-        let texts = self.selected_texts();
+    pub fn copy_text(&self, pane: PaneId) -> Option<String> {
+        let texts = self.selected_texts(pane);
         texts
             .iter()
             .any(|t| !t.is_empty())
             .then(|| texts.join("\n"))
     }
 
-    /// Inside a snippet: Tab goes to its next tab stop.
-    pub fn in_snippet(&self) -> bool {
-        self.tab_stops.is_some()
-    }
-
-    pub fn execute(&mut self, cmd: Command, ctx: &Ctx) {
+    /// Runs a command from the view of `pane`.
+    pub fn execute(&mut self, pane: PaneId, cmd: Command, ctx: &Ctx) {
+        if self.last_pane != pane {
+            self.last_pane = pane;
+            self.history.break_group();
+        }
+        // Out of the map while it works: `apply` maps the other views.
+        let mut view = self.views.remove(&pane).unwrap_or_default();
+        let v = &mut view;
         let keeps_snippet = matches!(
             cmd,
             Command::InsertTab | Command::PrevTabStop | Command::Complete(_)
-        ) || self.tab_stops.is_some()
+        ) || v.tab_stops.is_some()
             && matches!(
                 cmd,
                 Command::InsertText(_)
@@ -250,82 +231,97 @@ impl Document {
                     | Command::ReplaceRanges(_)
             );
         if !keeps_snippet {
-            self.tab_stops = None;
+            v.tab_stops = None;
         }
-        self.run(cmd, ctx);
+        self.run(v, cmd, ctx);
         // Leaving the inserted text ends the snippet.
-        if let Some(t) = &self.tab_stops {
-            let head = self.selection.primary().head;
+        if let Some(t) = &v.tab_stops {
+            let head = v.selection.primary().head;
             if !t.extents.iter().any(|&(s, e)| s <= head && head <= e) {
-                self.tab_stops = None;
+                v.tab_stops = None;
             }
+        }
+        self.views.insert(pane, view);
+    }
+
+    /// Edits that come from no view (a rename, the formatter, the file
+    /// reloaded): `(from, to, text)` in chars, sorted, one undo entry.
+    pub fn replace(&mut self, edits: Vec<(usize, usize, String)>, now: Instant) {
+        // The undo entry needs a selection: that of the last view used.
+        let pane = match self.views.keys().next() {
+            Some(first) if !self.views.contains_key(&self.last_pane) => *first,
+            _ => self.last_pane,
+        };
+        let known = self.views.remove(&pane);
+        let keep = known.is_some();
+        let mut view = known.unwrap_or_default();
+        self.replace_ranges(&mut view, edits, now);
+        if keep {
+            self.views.insert(pane, view);
         }
     }
 
-    fn run(&mut self, cmd: Command, ctx: &Ctx) {
+    fn run(&mut self, v: &mut View, cmd: Command, ctx: &Ctx) {
         match cmd {
             Command::Move { movement, extend } => {
-                self.move_selection(movement, extend, ctx.page_lines)
+                self.move_selection(v, movement, extend, ctx.page_lines)
             }
-            Command::SetCursor { pos, extend } => self.set_cursor(pos, extend),
-            Command::AddCursor { pos } => self.add_cursor(pos),
-            Command::AddCursorVertical { down } => self.add_cursor_vertical(down),
-            Command::SelectNextOccurrence => self.select_next_occurrence(),
-            Command::SelectAllOccurrences => self.select_all_occurrences(),
-            Command::ReplaceRanges(edits) => self.replace_ranges(edits, ctx.now),
+            Command::SetCursor { pos, extend } => self.set_cursor(v, pos, extend),
+            Command::AddCursor { pos } => self.add_cursor(v, pos),
+            Command::AddCursorVertical { down } => self.add_cursor_vertical(v, down),
+            Command::SelectNextOccurrence => self.select_next_occurrence(v),
+            Command::SelectAllOccurrences => self.select_all_occurrences(v),
+            Command::ReplaceRanges(edits) => self.replace_ranges(v, edits, ctx.now),
             Command::CollapseToPrimary => {
                 self.history.break_group();
-                self.selection = Selection::single(self.selection.primary());
+                v.selection = Selection::single(v.selection.primary());
             }
             Command::SetSelection(sel) => {
                 self.history.break_group();
-                self.selection = sel.clamp(self.rope().len_chars());
+                v.selection = sel.clamp(self.rope().len_chars());
             }
-            Command::InsertText(text) => self.insert(&normalize_input(&text), ctx.now),
-            Command::Paste(text) => self.paste(&normalize_input(&text), ctx.now),
-            Command::InsertNewline => self.insert("\n", ctx.now),
-            Command::InsertTab if self.tab_stops.is_some() => self.tab_stop(true),
-            Command::InsertTab => self.insert_tab(ctx.now),
-            Command::PrevTabStop => self.tab_stop(false),
-            Command::LeaveSnippet => self.tab_stops = None,
-            Command::Complete(c) => self.complete(c, ctx.now),
-            Command::DeleteBackward => self.delete(false, ctx.now),
-            Command::DeleteForward => self.delete(true, ctx.now),
+            Command::InsertText(text) => self.insert(v, &normalize_input(&text), ctx.now),
+            Command::Paste(text) => self.paste(v, &normalize_input(&text), ctx.now),
+            Command::InsertNewline => self.insert(v, "\n", ctx.now),
+            Command::InsertTab if v.tab_stops.is_some() => self.tab_stop(v, true),
+            Command::InsertTab => self.insert_tab(v, ctx.now),
+            Command::PrevTabStop => self.tab_stop(v, false),
+            Command::LeaveSnippet => v.tab_stops = None,
+            Command::Complete(c) => self.complete(v, c, ctx.now),
+            Command::DeleteBackward => self.delete(v, false, ctx.now),
+            Command::DeleteForward => self.delete(v, true, ctx.now),
             Command::DeleteSelection => {
-                self.edit(EditKind::Other, ctx.now, |_, _, r| {
+                self.edit(v, EditKind::Other, ctx.now, |_, _, r| {
                     (!r.is_empty()).then(|| (r.from(), r.to(), String::new()))
                 });
             }
-            Command::Undo => {
-                let (buffer, changes) = (&mut self.buffer, &mut self.changes);
-                if let Some(sel) = self
-                    .history
-                    .undo_with(|t| apply(buffer, changes, &mut None, t))
-                {
-                    self.after_history(sel);
-                }
-            }
-            Command::Redo => {
-                let (buffer, changes) = (&mut self.buffer, &mut self.changes);
-                if let Some(sel) = self
-                    .history
-                    .redo_with(|t| apply(buffer, changes, &mut None, t))
-                {
-                    self.after_history(sel);
+            Command::Undo | Command::Redo => {
+                let Self {
+                    buffer, log, views, ..
+                } = self;
+                let mut apply = |t: &Transaction| apply(buffer, log, views, v, t);
+                let sel = if cmd == Command::Undo {
+                    self.history.undo_with(&mut apply)
+                } else {
+                    self.history.redo_with(&mut apply)
+                };
+                // This view goes back to where the edit was made; the others
+                // were mapped.
+                if let Some(sel) = sel {
+                    v.selection = sel.clamp(self.rope().len_chars());
                 }
             }
         }
     }
 
-    fn after_history(&mut self, sel: Selection) {
-        self.selection = sel.clamp(self.rope().len_chars());
-        self.revision += 1;
+    fn apply(&mut self, v: &mut View, txn: &Transaction) {
+        apply(&mut self.buffer, &mut self.log, &mut self.views, v, txn);
     }
 
-    fn move_selection(&mut self, m: Movement, extend: bool, page_lines: usize) {
+    fn move_selection(&mut self, v: &mut View, m: Movement, extend: bool, page_lines: usize) {
         self.history.break_group();
         let rope = self.buffer.rope();
-        self.selection = self.selection.transform(|r| {
+        v.selection = v.selection.transform(|r| {
             // Left/Right without Shift collapse a selection to its edge.
             if !extend && !r.is_empty() {
                 match m {
@@ -344,21 +340,21 @@ impl Document {
         });
     }
 
-    fn set_cursor(&mut self, pos: usize, extend: bool) {
+    fn set_cursor(&mut self, v: &mut View, pos: usize, extend: bool) {
         self.history.break_group();
         let pos = snap_to_grapheme(self.rope(), pos);
         let anchor = if extend {
-            self.selection.primary().anchor
+            v.selection.primary().anchor
         } else {
             pos
         };
-        self.selection = Selection::single(Range::new(anchor, pos));
+        v.selection = Selection::single(Range::new(anchor, pos));
     }
 
-    fn add_cursor(&mut self, pos: usize) {
+    fn add_cursor(&mut self, v: &mut View, pos: usize) {
         self.history.break_group();
         let pos = snap_to_grapheme(self.rope(), pos);
-        let ranges = self.selection.ranges();
+        let ranges = v.selection.ranges();
         // Alt+click on an existing cursor/selection removes it (not the last one).
         if ranges.len() > 1
             && let Some(i) = ranges.iter().position(|r| r.from() <= pos && pos <= r.to())
@@ -366,16 +362,16 @@ impl Document {
             let mut rest = ranges.to_vec();
             rest.remove(i);
             let primary = rest.len() - 1;
-            self.selection = Selection::new(rest, primary);
+            v.selection = Selection::new(rest, primary);
             return;
         }
-        self.selection = self.selection.with_primary(Range::point(pos));
+        v.selection = v.selection.with_primary(Range::point(pos));
     }
 
-    fn add_cursor_vertical(&mut self, down: bool) {
+    fn add_cursor_vertical(&mut self, v: &mut View, down: bool) {
         self.history.break_group();
         let rope = self.buffer.rope();
-        let ranges = self.selection.ranges();
+        let ranges = v.selection.ranges();
         // Ranges are sorted: the first is the topmost, the last the bottommost.
         let edge = if down { ranges.last() } else { ranges.first() };
         let Some(&edge) = edge else { return };
@@ -386,7 +382,7 @@ impl Document {
         let m = if down { Movement::Down } else { Movement::Up };
         let (head, horiz) = movement::move_head(rope, edge.head, edge.horiz, m, 1);
         // The new cursor keeps the desired column: further steps stay aligned.
-        self.selection = self.selection.with_primary(Range {
+        v.selection = v.selection.with_primary(Range {
             anchor: head,
             head,
             horiz,
@@ -395,8 +391,8 @@ impl Document {
 
     /// The searcher for Ctrl+D/Ctrl+Shift+L: the primary's text, exact.
     /// Multi-line selections are not searchable (matches stay on one line).
-    fn occurrence_searcher(&self) -> Option<Searcher> {
-        let p = self.selection.primary();
+    fn occurrence_searcher(&self, v: &View) -> Option<Searcher> {
+        let p = v.selection.primary();
         let text = self.rope().slice(p.from()..p.to()).to_string();
         if text.is_empty() || text.contains('\n') {
             return None;
@@ -405,54 +401,54 @@ impl Document {
     }
 
     /// With a cursor, selects the word under it; returns false otherwise.
-    fn select_word_under_primary(&mut self) -> bool {
-        let p = self.selection.primary();
+    fn select_word_under_primary(&mut self, v: &mut View) -> bool {
+        let p = v.selection.primary();
         if !p.is_empty() {
             return false;
         }
         if let Some((from, to)) = movement::word_at(self.rope(), p.head) {
-            let mut ranges = self.selection.ranges().to_vec();
-            ranges[self.selection.primary_index()] = Range::new(from, to);
-            self.selection = Selection::new(ranges, self.selection.primary_index());
+            let mut ranges = v.selection.ranges().to_vec();
+            ranges[v.selection.primary_index()] = Range::new(from, to);
+            v.selection = Selection::new(ranges, v.selection.primary_index());
         }
         true
     }
 
-    fn select_next_occurrence(&mut self) {
+    fn select_next_occurrence(&mut self, v: &mut View) {
         self.history.break_group();
-        if self.select_word_under_primary() {
+        if self.select_word_under_primary(v) {
             return;
         }
-        let Some(searcher) = self.occurrence_searcher() else {
+        let Some(searcher) = self.occurrence_searcher(v) else {
             return;
         };
         let rope = self.buffer.rope();
-        let mut pos = self.selection.primary().to();
+        let mut pos = v.selection.primary().to();
         // Skip occurrences already selected; at most one lap of the document.
-        for _ in 0..=self.selection.ranges().len() {
+        for _ in 0..=v.selection.ranges().len() {
             let Some((from, to)) = searcher.find_next(rope, pos, true) else {
                 return;
             };
-            let taken = self
+            let taken = v
                 .selection
                 .ranges()
                 .iter()
                 .any(|r| r.from() == from && r.to() == to);
             if !taken {
-                self.selection = self.selection.with_primary(Range::new(from, to));
+                v.selection = v.selection.with_primary(Range::new(from, to));
                 return;
             }
             pos = to;
         }
     }
 
-    fn select_all_occurrences(&mut self) {
+    fn select_all_occurrences(&mut self, v: &mut View) {
         self.history.break_group();
-        self.select_word_under_primary();
-        let Some(searcher) = self.occurrence_searcher() else {
+        self.select_word_under_primary(v);
+        let Some(searcher) = self.occurrence_searcher(v) else {
             return;
         };
-        let primary = self.selection.primary();
+        let primary = v.selection.primary();
         let Some(matches) = searcher.find_all(self.rope(), || false) else {
             return;
         };
@@ -464,34 +460,28 @@ impl Document {
             .into_iter()
             .map(|(from, to)| Range::new(from, to))
             .collect();
-        self.selection = Selection::new(ranges, index);
+        v.selection = Selection::new(ranges, index);
     }
 
     /// An edit not tied to the cursors: the selection is mapped, not reset.
-    fn replace_ranges(&mut self, edits: Vec<(usize, usize, String)>, now: Instant) {
-        let before = self.selection.clone();
+    fn replace_ranges(&mut self, v: &mut View, edits: Vec<(usize, usize, String)>, now: Instant) {
+        let before = v.selection.clone();
         let txn = Transaction::replace(self.rope(), edits);
         if txn.is_empty() {
             return;
         }
-        apply(
-            &mut self.buffer,
-            &mut self.changes,
-            &mut self.tab_stops,
-            &txn,
-        );
-        self.selection = before.map(&txn);
+        self.apply(v, &txn);
+        v.selection = before.map(&txn);
         self.history.break_group();
         self.history
-            .record(txn, before, self.selection.clone(), EditKind::Other, now);
-        self.revision += 1;
+            .record(txn, before, v.selection.clone(), EditKind::Other, now);
     }
 
-    fn paste(&mut self, text: &str, now: Instant) {
+    fn paste(&mut self, v: &mut View, text: &str, now: Instant) {
         if text.is_empty() {
             return;
         }
-        let n = self.selection.ranges().len();
+        let n = v.selection.ranges().len();
         let mut lines: Vec<&str> = text.split('\n').collect();
         // Text copied from N lines may end with a newline: N + 1 pieces.
         if lines.len() == n + 1 && lines.last() == Some(&"") {
@@ -499,25 +489,25 @@ impl Document {
         }
         self.history.break_group();
         if n > 1 && lines.len() == n {
-            self.edit(EditKind::Other, now, |_, i, r| {
+            self.edit(v, EditKind::Other, now, |_, i, r| {
                 Some((r.from(), r.to(), lines[i].to_owned()))
             });
         } else {
-            self.edit(EditKind::Other, now, |_, _, r| {
+            self.edit(v, EditKind::Other, now, |_, _, r| {
                 Some((r.from(), r.to(), text.to_owned()))
             });
         }
     }
 
-    fn insert(&mut self, text: &str, now: Instant) {
+    fn insert(&mut self, v: &mut View, text: &str, now: Instant) {
         if text.is_empty() {
             return;
         }
         // Replacing a selection is never merged with previous typing.
-        if self.selection.ranges().iter().any(|r| !r.is_empty()) {
+        if v.selection.ranges().iter().any(|r| !r.is_empty()) {
             self.history.break_group();
         }
-        self.edit(EditKind::Insert, now, |_, _, r| {
+        self.edit(v, EditKind::Insert, now, |_, _, r| {
             Some((r.from(), r.to(), text.to_owned()))
         });
         // Spaces and newlines close the current typing group.
@@ -528,25 +518,25 @@ impl Document {
 
     /// Tab: the document's indentation, up to the next level (spaces) or a
     /// tab, at every cursor; a selection is replaced.
-    fn insert_tab(&mut self, now: Instant) {
-        if self.selection.ranges().iter().any(|r| !r.is_empty()) {
+    fn insert_tab(&mut self, v: &mut View, now: Instant) {
+        if v.selection.ranges().iter().any(|r| !r.is_empty()) {
             self.history.break_group();
         }
         let indent = self.settings.indent;
-        self.edit(EditKind::Insert, now, |rope, _, r| {
+        self.edit(v, EditKind::Insert, now, |rope, _, r| {
             let text = indent.tab_text(visual_col(rope, r.from()));
             Some((r.from(), r.to(), text))
         });
         self.history.break_group();
     }
 
-    fn delete(&mut self, forward: bool, now: Instant) {
-        let kind = if self.selection.ranges().iter().any(|r| !r.is_empty()) {
+    fn delete(&mut self, v: &mut View, forward: bool, now: Instant) {
+        let kind = if v.selection.ranges().iter().any(|r| !r.is_empty()) {
             EditKind::Other
         } else {
             EditKind::Delete
         };
-        self.edit(kind, now, |rope, _, r| {
+        self.edit(v, kind, now, |rope, _, r| {
             let (from, to) = if !r.is_empty() {
                 (r.from(), r.to())
             } else if forward {
@@ -560,9 +550,9 @@ impl Document {
 
     /// Inserts a completion at every range: one transaction with the extra
     /// edits, the cursors on the snippet's first tab stop (or its end).
-    fn complete(&mut self, c: Completion, now: Instant) {
+    fn complete(&mut self, v: &mut View, c: Completion, now: Instant) {
         self.history.break_group();
-        let before = self.selection.clone();
+        let before = v.selection.clone();
         let rope = self.buffer.rope();
         let len = rope.len_chars();
         let pi = before.primary_index();
@@ -659,29 +649,23 @@ impl Document {
             return;
         };
         if n_stops > 0 {
-            apply(&mut self.buffer, &mut self.changes, &mut None, &txn);
-            self.tab_stops = Some(tab_stops);
+            self.apply(v, &txn);
+            v.tab_stops = Some(tab_stops);
         } else {
             // Completing inside a snippet's placeholder keeps that snippet.
-            apply(
-                &mut self.buffer,
-                &mut self.changes,
-                &mut self.tab_stops,
-                &txn,
-            );
+            self.apply(v, &txn);
         }
-        self.selection = selection;
+        v.selection = selection;
         self.history
-            .record(txn, before, self.selection.clone(), EditKind::Other, now);
+            .record(txn, before, v.selection.clone(), EditKind::Other, now);
         self.history.break_group();
-        self.revision += 1;
     }
 
     /// Tab / Shift+Tab in a snippet: the next (previous) tab stop. The last
     /// one ends the snippet.
-    fn tab_stop(&mut self, forward: bool) {
+    fn tab_stop(&mut self, v: &mut View, forward: bool) {
         self.history.break_group();
-        let Some(t) = &mut self.tab_stops else {
+        let Some(t) = &mut v.tab_stops else {
             return;
         };
         t.current = if forward {
@@ -691,10 +675,10 @@ impl Document {
         };
         let last = t.current + 1 >= t.stops.len();
         if let Some(sel) = t.selection(t.current) {
-            self.selection = sel.clamp(self.buffer.rope().len_chars());
+            v.selection = sel.clamp(self.buffer.rope().len_chars());
         }
         if last {
-            self.tab_stops = None;
+            v.tab_stops = None;
         }
     }
 
@@ -704,11 +688,12 @@ impl Document {
     /// replacement.
     fn edit(
         &mut self,
+        v: &mut View,
         kind: EditKind,
         now: Instant,
         f: impl Fn(&Rope, usize, &Range) -> Option<(usize, usize, String)>,
     ) {
-        let before = self.selection.clone();
+        let before = v.selection.clone();
         let rope = self.buffer.rope();
         let mut edits = Vec::new();
         let mut cursor_src = Vec::new();
@@ -729,41 +714,56 @@ impl Document {
             .into_iter()
             .map(|p| Range::point(txn.map_pos(p, Assoc::After)))
             .collect();
-        apply(
-            &mut self.buffer,
-            &mut self.changes,
-            &mut self.tab_stops,
-            &txn,
-        );
-        self.selection = Selection::new(ranges, before.primary_index());
+        self.apply(v, &txn);
+        v.selection = Selection::new(ranges, before.primary_index());
         self.history
-            .record(txn, before, self.selection.clone(), kind, now);
-        self.revision += 1;
+            .record(txn, before, v.selection.clone(), kind, now);
     }
 }
 
-/// The only place where the text changes: applies `txn`, recording it if
-/// someone tracks the changes and moving the snippet's tab stops.
+/// What changed in the text, for those who follow it.
+#[derive(Debug, Clone, Default)]
+struct Log {
+    /// Incrementata a ogni transazione (per le cache della UI).
+    revision: u64,
+    /// Transazioni applicate non ancora lette con `take_changes`; `None`
+    /// se nessuno le segue (vedi `track_changes`).
+    changes: Option<Vec<AppliedTxn>>,
+    /// The last ones, with the revision each led to (see `map_line`).
+    recent: VecDeque<(u64, AppliedTxn)>,
+}
+
+/// Enough for what can happen between two frames, or during a diff.
+const MAX_RECENT: usize = 64;
+
+/// The only place where the text changes: applies `txn`, records it and maps
+/// every view through it: `v`, the one at work (which then sets its own
+/// selection), and the others.
 fn apply(
     buffer: &mut Buffer,
-    changes: &mut Option<Vec<AppliedTxn>>,
-    tab_stops: &mut Option<TabStops>,
+    log: &mut Log,
+    views: &mut BTreeMap<PaneId, View>,
+    v: &mut View,
     txn: &Transaction,
 ) {
-    if let Some(t) = tab_stops {
-        t.map(txn);
+    for view in views.values_mut().chain([v]) {
+        view.map(txn);
     }
-    let Some(changes) = changes else {
-        txn.apply(buffer.rope_mut());
-        return;
-    };
     let before = buffer.rope().clone();
     txn.apply(buffer.rope_mut());
-    changes.push(AppliedTxn {
+    let applied = AppliedTxn {
         before,
         after: buffer.rope().clone(),
         txn: txn.clone(),
-    });
+    };
+    log.revision += 1;
+    if let Some(changes) = &mut log.changes {
+        changes.push(applied.clone());
+    }
+    log.recent.push_back((log.revision, applied));
+    if log.recent.len() > MAX_RECENT {
+        log.recent.pop_front();
+    }
 }
 
 /// Clipboard and IME text may carry CR/CRLF: the buffer only holds `\n`.
@@ -787,6 +787,9 @@ mod tests {
 
     use super::*;
 
+    const PANE: PaneId = PaneId(1);
+    const OTHER: PaneId = PaneId(2);
+
     struct T {
         doc: Document,
         now: Instant,
@@ -801,6 +804,7 @@ mod tests {
         }
         fn run(&mut self, cmd: Command) -> &mut Self {
             self.doc.execute(
+                PANE,
                 cmd,
                 &Ctx {
                     page_lines: 10,
@@ -827,7 +831,7 @@ mod tests {
             self.doc.rope().to_string()
         }
         fn head(&self) -> usize {
-            self.doc.selection().primary().head
+            self.doc.selection(PANE).primary().head
         }
     }
 
@@ -879,12 +883,12 @@ mod tests {
     fn typing_replaces_selection() {
         let mut t = T::new("hello world");
         t.mv(Movement::WordRight, true);
-        assert_eq!(t.doc.copy_text().unwrap_or_default(), "hello");
+        assert_eq!(t.doc.copy_text(PANE).unwrap_or_default(), "hello");
         t.typ("bye");
         assert_eq!(t.text(), "bye world");
         t.run(Command::Undo);
         assert_eq!(t.text(), "hello world");
-        assert_eq!(t.doc.selection().primary(), Range::new(0, 5));
+        assert_eq!(t.doc.selection(PANE).primary(), Range::new(0, 5));
     }
 
     #[test]
@@ -893,9 +897,9 @@ mod tests {
         t.mv(Movement::Right, false)
             .mv(Movement::Right, true)
             .mv(Movement::Right, true);
-        assert_eq!(t.doc.selection().primary(), Range::new(1, 3));
+        assert_eq!(t.doc.selection(PANE).primary(), Range::new(1, 3));
         t.mv(Movement::Left, false);
-        assert_eq!(t.doc.selection().primary(), Range::point(1));
+        assert_eq!(t.doc.selection(PANE).primary(), Range::point(1));
         t.mv(Movement::LineEnd, true).run(Command::DeleteBackward);
         assert_eq!(t.text(), "a");
     }
@@ -968,7 +972,7 @@ mod tests {
             pos: 99,
             extend: true,
         });
-        assert_eq!(t.doc.selection().primary(), Range::new(1, 4));
+        assert_eq!(t.doc.selection(PANE).primary(), Range::new(1, 4));
     }
 
     #[test]
@@ -983,7 +987,7 @@ mod tests {
     fn delete_selection_and_selected_text() {
         let mut t = T::new("one two");
         t.mv(Movement::DocEnd, false).mv(Movement::WordLeft, true);
-        assert_eq!(t.doc.copy_text().unwrap_or_default(), "two");
+        assert_eq!(t.doc.copy_text(PANE).unwrap_or_default(), "two");
         t.run(Command::DeleteSelection);
         assert_eq!(t.text(), "one ");
         t.run(Command::DeleteSelection);
@@ -994,11 +998,11 @@ mod tests {
     fn multiple_cursors_edit_together() {
         // The UI has a single cursor in M1, but the model supports many.
         let mut t = T::new("ab\ncd");
-        t.doc.selection = Selection::new(vec![Range::point(1), Range::point(4)], 0);
+        set_sel(&mut t, vec![Range::point(1), Range::point(4)], 0);
         t.typ("X");
         assert_eq!(t.text(), "aXb\ncXd");
         assert_eq!(
-            t.doc.selection().ranges(),
+            t.doc.selection(PANE).ranges(),
             &[Range::point(2), Range::point(6)]
         );
         t.run(Command::DeleteBackward);
@@ -1008,7 +1012,7 @@ mod tests {
     }
 
     fn set_sel(t: &mut T, ranges: Vec<Range>, primary: usize) {
-        t.doc.selection = Selection::new(ranges, primary);
+        t.run(Command::SetSelection(Selection::new(ranges, primary)));
     }
 
     #[test]
@@ -1017,7 +1021,13 @@ mod tests {
         set_sel(&mut t, (0..=3).map(Range::point).collect(), 3);
         t.typ("é😀");
         assert_eq!(t.text(), "é😀aé😀bé😀cé😀");
-        let heads: Vec<usize> = t.doc.selection().ranges().iter().map(|r| r.head).collect();
+        let heads: Vec<usize> = t
+            .doc
+            .selection(PANE)
+            .ranges()
+            .iter()
+            .map(|r| r.head)
+            .collect();
         assert_eq!(heads, [2, 5, 8, 11]);
         assert_eq!(t.head(), 11);
         t.run(Command::DeleteBackward);
@@ -1038,13 +1048,13 @@ mod tests {
         );
         t.run(Command::DeleteBackward);
         assert_eq!(t.text(), "d");
-        assert_eq!(t.doc.selection().ranges(), &[Range::point(0)]);
+        assert_eq!(t.doc.selection(PANE).ranges(), &[Range::point(0)]);
         // Delete forward on two cursors whose graphemes touch.
         let mut t = T::new("abcd");
         set_sel(&mut t, vec![Range::point(1), Range::point(2)], 0);
         t.run(Command::DeleteForward);
         assert_eq!(t.text(), "ad");
-        assert_eq!(t.doc.selection().ranges(), &[Range::point(1)]);
+        assert_eq!(t.doc.selection(PANE).ranges(), &[Range::point(1)]);
     }
 
     #[test]
@@ -1054,11 +1064,11 @@ mod tests {
         set_sel(&mut t, vec![Range::point(0), Range::point(3)], 0);
         t.mv(Movement::WordRight, true);
         assert_eq!(
-            t.doc.selection().ranges(),
+            t.doc.selection(PANE).ranges(),
             &[Range::new(0, 2), Range::new(3, 5)]
         );
         t.mv(Movement::Right, true);
-        assert_eq!(t.doc.selection().ranges(), &[Range::new(0, 6)]);
+        assert_eq!(t.doc.selection(PANE).ranges(), &[Range::new(0, 6)]);
     }
 
     #[test]
@@ -1066,22 +1076,22 @@ mod tests {
         let mut t = T::new("one\ntwo\nthree");
         let before = vec![Range::new(0, 3), Range::point(5), Range::new(13, 8)];
         set_sel(&mut t, before.clone(), 2);
-        let sel_before = t.doc.selection().clone();
+        let sel_before = t.doc.selection(PANE).clone();
         t.typ("X");
         assert_eq!(t.text(), "X\ntXwo\nX");
         t.typ("Y");
         assert_eq!(t.text(), "XY\ntXYwo\nXY");
         t.run(Command::Undo);
         assert_eq!(t.text(), "one\ntwo\nthree");
-        assert_eq!(t.doc.selection(), &sel_before);
-        assert_eq!(t.doc.selection().primary(), Range::new(13, 8));
+        assert_eq!(t.doc.selection(PANE), &sel_before);
+        assert_eq!(t.doc.selection(PANE).primary(), Range::new(13, 8));
         t.run(Command::Redo);
         assert_eq!(t.text(), "XY\ntXYwo\nXY");
-        assert_eq!(t.doc.selection().ranges().len(), 3);
+        assert_eq!(t.doc.selection(PANE).ranges().len(), 3);
     }
 
     fn ranges(t: &T) -> Vec<Range> {
-        t.doc.selection().ranges().to_vec()
+        t.doc.selection(PANE).ranges().to_vec()
     }
 
     #[test]
@@ -1132,9 +1142,9 @@ mod tests {
             vec![Range::new(0, 3), Range::point(5), Range::new(8, 13)],
             0,
         );
-        assert_eq!(t.doc.copy_text().as_deref(), Some("one\n\nthree"));
+        assert_eq!(t.doc.copy_text(PANE).as_deref(), Some("one\n\nthree"));
         set_sel(&mut t, vec![Range::point(0), Range::point(5)], 0);
-        assert_eq!(t.doc.copy_text(), None);
+        assert_eq!(t.doc.copy_text(PANE), None);
     }
 
     #[test]
@@ -1179,7 +1189,7 @@ mod tests {
                 Range::new(16, 19)
             ]
         );
-        assert_eq!(t.doc.selection().primary(), Range::new(16, 19));
+        assert_eq!(t.doc.selection(PANE).primary(), Range::new(16, 19));
         // All taken: nothing changes.
         t.run(Command::SelectNextOccurrence);
         assert_eq!(ranges(&t).len(), 4);
@@ -1200,7 +1210,7 @@ mod tests {
             ranges(&t),
             [Range::new(0, 2), Range::new(5, 7), Range::new(10, 12)]
         );
-        assert_eq!(t.doc.selection().primary(), Range::new(0, 2));
+        assert_eq!(t.doc.selection(PANE).primary(), Range::new(0, 2));
     }
 
     #[test]
@@ -1209,7 +1219,7 @@ mod tests {
         t.run(Command::SelectAllOccurrences);
         // Exact case: "Città" is left out; the primary stays on the first word.
         assert_eq!(ranges(&t), [Range::new(0, 5), Range::new(14, 19)]);
-        assert_eq!(t.doc.selection().primary(), Range::new(0, 5));
+        assert_eq!(t.doc.selection(PANE).primary(), Range::new(0, 5));
         // Multi-line selections are not searched.
         let mut t = T::new("a\nb a\nb");
         set_sel(&mut t, vec![Range::new(0, 3)], 0);
@@ -1223,7 +1233,7 @@ mod tests {
         let mut t = T::new(text);
         let end = text.chars().count();
         set_sel(&mut t, vec![Range::new(4, 5), Range::point(end)], 0);
-        let sel_before = t.doc.selection().clone();
+        let sel_before = t.doc.selection(PANE).clone();
         let searcher = Searcher::new(SearchQuery {
             text: r"let (\w+) = (\d+)".into(),
             regex: true,
@@ -1241,10 +1251,10 @@ mod tests {
         let len = t.doc.rope().len_chars();
         assert_eq!(ranges(&t)[1], Range::point(len));
         // "a" was inside the first match: it collapses after the replacement.
-        assert_eq!(t.doc.selection().primary(), Range::point(16));
+        assert_eq!(t.doc.selection(PANE).primary(), Range::point(16));
         t.run(Command::Undo);
         assert_eq!(t.text(), text);
-        assert_eq!(t.doc.selection(), &sel_before);
+        assert_eq!(t.doc.selection(PANE), &sel_before);
         t.run(Command::Redo);
         assert!(t.text().starts_with("const a"));
     }
@@ -1258,7 +1268,7 @@ mod tests {
         t.run(Command::ReplaceRanges(edits));
         assert_eq!(t.text(), "aa YYY bb YYY cc");
         assert_eq!(ranges(&t), [Range::new(0, 2), Range::new(14, 16)]);
-        assert_eq!(t.doc.selection().primary(), Range::new(14, 16));
+        assert_eq!(t.doc.selection(PANE).primary(), Range::new(14, 16));
     }
 
     #[test]
@@ -1304,7 +1314,7 @@ mod tests {
 
     fn sel(t: &T) -> Vec<(usize, usize)> {
         t.doc
-            .selection()
+            .selection(PANE)
             .ranges()
             .iter()
             .map(|r| (r.anchor, r.head))
@@ -1329,7 +1339,7 @@ mod tests {
             "use x::esempio;\nfn f() {\n    esempio\n}\n"
         );
         assert_eq!(sel(&t), [(36, 36)]);
-        assert!(!t.doc.in_snippet());
+        assert!(!t.doc.in_snippet(PANE));
         t.run(Command::Undo);
         assert_eq!(t.doc.rope().to_string(), "fn f() {\n    es\n}\n");
         assert_eq!(sel(&t), [(15, 15)]);
@@ -1353,8 +1363,8 @@ mod tests {
         );
         // Every `a` selected; the primary is the primary cursor's.
         assert_eq!(sel(&t), [(8, 9), (19, 20), (31, 32)]);
-        assert_eq!(t.doc.selection().primary_index(), 1);
-        assert!(t.doc.in_snippet());
+        assert_eq!(t.doc.selection(PANE).primary_index(), 1);
+        assert!(t.doc.in_snippet(PANE));
         // Typing replaces all placeholders, Tab goes to $0 and ends.
         t.run(Command::InsertText("bb".into()));
         t.run(Command::InsertTab);
@@ -1363,7 +1373,7 @@ mod tests {
             "esempio(bb)\nesempio(bb)\nxesempio(bb)\n"
         );
         assert_eq!(sel(&t), [(11, 11), (23, 23), (36, 36)]);
-        assert!(!t.doc.in_snippet());
+        assert!(!t.doc.in_snippet(PANE));
         // Outside the snippet Tab indents again: column 11 → 12.
         t.run(Command::InsertTab);
         assert!(t.doc.rope().to_string().starts_with("esempio(bb) \n"));
@@ -1395,26 +1405,26 @@ mod tests {
             extend: false,
         });
         t.run(completion(3, 0, "abcdef"));
-        assert!(t.doc.in_snippet());
+        assert!(t.doc.in_snippet(PANE));
         t.run(Command::InsertTab);
         assert_eq!(sel(&t), [(14, 15)]);
         t.run(Command::InsertTab);
         assert_eq!(sel(&t), [(27, 27)]);
-        assert!(!t.doc.in_snippet());
+        assert!(!t.doc.in_snippet(PANE));
 
         // Moving out of the inserted text ends it; so does Esc.
         let mut t = T::new("\n");
         t.run(completion(0, 0, "g(${1:x})"));
-        assert!(t.doc.in_snippet());
+        assert!(t.doc.in_snippet(PANE));
         t.mv(Movement::DocEnd, false);
-        assert!(!t.doc.in_snippet());
+        assert!(!t.doc.in_snippet(PANE));
         t.run(Command::SetCursor {
             pos: 0,
             extend: false,
         });
         t.run(completion(0, 0, "h(${1:x})"));
         t.run(Command::LeaveSnippet);
-        assert!(!t.doc.in_snippet());
+        assert!(!t.doc.in_snippet(PANE));
         assert_eq!(sel(&t), [(2, 3)]);
     }
 
@@ -1429,5 +1439,62 @@ mod tests {
         t.run(completion(4, 2, "enumerato"));
         assert_eq!(t.doc.rope().to_string(), "enumerato.");
         assert_eq!(sel(&t), [(9, 9)]);
+    }
+
+    fn go(t: &mut T, pane: PaneId, cmd: Command) {
+        let ctx = Ctx {
+            page_lines: 10,
+            now: t.now,
+        };
+        t.doc.execute(pane, cmd, &ctx);
+    }
+
+    #[test]
+    fn every_edit_moves_the_other_views() {
+        let mut t = T::new("aa bb cc");
+        let sel = Selection::new(vec![Range::new(3, 5), Range::point(8)], 0);
+        go(&mut t, OTHER, Command::SetSelection(sel.clone()));
+        let other = |t: &T| t.doc.selection(OTHER).clone();
+        // Typing, an edit of no view, undo and redo.
+        t.typ("x");
+        assert_eq!(other(&t).ranges(), [Range::new(4, 6), Range::point(9)]);
+        t.doc.replace(vec![(0, 1, "yyy".into())], t.now);
+        assert_eq!(other(&t).ranges(), [Range::new(6, 8), Range::point(11)]);
+        t.run(Command::Undo).run(Command::Undo);
+        assert_eq!((t.text().as_str(), other(&t)), ("aa bb cc", sel));
+        t.run(Command::Redo);
+        assert_eq!(other(&t).ranges(), [Range::new(4, 6), Range::point(9)]);
+        // The text it selects is deleted: it becomes a cursor.
+        t.doc.replace(vec![(3, 7, String::new())], t.now);
+        assert_eq!(other(&t).primary(), Range::point(3));
+    }
+
+    #[test]
+    fn a_snippet_survives_edits_in_another_view() {
+        let mut t = T::new("\n\n");
+        t.run(Command::SetCursor {
+            pos: 1,
+            extend: false,
+        });
+        t.run(completion(0, 0, "f(${1:x}, ${2:y})"));
+        go(&mut t, OTHER, Command::InsertText("// nota".into()));
+        assert!(t.doc.in_snippet(PANE));
+        t.run(Command::InsertTab);
+        assert_eq!(t.doc.copy_text(PANE).as_deref(), Some("y"));
+    }
+
+    #[test]
+    fn lines_follow_the_text() {
+        let mut t = T::new("a\nb\nc\nd\n");
+        let before = t.doc.revision();
+        t.run(Command::InsertText("x\ny\n".into()));
+        assert_eq!(t.doc.map_line(before, 2), 4);
+        // "x", "y" and "a" go: "c" is the second line.
+        t.doc.replace(vec![(0, 6, String::new())], t.now);
+        assert_eq!(t.text(), "b\nc\nd\n");
+        assert_eq!(t.doc.map_line(before, 2), 1);
+        assert_eq!(t.doc.map_line(t.doc.revision(), 1), 1);
+        t.run(Command::Undo).run(Command::Undo);
+        assert_eq!(t.doc.map_line(t.doc.revision() - 2, 0), 1);
     }
 }

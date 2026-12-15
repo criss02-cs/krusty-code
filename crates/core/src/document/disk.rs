@@ -88,7 +88,7 @@ impl Document {
         let normalized = line_ending::normalize(text);
         let edits = diff::minimize(self.rope(), vec![(0, self.rope().len_chars(), normalized)]);
         self.history.break_group();
-        self.replace_ranges(edits, now);
+        self.replace(edits, now);
         self.buffer.set_line_ending(LineEnding::detect(text));
         self.buffer.set_disk_hash(Some(hash));
         self.mark_saved();
@@ -101,7 +101,7 @@ mod tests {
 
     use super::*;
     use crate::command::Command;
-    use crate::document::Ctx;
+    use crate::document::{Ctx, PaneId};
 
     struct TempFile(PathBuf);
 
@@ -142,6 +142,7 @@ mod tests {
         let mut doc = Document::open(&file.0).unwrap();
         // The cursor on "tre".
         doc.execute(
+            PaneId::default(),
             Command::SetCursor {
                 pos: 9,
                 extend: false,
@@ -156,14 +157,14 @@ mod tests {
         assert_eq!(text(&doc), "zero\nuno\ndue\ntre\n");
         assert!(!doc.is_modified());
         // Moved with its line.
-        assert_eq!(doc.selection().primary().head, 14);
+        assert_eq!(doc.selection(PaneId::default()).primary().head, 14);
         // The same content again: nothing to do.
         assert_eq!(
             doc.check_disk(Instant::now()).unwrap(),
             DiskChange::Unchanged
         );
         // Undo goes back to the old text (and the document is modified).
-        doc.execute(Command::Undo, &ctx());
+        doc.execute(PaneId::default(), Command::Undo, &ctx());
         assert_eq!(text(&doc), "uno\ndue\ntre\n");
         assert!(doc.is_modified());
     }
@@ -172,7 +173,11 @@ mod tests {
     fn local_changes_make_a_conflict() {
         let file = TempFile::new("conflict.txt", "a\n");
         let mut doc = Document::open(&file.0).unwrap();
-        doc.execute(Command::InsertText("mio ".into()), &ctx());
+        doc.execute(
+            PaneId::default(),
+            Command::InsertText("mio ".into()),
+            &ctx(),
+        );
         file.write("b\n");
         let DiskChange::Conflict(hash) = doc.check_disk(Instant::now()).unwrap() else {
             panic!("expected a conflict");
@@ -200,7 +205,7 @@ mod tests {
     fn own_saves_are_not_changes() {
         let file = TempFile::new("own.txt", "x\r\ny\r\n");
         let mut doc = Document::open(&file.0).unwrap();
-        doc.execute(Command::InsertText("z".into()), &ctx());
+        doc.execute(PaneId::default(), Command::InsertText("z".into()), &ctx());
         doc.save().unwrap();
         assert_eq!(std::fs::read_to_string(&file.0).unwrap(), "zx\r\ny\r\n");
         assert_eq!(

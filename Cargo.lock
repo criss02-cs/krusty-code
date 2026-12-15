@@ -767,6 +767,7 @@ dependencies = [
  "editor-project",
  "editor-syntax",
  "iced",
+ "iced_runtime",
  "ignore",
  "nucleo",
  "objc2 0.6.5",

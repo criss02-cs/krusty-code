@@ -10,8 +10,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use editor_core::DocId;
 use editor_core::movement::word_at;
-use editor_core::{Command, Ctx, DocId};
 use editor_lsp::lsp_types::request::{PrepareRenameRequest, Rename as RenameRequest};
 use editor_lsp::lsp_types::{
     AnnotatedTextEdit, DocumentChangeOperation, DocumentChanges, OneOf, PrepareRenameResponse,
@@ -76,7 +76,7 @@ impl App {
     /// F2 on the symbol at the cursor.
     pub(crate) fn start_rename(&mut self) -> Task<Message> {
         let doc = self.ws.active_id();
-        let head = self.doc().selection().primary().head;
+        let head = self.ws.selection().primary().head;
         self.rename = None;
         let Some(manager) = self.lsp.manager() else {
             return Task::none();
@@ -160,7 +160,7 @@ impl App {
                 if !self.is_current(ticket) {
                     return Task::none();
                 }
-                let pos = self.doc().selection().primary().head;
+                let pos = self.ws.selection().primary().head;
                 let response = match *result {
                     Ok(Some(response)) => response,
                     Ok(None) => {
@@ -329,10 +329,6 @@ impl App {
                 .collect();
             ready.push((id, ranges));
         }
-        let ctx = Ctx {
-            page_lines: self.page_lines,
-            now: std::time::Instant::now(),
-        };
         let mut summary = Summary::default();
         for (id, mut ranges) in ready {
             // Stable: inserts at one point keep the server's order.
@@ -341,7 +337,7 @@ impl App {
             let Some(doc) = self.ws.get_mut(id) else {
                 continue;
             };
-            doc.execute(Command::ReplaceRanges(ranges), &ctx);
+            doc.replace(ranges, std::time::Instant::now());
             let path = doc.buffer().path().map(Path::to_path_buf);
             let label = path.map(|p| self.label(&p)).unwrap_or_default();
             summary.files.push((label, n, opened.contains(&id)));

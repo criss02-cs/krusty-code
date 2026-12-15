@@ -22,8 +22,9 @@ piccolo Zed/Lapce). Si lavora per milestone.
   command palette con scorciatoie configurabili, albero dei file (Ctrl+B), file
   watcher (ricarica, conflitti, file eliminati, `didChangeWatchedFiles`), ricerca e
   sostituzione nel progetto (Ctrl+Shift+F).
-- Da fare: code action, semantic tokens, inlay hint, debug (DAP) · M5b: split,
-  terminale integrato, integrazione git.
+- **M5b (in corso):** split (fatto): pannelli annidati con le loro tab, stesso documento
+  in più viste. Da fare: terminale integrato, integrazione git.
+- Da fare: code action, semantic tokens, inlay hint, debug (DAP).
 
 ## Comandi
 
@@ -70,9 +71,11 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
   search.rs       SearchQuery, Searcher: ricerca riga per riga sul rope (regex)
   command.rs      enum Command
   document.rs     Document::execute: unico punto con logica di editing
+  document/view.rs  PaneId, View (selezione e tab stop di un pannello)
   document/disk.rs  check_disk, reload_from_disk, keep_mine: file cambiato sul disco
   byte_edit.rs    ByteEdit/Point (byte, riga+colonna in byte) da Transaction
-  workspace.rs    Workspace (tab, DocId, radice, recenti, etichette), find_root
+  workspace.rs    Workspace (documenti, pannelli con le loro tab, radice, recenti,
+                  etichette), find_root
 crates/syntax (editor-syntax) tree-sitter 0.27 + grammatiche
   language.rs     registro LANGUAGES (estensioni, grammatica, query), for_path
   highlight.rs    NAMES, Highlight (capture → nome con fallback), Span
@@ -119,7 +122,9 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   commands.rs     registro dei comandi: Cmd, id, etichetta, ambito, tasti di default
   keymap.rs       Keymap (default + [keys]), chord, risoluzione; modificatore primario
   palette.rs      command palette e scelta del tema (overlay del picker)
-  tabs.rs         barra delle tab
+  tabs.rs         barra delle tab di un pannello
+  panes.rs        split: griglia dei pannelli (pane_grid), focus, trascinamento tab
+  ui_test.rs      solo test: l'App vera senza finestra (eventi, focus, screenshot)
   watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
   project_search.rs  vista "Cerca" della barra laterale: risultati in streaming,
                   anteprima della sostituzione, Sostituisci tutto
@@ -226,9 +231,29 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
 - Un comando = una transazione = una voce di undo (salvo raggruppamento della
   digitazione): l'undo ripristina il testo su tutti i cursori e le selezioni di prima.
 
+### Documento e viste (`document/view.rs`)
+- `Document` = testo, undo, stato del disco. Quello che dipende da **chi guarda** sta in
+  `View { selection, tab_stops }`, una per `PaneId` (`views: BTreeMap`); lo scroll è nel
+  widget. `selection(pane)`, `execute(pane, cmd, ctx)`.
+- Tutte le modifiche passano da una sola `apply`, che sposta con `map_pos` le selezioni e
+  i tab stop di **tutte** le altre viste. L'undo è del documento: ripristina la selezione
+  salvata solo nella vista che lo esegue, le altre vengono mappate. Cambiare vista chiude
+  il gruppo di undo.
+- `Document::replace(edits, now)`: modifiche che non vengono da una vista (rename,
+  formattazione, sostituisci nel progetto, ricarica dal disco).
+- `revision` cresce di uno per transazione; `map_line(revision, riga)` porta una riga da
+  una revisione vecchia (ultime 64) a quella attuale: serve a tenere ferma una vista
+  inattiva mentre si scrive in un'altra.
+
 ### Workspace (`workspace.rs`)
-- `Workspace { root, entries: Vec<(DocId, Document)>, active, recent }`. C'è sempre
-  almeno un documento: chiudendo l'ultimo ne nasce uno vuoto. `DocId` non è riusato.
+- `Workspace { root, entries, panes: Vec<Pane { id, tabs, active }>, focused, recent }`.
+  Un documento resta aperto finché una tab di un pannello lo mostra. C'è sempre almeno
+  un pannello con almeno un documento: chiudendo l'ultimo ne nasce uno vuoto. `DocId` e
+  `PaneId` non sono riusati.
+- `split()` apre un pannello con il documento attivo (stessa selezione); chiudere
+  l'ultima tab di un pannello lo chiude, se ce ne sono altri; `move_tab` sposta una tab
+  con la sua vista. La conferma per un documento modificato serve solo chiudendo la sua
+  **ultima** tab.
 - `open(path)`: percorsi resi assoluti con `std::path::absolute` (niente `\\?\` di
   `canonicalize` su Windows, per la UI), confrontati per **percorso canonico**: un file
   già aperto viene attivato. Un buffer vuoto mai toccato (`Document::is_pristine`)
@@ -523,6 +548,19 @@ iced non permette.
   **non disabilitano** la finestra: `App::dialogs` conta quelli aperti e `update`
   scarta l'input dell'utente (non i risultati asincroni) finché sono aperti.
 - Errori di apertura (Ctrl+O, picker) e di salvataggio: modale di errore.
+
+### Split (`panes.rs`)
+- La disposizione (albero, proporzioni, separatori) è `pane_grid::State<PaneId>`; cosa
+  contiene ogni pannello è nel `Workspace`. `sync_panes` toglie dalla griglia i pannelli
+  chiusi dal core. `pane_grid` conserva lo stato dei widget per pannello, quindi lo scroll
+  sopravvive agli split.
+- Ctrl+\ a destra, Ctrl+K Ctrl+\ sotto, Ctrl+1/2/3 = pannelli nell'ordine in cui si
+  vedono (`order`: visita dell'albero). Solo l'editor attivo ha `EDITOR_ID`, il cursore,
+  i popup, la barra di ricerca, hover e link; click (anche sulla scrollbar) e Ctrl+click
+  danno prima il focus al pannello. La rotella scorre quello sotto il mouse.
+- Un editor non attivo non segue il cursore: resta sulle sue righe (`stay_on_lines`).
+- Tab trascinata: `Panes::drag`; un livello sopra ogni pannello riceve il mouse e colora
+  la destinazione. Rilasciata altrove o Esc: niente.
 
 ### Highlighting nell'app
 - `App::syntaxes: HashMap<DocId, DocSyntax { path, syntax }>`. `sync_syntax` dopo
@@ -960,6 +998,8 @@ iced non permette.
   i glifi si ripreparano a ogni frame. Va bene perché disegniamo solo le righe visibili.
 - `fill_raw` riceve un `Weak<Buffer>`: se l'`Arc` muore prima del render, la riga non
   si vede (da qui la politica di `LineCache::end_frame`).
+- Il renderer software (`tiny-skia`, usato senza GPU) **ignora `clip_bounds`** del testo
+  `Raw`: il testo va disegnato in un `with_layer` grande quanto la sua area.
 - `Widget::draw` riceve `&Tree`: per la cache serve `RefCell` nello stato.
 - `font_system()` è un `RwLock` globale condiviso con il renderer: prenderlo per tempi
   brevi e **mai** tenerlo mentre si chiama codice che lo riprende (`State::caret_x` e
@@ -983,8 +1023,16 @@ iced non permette.
   sposta dopo il testo inserito (vedi Syntax). Una virgolette isolata in Rust non
   trasforma il resto del file in stringa: l'errore resta locale (anche da zero).
 
+## Test della UI (`ui_test.rs`)
+`Ui::new(workspace)` esegue l'`App` vera senza finestra: eventi del mouse e della
+tastiera, focus, `Task`; i file di prova in un `TempDir`, mai `.rs`/`.py`/`.ts` (farebbero
+partire un server). Per guardare quello che disegna: `KRUSTY_SHOTS=<cartella> cargo test
+-p editor panes` scrive gli screenshot di `ui.shot(nome)` in RGBA grezzo
+(`<nome>.<larghezza>x<altezza>.rgba`). Usa il renderer software, non quello della GPU, e
+non esegue le `Subscription` (eventi LSP, file watcher).
+
 ## Verificare a mano
-Non ci sono test automatici per la UI. Per provarla `cargo run -p editor -- <file>`;
+Per provare l'app `cargo run -p editor -- <file>`;
 per i file grandi la build release. Su Windows l'app si può pilotare da PowerShell con
 `SendKeys`/`SendInput` (tastiera), `mouse_event` (click, trascinamento, rotella) e
 `Graphics.CopyFromScreen` sul rettangolo client della finestra per gli screenshot,
@@ -1121,8 +1169,6 @@ Da fare quando serve (non sono stub nel codice):
   (`App::apply_workspace_edit` in `rename.rs`); servirà anche per
   `workspace/applyEdit`, oggi rifiutato. Le richieste si aggiungono come le altre:
   capability in `initialize_params`, `Ticket` per scartare le risposte superate.
-- **M5b split**: lo stato di vista per documento è nel widget (`views`), ogni
-  pannello avrà il suo widget.
 
 ## Convenzioni
 - Niente `unwrap()` fuori dai test (lint `clippy::unwrap_used`, `allow` solo in

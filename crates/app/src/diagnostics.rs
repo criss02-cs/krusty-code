@@ -210,7 +210,7 @@ mod tests {
             page_lines: 10,
             now: Instant::now(),
         };
-        doc.execute(cmd, &ctx);
+        doc.execute(editor_core::PaneId::default(), cmd, &ctx);
     }
 
     fn cursor(doc: &mut Document, pos: usize) {

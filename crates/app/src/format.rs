@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use editor_core::indent::Indent;
-use editor_core::{Command, Ctx, DocId, diff};
+use editor_core::{DocId, diff};
 use editor_lsp::lsp_types::request::Formatting;
 use editor_lsp::lsp_types::{
     DocumentFormattingParams, FormattingOptions, TextDocumentIdentifier, TextEdit,
@@ -165,12 +165,8 @@ impl App {
         if ranges.is_empty() {
             return;
         }
-        let ctx = Ctx {
-            page_lines: self.page_lines,
-            now: std::time::Instant::now(),
-        };
         if let Some(doc) = self.ws.get_mut(pending.doc) {
-            doc.execute(Command::ReplaceRanges(ranges), &ctx);
+            doc.replace(ranges, std::time::Instant::now());
         }
     }
 }

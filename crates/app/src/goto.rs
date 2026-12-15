@@ -153,7 +153,7 @@ impl App {
         Place {
             doc: self.ws.active_id(),
             path: doc.buffer().path().map(Path::to_path_buf),
-            pos: doc.selection().primary().head,
+            pos: self.primary().head,
         }
     }
 

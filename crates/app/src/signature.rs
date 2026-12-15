@@ -206,7 +206,7 @@ impl App {
 
     fn send_signature(&mut self, trigger: Trigger) -> Task<Message> {
         let doc = self.ws.active_id();
-        let primary = self.doc().selection().primary();
+        let primary = self.ws.selection().primary();
         let revision = self.doc().revision();
         // A selection (a snippet placeholder) asks at its head.
         if self.signature_provider(doc).is_none() {
@@ -326,7 +326,7 @@ impl App {
             return Task::none();
         };
         let doc = self.doc();
-        let primary = doc.selection().primary();
+        let primary = self.primary();
         if session.doc != self.ws.active_id() {
             self.close_signature();
             return Task::none();

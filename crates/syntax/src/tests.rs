@@ -37,7 +37,7 @@ impl Fixture {
             page_lines: 10,
             now: Instant::now(),
         };
-        self.doc.execute(cmd, &ctx);
+        self.doc.execute(editor_core::PaneId::default(), cmd, &ctx);
         self.syntax.edit(&byte_edits(&self.doc.take_changes()));
         self
     }

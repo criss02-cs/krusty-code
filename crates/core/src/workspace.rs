@@ -1,10 +1,14 @@
-//! Insieme dei documenti aperti (le tab), con la radice del workspace e i
-//! file usati di recente.
+//! I documenti aperti e i pannelli che li mostrano, ognuno con le sue tab;
+//! la radice del workspace e i file usati di recente. Come i pannelli sono
+//! disposti sullo schermo lo sa solo la UI.
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-use crate::document::Document;
+use crate::command::Command;
+use crate::document::{Ctx, Document, PaneId};
+use crate::selection::Selection;
 
 /// Massimo numero di file ricordati come recenti.
 const MAX_RECENT: usize = 100;
@@ -13,7 +17,7 @@ const MAX_RECENT: usize = 100;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DocId(u64);
 
-/// Esito di [`Workspace::close`].
+/// Esito di [`Workspace::close_tab`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Close {
     Closed,
@@ -31,14 +35,44 @@ struct Entry {
     untitled: u64,
 }
 
-/// Le tab aperte, in ordine. C'è sempre almeno un documento: chiudendo
-/// l'ultimo ne nasce uno vuoto.
+/// A pane: its tabs in order (never none) and the active one.
+#[derive(Debug)]
+struct Pane {
+    id: PaneId,
+    tabs: Vec<DocId>,
+    active: usize,
+}
+
+impl Pane {
+    fn active(&self) -> DocId {
+        self.tabs[self.active]
+    }
+
+    fn position(&self, id: DocId) -> Option<usize> {
+        self.tabs.iter().position(|t| *t == id)
+    }
+
+    /// Removes the tab; the one to its right (or else to its left) becomes
+    /// active if it was.
+    fn remove(&mut self, i: usize) {
+        self.tabs.remove(i);
+        if i < self.active || (self.active == self.tabs.len() && self.active > 0) {
+            self.active -= 1;
+        }
+    }
+}
+
+/// C'è sempre almeno un pannello, e ogni pannello ha almeno una tab:
+/// chiudendo l'ultima il pannello sparisce, o, se è l'unico, nasce un buffer
+/// vuoto. Un documento vive finché almeno un pannello lo mostra.
 #[derive(Debug)]
 pub struct Workspace {
     /// None: no folder open (started from the Finder for the first time).
     root: Option<PathBuf>,
     entries: Vec<Entry>,
-    active: usize,
+    panes: Vec<Pane>,
+    /// Index of the pane with the focus: "active" below means its tab.
+    focused: usize,
     /// Percorsi assoluti, il più recente per primo.
     recent: Vec<PathBuf>,
     next_id: u64,
@@ -57,11 +91,18 @@ impl Workspace {
         let mut ws = Self {
             root: None,
             entries: Vec::new(),
-            active: 0,
+            panes: Vec::new(),
+            focused: 0,
             recent: Vec::new(),
             next_id: 0,
         };
-        ws.push(Document::default());
+        let doc = ws.add(Document::default());
+        let id = ws.alloc_pane();
+        ws.panes.push(Pane {
+            id,
+            tabs: vec![doc],
+            active: 0,
+        });
         ws
     }
 
@@ -75,28 +116,31 @@ impl Workspace {
         self.root = Some(absolute(root.as_ref()));
     }
 
-    /// Opens `path`, or activates its tab if it is already open. An empty,
-    /// untouched buffer in the active tab is replaced instead of kept.
+    /// Opens `path` in the focused pane, or activates its tab there. A file
+    /// open only in another pane gets a second view. An empty, untouched
+    /// buffer in the active tab is replaced instead of kept.
     pub fn open(&mut self, path: impl AsRef<Path>) -> io::Result<DocId> {
         let path = absolute(path.as_ref());
-        if let Some(id) = self.find_path(&path) {
-            self.activate(id);
-            return Ok(id);
-        }
-        let doc = Document::open(&path)?;
-        let id = if self.active_doc().is_pristine() {
-            let id = self.alloc_id();
-            self.entries[self.active] = Entry {
-                id,
-                doc,
-                untitled: 0,
-            };
-            id
-        } else {
-            let id = self.push_after_active(doc);
-            self.activate(id);
-            id
+        let id = match self.find_path(&path) {
+            Some(id) => id,
+            None => {
+                let doc = Document::open(&path)?;
+                self.add(doc)
+            }
         };
+        let pristine = self.active_doc().is_pristine();
+        let pane = &mut self.panes[self.focused];
+        if pane.position(id).is_none() {
+            if pristine {
+                let active = pane.active;
+                let old = std::mem::replace(&mut pane.tabs[active], id);
+                let pane = pane.id;
+                self.forget(old, pane);
+            } else {
+                pane.tabs.insert(pane.active + 1, id);
+            }
+        }
+        self.activate(id);
         self.touch_recent(path);
         Ok(id)
     }
@@ -109,18 +153,16 @@ impl Workspace {
             return Ok(id);
         }
         let doc = Document::open(&path)?;
-        let id = self.alloc_id();
-        self.entries.push(Entry {
-            id,
-            doc,
-            untitled: 0,
-        });
+        let id = self.add(doc);
+        self.panes[self.focused].tabs.push(id);
         Ok(id)
     }
 
     /// Opens a new empty buffer after the active tab and activates it.
     pub fn new_untitled(&mut self) -> DocId {
-        let id = self.push_after_active(Document::default());
+        let id = self.add(Document::default());
+        let pane = &mut self.panes[self.focused];
+        pane.tabs.insert(pane.active + 1, id);
         self.activate(id);
         id
     }
@@ -142,7 +184,7 @@ impl Workspace {
         self.entries.is_empty()
     }
 
-    /// Ids in tab order.
+    /// Every open document, whatever pane shows it.
     pub fn ids(&self) -> impl Iterator<Item = DocId> + '_ {
         self.entries.iter().map(|e| e.id)
     }
@@ -158,64 +200,213 @@ impl Workspace {
             .map(|e| &mut e.doc)
     }
 
+    /// The pane with the focus.
+    pub fn pane(&self) -> PaneId {
+        self.panes[self.focused].id
+    }
+
+    /// In the order they were created.
+    pub fn panes(&self) -> impl Iterator<Item = PaneId> + '_ {
+        self.panes.iter().map(|p| p.id)
+    }
+
+    /// Moves the focus; a pane that no longer exists is ignored.
+    pub fn focus_pane(&mut self, pane: PaneId) {
+        if let Some(i) = self.pane_index(pane) {
+            self.focused = i;
+        }
+    }
+
+    /// The tabs of `pane`, in order.
+    pub fn tabs(&self, pane: PaneId) -> &[DocId] {
+        self.pane_index(pane)
+            .map_or(&[], |i| self.panes[i].tabs.as_slice())
+    }
+
+    /// The document `pane` shows.
+    pub fn active_in(&self, pane: PaneId) -> Option<DocId> {
+        self.pane_index(pane).map(|i| self.panes[i].active())
+    }
+
+    /// The documents on screen, each once.
+    pub fn visible(&self) -> Vec<DocId> {
+        let mut ids: Vec<DocId> = self.panes.iter().map(Pane::active).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// A new pane with the active document, its view starting as a copy of
+    /// this one; the new pane has the focus.
+    pub fn split(&mut self) -> PaneId {
+        let (from, doc) = (self.pane(), self.active_id());
+        let id = self.alloc_pane();
+        self.active_doc_mut().copy_view(from, id);
+        self.panes.push(Pane {
+            id,
+            tabs: vec![doc],
+            active: 0,
+        });
+        self.focused = self.panes.len() - 1;
+        id
+    }
+
+    /// Moves a tab to the end of another pane, with its view, and activates
+    /// it there. If that pane already shows the document, its own view wins.
+    /// A pane left without tabs closes.
+    pub fn move_tab(&mut self, from: PaneId, id: DocId, to: PaneId) {
+        let (Some(f), Some(t)) = (self.pane_index(from), self.pane_index(to)) else {
+            return;
+        };
+        let Some(i) = self.panes[f].position(id) else {
+            return;
+        };
+        if f == t {
+            return;
+        }
+        if self.panes[t].position(id).is_none() {
+            self.panes[t].tabs.push(id);
+            if let Some(doc) = self.get_mut(id) {
+                doc.move_view(from, to);
+            }
+        } else if let Some(doc) = self.get_mut(id) {
+            doc.remove_view(from);
+        }
+        self.panes[f].remove(i);
+        self.focused = t;
+        self.drop_empty_panes();
+        self.activate(id);
+    }
+
     pub fn active_id(&self) -> DocId {
-        self.entries[self.active].id
+        self.panes[self.focused].active()
     }
 
     pub fn active_doc(&self) -> &Document {
-        &self.entries[self.active].doc
+        &self.entries[self.active_entry()].doc
     }
 
     pub fn active_doc_mut(&mut self) -> &mut Document {
-        &mut self.entries[self.active].doc
+        let i = self.active_entry();
+        &mut self.entries[i].doc
     }
 
+    /// A tab always has its document (see `forget`).
+    fn active_entry(&self) -> usize {
+        self.index(self.active_id()).unwrap_or(0)
+    }
+
+    /// The selection of the active view.
+    pub fn selection(&self) -> &Selection {
+        self.active_doc().selection(self.pane())
+    }
+
+    /// Runs `cmd` in the active view.
+    pub fn execute(&mut self, cmd: Command, page_lines: usize, now: Instant) {
+        let pane = self.pane();
+        self.active_doc_mut()
+            .execute(pane, cmd, &Ctx { page_lines, now });
+    }
+
+    /// Activates the tab of `id` in the focused pane or else, moving the
+    /// focus, in the first pane that has one.
     pub fn activate(&mut self, id: DocId) {
-        if let Some(i) = self.index(id) {
-            self.active = i;
-            if let Some(path) = self.entries[i].doc.buffer().path() {
-                self.touch_recent(path.to_path_buf());
-            }
-        }
-    }
-
-    /// Activates the next (or previous) tab, wrapping around.
-    pub fn cycle(&mut self, forward: bool) {
-        let n = self.entries.len();
-        let i = if forward {
-            (self.active + 1) % n
+        let pane = if self.panes[self.focused].position(id).is_some() {
+            self.focused
         } else {
-            (self.active + n - 1) % n
+            match self.panes.iter().position(|p| p.position(id).is_some()) {
+                Some(i) => i,
+                None => return,
+            }
         };
-        self.activate(self.entries[i].id);
-    }
-
-    /// Closes `id` unless it has unsaved changes.
-    pub fn close(&mut self, id: DocId) -> Close {
-        match self.get(id) {
-            None => Close::NotFound,
-            Some(doc) if doc.is_modified() => Close::NeedsConfirmation,
-            Some(_) => self.force_close(id),
+        self.focused = pane;
+        if let Some(i) = self.panes[pane].position(id) {
+            self.panes[pane].active = i;
+        }
+        if let Some(path) = self.active_doc().buffer().path() {
+            self.touch_recent(path.to_path_buf());
         }
     }
 
-    /// Closes `id`, discarding unsaved changes. The tab to the right (or
-    /// else to the left) becomes active if `id` was.
-    pub fn force_close(&mut self, id: DocId) -> Close {
-        let Some(i) = self.index(id) else {
+    /// Activates the next (or previous) tab of the pane, wrapping around.
+    pub fn cycle(&mut self, forward: bool) {
+        let pane = &self.panes[self.focused];
+        let n = pane.tabs.len();
+        let i = if forward {
+            (pane.active + 1) % n
+        } else {
+            (pane.active + n - 1) % n
+        };
+        self.activate(pane.tabs[i]);
+    }
+
+    /// Closes the tab of `id` in `pane`. The last view of a document with
+    /// unsaved changes does not close.
+    pub fn close_tab(&mut self, pane: PaneId, id: DocId) -> Close {
+        let Some(p) = self.pane_index(pane) else {
             return Close::NotFound;
         };
-        self.entries.remove(i);
-        if self.entries.is_empty() {
-            self.push(Document::default());
-            self.active = 0;
-        } else if i < self.active || self.active == self.entries.len() {
-            self.active -= 1;
+        let Some(i) = self.panes[p].position(id) else {
+            return Close::NotFound;
+        };
+        let views = self.panes.iter().filter(|p| p.position(id).is_some());
+        if views.count() == 1 && self.get(id).is_some_and(Document::is_modified) {
+            return Close::NeedsConfirmation;
         }
+        self.panes[p].remove(i);
+        self.forget(id, pane);
+        self.drop_empty_panes();
         Close::Closed
     }
 
-    /// Documents with unsaved changes, in tab order.
+    /// Closes the document in every pane, discarding unsaved changes.
+    pub fn force_close(&mut self, id: DocId) -> Close {
+        if self.index(id).is_none() {
+            return Close::NotFound;
+        }
+        for pane in &mut self.panes {
+            if let Some(i) = pane.position(id) {
+                pane.remove(i);
+            }
+        }
+        self.entries.retain(|e| e.id != id);
+        self.drop_empty_panes();
+        Close::Closed
+    }
+
+    /// `pane` no longer has a tab for `id`: so goes its view, and the
+    /// document if that was the last one.
+    fn forget(&mut self, id: DocId, pane: PaneId) {
+        if self.panes.iter().all(|p| p.position(id).is_none()) {
+            self.entries.retain(|e| e.id != id);
+        } else if let Some(doc) = self.get_mut(id) {
+            doc.remove_view(pane);
+        }
+    }
+
+    /// Panes without tabs close; the only one gets an empty buffer. If the
+    /// focused pane closes, the focus goes to the one created before it.
+    fn drop_empty_panes(&mut self) {
+        if self.panes.iter().all(|p| p.tabs.is_empty()) {
+            self.panes.truncate(1);
+            let id = self.add(Document::default());
+            self.panes[0].tabs.push(id);
+            self.panes[0].active = 0;
+            self.focused = 0;
+            return;
+        }
+        let focused = self.panes[self.focused].id;
+        let before = self.panes[..self.focused]
+            .iter()
+            .filter(|p| !p.tabs.is_empty())
+            .count();
+        self.panes.retain(|p| !p.tabs.is_empty());
+        self.focused = self
+            .pane_index(focused)
+            .unwrap_or_else(|| before.saturating_sub(1));
+    }
+
+    /// Documents with unsaved changes.
     pub fn modified(&self) -> Vec<DocId> {
         self.entries
             .iter()
@@ -268,20 +459,21 @@ impl Workspace {
         self.recent.truncate(MAX_RECENT);
     }
 
-    /// Tab labels in tab order: the file name, or the path relative to the
-    /// root when several open files share that name.
-    pub fn labels(&self) -> Vec<(DocId, String)> {
+    /// The labels of `pane`'s tabs, in order: the file name, or the path
+    /// relative to the root when several open files share that name.
+    pub fn labels(&self, pane: PaneId) -> Vec<(DocId, String)> {
         let names: Vec<String> = self.entries.iter().map(|e| self.name(e)).collect();
-        self.entries
+        self.tabs(pane)
             .iter()
-            .zip(&names)
-            .map(|(e, name)| {
+            .filter_map(|&id| {
+                let i = self.index(id)?;
+                let name = &names[i];
                 let clash = names.iter().filter(|n| *n == name).count() > 1;
-                let label = match e.doc.buffer().path() {
+                let label = match self.entries[i].doc.buffer().path() {
                     Some(path) if clash => self.relative(path),
                     _ => name.clone(),
                 };
-                (e.id, label)
+                Some((id, label))
             })
             .collect()
     }
@@ -311,12 +503,17 @@ impl Workspace {
         self.entries.iter().position(|e| e.id == id)
     }
 
-    fn alloc_id(&mut self) -> DocId {
-        self.next_id += 1;
-        DocId(self.next_id)
+    fn pane_index(&self, id: PaneId) -> Option<usize> {
+        self.panes.iter().position(|p| p.id == id)
     }
 
-    fn entry(&mut self, doc: Document) -> Entry {
+    fn alloc_pane(&mut self) -> PaneId {
+        self.next_id += 1;
+        PaneId(self.next_id)
+    }
+
+    /// Adds a document, still without a tab.
+    fn add(&mut self, doc: Document) -> DocId {
         // The smallest number not used by an open untitled buffer.
         let untitled = if doc.buffer().path().is_none() {
             (1..)
@@ -325,25 +522,9 @@ impl Workspace {
         } else {
             0
         };
-        Entry {
-            id: self.alloc_id(),
-            doc,
-            untitled,
-        }
-    }
-
-    fn push(&mut self, doc: Document) -> DocId {
-        let entry = self.entry(doc);
-        let id = entry.id;
-        self.entries.push(entry);
-        id
-    }
-
-    fn push_after_active(&mut self, doc: Document) -> DocId {
-        let entry = self.entry(doc);
-        let id = entry.id;
-        let at = (self.active + 1).min(self.entries.len());
-        self.entries.insert(at, entry);
+        self.next_id += 1;
+        let id = DocId(self.next_id);
+        self.entries.push(Entry { id, doc, untitled });
         id
     }
 }
@@ -412,10 +593,8 @@ mod rename_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::Command;
-    use crate::document::Ctx;
+    use crate::selection::Range;
     use std::fs;
-    use std::time::Instant;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("editor-ws-test-{tag}-{}", std::process::id()));
@@ -425,12 +604,7 @@ mod tests {
     }
 
     fn type_text(ws: &mut Workspace, text: &str) {
-        let ctx = Ctx {
-            page_lines: 10,
-            now: Instant::now(),
-        };
-        ws.active_doc_mut()
-            .execute(Command::InsertText(text.into()), &ctx);
+        ws.execute(Command::InsertText(text.into()), 10, Instant::now());
     }
 
     #[test]
@@ -463,17 +637,17 @@ mod tests {
         let u = ws.new_untitled();
         type_text(&mut ws, "x");
         assert_eq!(ws.modified(), vec![u]);
-        assert_eq!(ws.close(u), Close::NeedsConfirmation);
+        assert_eq!(ws.close_tab(ws.pane(), u), Close::NeedsConfirmation);
         assert_eq!(ws.len(), 2);
         assert!(ws.get(u).is_some());
         // The unmodified one closes; the other becomes active.
-        assert_eq!(ws.close(a), Close::Closed);
+        assert_eq!(ws.close_tab(ws.pane(), a), Close::Closed);
         assert_eq!(ws.active_id(), u);
         assert_eq!(ws.force_close(u), Close::Closed);
         // Never empty: a fresh buffer replaces the last tab.
         assert_eq!(ws.len(), 1);
         assert!(!ws.active_doc().is_modified());
-        assert_eq!(ws.close(u), Close::NotFound);
+        assert_eq!(ws.close_tab(ws.pane(), u), Close::NotFound);
         fs::remove_dir_all(&dir)
     }
 
@@ -483,9 +657,9 @@ mod tests {
         let mut ws = Workspace::new(&dir);
         let a = ws.open(dir.join("new.txt"))?;
         type_text(&mut ws, "hi");
-        assert_eq!(ws.close(a), Close::NeedsConfirmation);
+        assert_eq!(ws.close_tab(ws.pane(), a), Close::NeedsConfirmation);
         ws.active_doc_mut().save()?;
-        assert_eq!(ws.close(a), Close::Closed);
+        assert_eq!(ws.close_tab(ws.pane(), a), Close::Closed);
         assert_eq!(fs::read_to_string(dir.join("new.txt"))?, "hi");
         fs::remove_dir_all(&dir)
     }
@@ -502,8 +676,7 @@ mod tests {
         assert_eq!(ws.active_id(), c, "the tab to the right");
         ws.force_close(c);
         assert_eq!(ws.active_id(), first, "the last tab: the one on the left");
-        let ids: Vec<_> = ws.ids().collect();
-        assert_eq!(ids, vec![first]);
+        assert_eq!(ws.tabs(ws.pane()), [first]);
     }
 
     #[test]
@@ -528,7 +701,7 @@ mod tests {
         ws.open(dir.join("main.rs"))?;
         ws.new_untitled();
         ws.new_untitled();
-        let labels: Vec<String> = ws.labels().into_iter().map(|(_, l)| l).collect();
+        let labels: Vec<String> = ws.labels(ws.pane()).into_iter().map(|(_, l)| l).collect();
         assert_eq!(
             labels,
             vec![
@@ -567,7 +740,7 @@ mod tests {
         ws.set_root(dir.join("b"));
         assert_eq!(ws.root(), Some(dir.join("b").as_path()));
         assert_eq!(ws.len(), 2);
-        let labels: Vec<String> = ws.labels().into_iter().map(|(_, l)| l).collect();
+        let labels: Vec<String> = ws.labels(ws.pane()).into_iter().map(|(_, l)| l).collect();
         let outside = dir.join("a").join("x").join("lib.rs").display().to_string();
         assert_eq!(labels, [outside, "x/lib.rs".to_owned()]);
         Ok(())
@@ -604,7 +777,122 @@ mod tests {
         let a = ws.open(dir.join("a.rs"))?;
         assert_eq!(ws.open_background(dir.join("b.rs"))?, b);
         assert_eq!(ws.active_id(), a);
-        assert_eq!(ws.ids().last(), Some(b));
+        assert_eq!(ws.tabs(ws.pane()), [a, b]);
+        fs::remove_dir_all(&dir)
+    }
+
+    fn select(ws: &mut Workspace, anchor: usize, head: usize) {
+        let sel = Selection::single(Range::new(anchor, head));
+        ws.execute(Command::SetSelection(sel), 10, Instant::now());
+    }
+
+    fn text(ws: &Workspace) -> String {
+        ws.active_doc().rope().to_string()
+    }
+
+    #[test]
+    fn two_views_share_text_and_undo_but_not_the_selection() {
+        let mut ws = Workspace::new(".");
+        type_text(&mut ws, "uno due tre");
+        select(&mut ws, 4, 7);
+        let left = ws.pane();
+        let right = ws.split();
+        assert_eq!((ws.pane(), ws.len()), (right, 1));
+        // The new view starts as the old one, then goes its own way.
+        assert_eq!(ws.selection().primary(), Range::new(4, 7));
+        select(&mut ws, 0, 0);
+        type_text(&mut ws, "zero ");
+        assert_eq!(text(&ws), "zero uno due tre");
+        // The other view still selects "due".
+        let doc = ws.active_doc();
+        assert_eq!(doc.selection(left).primary(), Range::new(9, 12));
+        assert_eq!(doc.selection(right).primary(), Range::point(5));
+        // Undo from the left: the right's edit goes, its text is shared.
+        ws.focus_pane(left);
+        ws.execute(Command::Undo, 10, Instant::now());
+        assert_eq!(text(&ws), "uno due tre");
+        assert_eq!(ws.active_doc().selection(right).primary(), Range::point(0));
+        // Typing in one view and then in the other: two undo entries.
+        select(&mut ws, 11, 11);
+        type_text(&mut ws, "!");
+        ws.focus_pane(right);
+        type_text(&mut ws, "?");
+        assert_eq!(text(&ws), "?uno due tre!");
+        ws.execute(Command::Undo, 10, Instant::now());
+        assert_eq!(text(&ws), "uno due tre!");
+    }
+
+    #[test]
+    fn closing_the_last_tab_closes_the_pane() {
+        let mut ws = Workspace::new(".");
+        type_text(&mut ws, "x");
+        let (left, doc) = (ws.pane(), ws.active_id());
+        let right = ws.split();
+        // Modified, but the left pane still shows it: no question.
+        assert_eq!(ws.close_tab(right, doc), Close::Closed);
+        assert_eq!(ws.panes().collect::<Vec<_>>(), [left]);
+        assert_eq!((ws.pane(), ws.active_id()), (left, doc));
+        assert_eq!(ws.close_tab(left, doc), Close::NeedsConfirmation);
+        assert_eq!(ws.close_tab(right, doc), Close::NotFound);
+        // Discarded everywhere: one pane remains, with an empty buffer.
+        ws.split();
+        ws.force_close(doc);
+        assert_eq!((ws.panes().count(), ws.len()), (1, 1));
+        assert!(ws.active_doc().is_pristine());
+    }
+
+    #[test]
+    fn closing_a_pane_in_the_middle_keeps_the_focus() {
+        let mut ws = Workspace::new(".");
+        let doc = ws.active_id();
+        let a = ws.pane();
+        let b = ws.split();
+        let c = ws.split();
+        ws.close_tab(b, doc);
+        assert_eq!(ws.pane(), c, "another pane closed: the focus stays");
+        ws.close_tab(c, doc);
+        assert_eq!(ws.pane(), a);
+    }
+
+    #[test]
+    fn a_tab_moves_to_another_pane_with_its_view() {
+        let mut ws = Workspace::new(".");
+        type_text(&mut ws, "primo");
+        let (left, first) = (ws.pane(), ws.active_id());
+        let right = ws.split();
+        let second = ws.new_untitled();
+        type_text(&mut ws, "secondo");
+        select(&mut ws, 1, 3);
+        ws.move_tab(right, second, left);
+        assert_eq!(ws.tabs(left), [first, second]);
+        assert_eq!(ws.tabs(right), [first]);
+        assert_eq!((ws.pane(), ws.active_id()), (left, second));
+        assert_eq!(ws.selection().primary(), Range::new(1, 3));
+        // Already there: no double tab, and the emptied pane closes.
+        ws.move_tab(right, first, left);
+        assert_eq!(ws.panes().collect::<Vec<_>>(), [left]);
+        assert_eq!(ws.tabs(left), [first, second]);
+        assert_eq!(ws.active_id(), first);
+        // On itself: nothing.
+        ws.move_tab(left, first, left);
+        assert_eq!(ws.tabs(left), [first, second]);
+    }
+
+    #[test]
+    fn open_gives_a_second_view_in_the_focused_pane() -> io::Result<()> {
+        let dir = temp_dir("second-view");
+        fs::write(dir.join("a.rs"), "a")?;
+        fs::write(dir.join("b.rs"), "b")?;
+        let mut ws = Workspace::new(&dir);
+        let a = ws.open(dir.join("a.rs"))?;
+        let left = ws.pane();
+        let right = ws.split();
+        let b = ws.open(dir.join("b.rs"))?;
+        ws.focus_pane(left);
+        assert_eq!(ws.open(dir.join("b.rs"))?, b);
+        assert_eq!((ws.tabs(left), ws.tabs(right)), (&[a, b][..], &[a, b][..]));
+        assert_eq!(ws.len(), 2);
+        assert_eq!(ws.visible(), [b]);
         fs::remove_dir_all(&dir)
     }
 }

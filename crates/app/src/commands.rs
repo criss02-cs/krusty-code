@@ -43,6 +43,11 @@ pub enum Cmd {
     ToggleSidebar,
     ShowExplorer,
     ProjectSearch,
+    SplitRight,
+    SplitDown,
+    FocusPane1,
+    FocusPane2,
+    FocusPane3,
 }
 
 /// Where a command's keys are handled.
@@ -176,6 +181,36 @@ pub static COMMANDS: &[Info] = &[
         "search.project",
         "Cerca nel progetto",
         &["mod+shift+f"],
+    ),
+    app(
+        Cmd::SplitRight,
+        "pane.split_right",
+        "Vista: dividi a destra",
+        &["mod+\\"],
+    ),
+    app(
+        Cmd::SplitDown,
+        "pane.split_down",
+        "Vista: dividi in basso",
+        &["mod+k mod+\\"],
+    ),
+    app(
+        Cmd::FocusPane1,
+        "pane.focus_1",
+        "Vista: vai al primo pannello",
+        &["mod+1"],
+    ),
+    app(
+        Cmd::FocusPane2,
+        "pane.focus_2",
+        "Vista: vai al secondo pannello",
+        &["mod+2"],
+    ),
+    app(
+        Cmd::FocusPane3,
+        "pane.focus_3",
+        "Vista: vai al terzo pannello",
+        &["mod+3"],
     ),
     app(Cmd::Find, "find", "Cerca", &["mod+f"]),
     app(Cmd::FindReplace, "find.replace", "Sostituisci", &["mod+h"]),

@@ -264,7 +264,7 @@ mod tests {
                 page_lines: 10,
                 now: self.now,
             };
-            self.doc.execute(cmd, &ctx);
+            self.doc.execute(editor_core::PaneId::default(), cmd, &ctx);
             self
         }
 

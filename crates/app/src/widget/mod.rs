@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use editor_core::grapheme::{line_end, line_start, line_text};
 use editor_core::ropey::Rope;
-use editor_core::{Command, DocId, Document, Movement, Range, Searcher};
+use editor_core::{Command, DocId, Document, Movement, PaneId, Range, Searcher, Selection};
 use editor_syntax::{Span, Syntax};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::input_method::{self, InputMethod};
@@ -52,7 +52,8 @@ const HOVER_SLOP: f32 = 4.0;
 /// Dimensioni massime del popup.
 const POPUP_MAX: Size = Size::new(640.0, 360.0);
 
-/// Per dare il focus all'editor con `widget::operation::focus`.
+/// Per dare il focus all'editor del pannello attivo con
+/// `widget::operation::focus`.
 pub const EDITOR_ID: Id = Id::new("editor");
 
 /// Un'azione richiesta dall'utente, con il contesto che solo la vista conosce.
@@ -75,6 +76,8 @@ pub enum Pointer {
     /// The mouse is over char `pos` with Ctrl held: is it a link? `None`:
     /// Ctrl released, or the mouse left the text.
     Link { pos: Option<usize> },
+    /// A press that edits nothing (the scrollbar) in an inactive pane.
+    Focus,
 }
 
 /// A popup anchored at a char of the document, drawn as an overlay above
@@ -91,6 +94,10 @@ pub struct Popup<'a, Message> {
 pub struct EditorView<'a, Message> {
     id: DocId,
     doc: &'a Document,
+    pane: PaneId,
+    /// The pane with the focus: it follows its cursor, the others stay on
+    /// the lines they show.
+    active: bool,
     on_edit: Box<dyn Fn(Edit) -> Message + 'a>,
     on_pointer: Option<Box<dyn Fn(Pointer) -> Message + 'a>>,
     /// Popups, each with its own tree: a popup with state (the rename
@@ -163,7 +170,12 @@ impl<'a, Message> EditorView<'a, Message> {
         self
     }
 
-    /// Centers the view on the cursor whenever `generation` changes.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    /// Centers the view of the active pane on the cursor whenever `generation` changes.
     pub fn center(mut self, generation: u64) -> Self {
         self.center = generation;
         self
@@ -173,12 +185,15 @@ impl<'a, Message> EditorView<'a, Message> {
 pub fn editor_view<'a, Message>(
     id: DocId,
     doc: &'a Document,
+    pane: PaneId,
     theme: &'a AppTheme,
     on_edit: impl Fn(Edit) -> Message + 'a,
 ) -> EditorView<'a, Message> {
     EditorView {
         id,
         doc,
+        pane,
+        active: true,
         theme,
         on_edit: Box::new(on_edit),
         on_pointer: None,
@@ -284,7 +299,7 @@ impl Default for State {
             highlights: RefCell::default(),
             scroll: Vector::ZERO,
             modifiers: keyboard::Modifiers::default(),
-            is_focused: true,
+            is_focused: false,
             is_window_focused: true,
             blink_start: now,
             now,
@@ -614,21 +629,33 @@ impl State {
         self.scroll = Vector::new(self.scroll.x.clamp(0.0, max_x), scroll_y);
     }
 
+    /// The text changed from elsewhere: the first visible line stays the
+    /// first (at the top of the document the view does not move).
+    fn stay_on_lines(&mut self, doc: &Document, bounds: Rectangle, revision: u64) {
+        let Some(lh) = self.style().map(|s| s.line_height) else {
+            return;
+        };
+        let top = (self.scroll.y / lh).floor();
+        if top > 0.0 {
+            self.scroll.y += (doc.map_line(revision, top as usize) as f32 - top) * lh;
+        }
+        self.clamp_scroll(doc, bounds);
+    }
+
     /// Puts the primary cursor's line in the middle of the view.
-    fn center_on_cursor(&mut self, doc: &Document, bounds: Rectangle) {
+    fn center_on_cursor(&mut self, doc: &Document, head: usize, bounds: Rectangle) {
         let Some(style) = self.style() else { return };
-        let line = doc.rope().char_to_line(doc.selection().primary().head);
+        let line = doc.rope().char_to_line(head);
         let lh = style.line_height;
         self.scroll.y = line as f32 * lh - ((bounds.height - lh) / 2.0).max(0.0);
         // Horizontally: the minimum, as when following the cursor.
-        self.scroll_to_cursor(doc, bounds);
+        self.scroll_to_cursor(doc, head, bounds);
     }
 
     /// Scrolls the minimum needed to show the primary cursor.
-    fn scroll_to_cursor(&mut self, doc: &Document, bounds: Rectangle) {
+    fn scroll_to_cursor(&mut self, doc: &Document, head: usize, bounds: Rectangle) {
         let Some(style) = self.style() else { return };
         let (lh, cw) = (style.line_height, style.char_width);
-        let head = doc.selection().primary().head;
         let geo = Geometry::new(bounds, style, doc.rope().len_lines());
 
         let top = doc.rope().char_to_line(head) as f32 * lh;
@@ -651,7 +678,7 @@ impl State {
     }
 
     /// Where the platform IME should open: on the primary cursor.
-    fn input_method(&self, doc: &Document, bounds: Rectangle) -> InputMethod<&str> {
+    fn input_method(&self, doc: &Document, head: usize, bounds: Rectangle) -> InputMethod<&str> {
         let Some(style) = self.style() else {
             return InputMethod::Disabled;
         };
@@ -659,7 +686,6 @@ impl State {
             return InputMethod::Disabled;
         }
         let geo = Geometry::new(bounds, style, doc.rope().len_lines());
-        let head = doc.selection().primary().head;
         let line = doc.rope().char_to_line(head);
         let x = geo.origin_x - self.scroll.x + self.caret_x(doc, head);
         let y = bounds.y + line as f32 * style.line_height - self.scroll.y;
@@ -683,6 +709,15 @@ impl State {
 }
 
 impl<Message> EditorView<'_, Message> {
+    fn selection(&self) -> &Selection {
+        self.doc.selection(self.pane)
+    }
+
+    /// The primary cursor.
+    fn head(&self) -> usize {
+        self.selection().primary().head
+    }
+
     fn publish(
         &self,
         shell: &mut Shell<'_, Message>,
@@ -788,6 +823,10 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         let default_font = Font::default();
         let font = self.font.unwrap_or(&default_font);
         if state.style.as_ref().is_none_or(|s| s.font != *font) {
+            if state.style.is_none() {
+                // Just created: at the start, or by a split.
+                state.is_focused = self.active;
+            }
             state.style = Some(TextStyle::new(lock_fonts().raw(), font));
             // Layouts of another font.
             *state.cache.borrow_mut() = LineCache::default();
@@ -810,7 +849,8 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         operation: &mut dyn Operation,
     ) {
         let state = tree.state.downcast_mut::<State>();
-        operation.focusable(Some(&EDITOR_ID), layout.bounds(), state);
+        let id = self.active.then_some(EDITOR_ID);
+        operation.focusable(id.as_ref(), layout.bounds(), state);
     }
 
     fn update(
@@ -832,15 +872,23 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         match event {
             Event::Window(window::Event::RedrawRequested(now)) => {
                 state.now = *now;
-                let seen = (self.doc.revision(), self.doc.selection().primary().head);
-                if state.centered != self.center {
+                let seen = (self.doc.revision(), self.selection().primary().head);
+                if !self.active {
                     state.centered = self.center;
-                    state.center_on_cursor(self.doc, bounds);
+                    if let Some((revision, _)) = state.last_seen
+                        && revision != seen.0
+                    {
+                        state.stay_on_lines(self.doc, bounds, revision);
+                    }
+                    state.last_seen = Some(seen);
+                } else if state.centered != self.center {
+                    state.centered = self.center;
+                    state.center_on_cursor(self.doc, self.head(), bounds);
                     state.last_seen = Some(seen);
                     state.blink_start = *now;
                 } else if state.last_seen != Some(seen) {
                     if state.last_seen.is_some() {
-                        state.scroll_to_cursor(self.doc, bounds);
+                        state.scroll_to_cursor(self.doc, self.head(), bounds);
                     }
                     state.last_seen = Some(seen);
                     state.blink_start = *now;
@@ -851,7 +899,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     let wait = interval - elapsed % interval;
                     shell.request_redraw_at(*now + Duration::from_millis(wait as u64));
                 }
-                shell.request_input_method(&state.input_method(self.doc, bounds));
+                shell.request_input_method(&state.input_method(self.doc, self.head(), bounds));
                 if let (Some((point, since, false)), Some(on_pointer)) =
                     (state.hover, &self.on_pointer)
                 {
@@ -947,6 +995,10 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     grab
                 };
                 state.thumb_grab = Some((bar.vertical, grab));
+                state.is_focused = true;
+                if let (false, Some(on_pointer)) = (self.active, &self.on_pointer) {
+                    shell.publish(on_pointer(Pointer::Focus));
+                }
                 shell.capture_event();
                 shell.request_redraw();
             }
@@ -1000,7 +1052,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 // Outside the widget too: dragging past the edges scrolls via
                 // the cursor-following logic.
                 let pos = state.pos_at(self.doc, bounds, *position);
-                if pos != self.doc.selection().primary().head {
+                if pos != self.selection().primary().head {
                     let command = Command::SetCursor { pos, extend: true };
                     self.publish(shell, state, command, bounds.height);
                 }
@@ -1147,7 +1199,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         };
         let ranges = match (visible.start, visible.end.checked_sub(1)) {
             (first, Some(last)) if first <= last => visible_ranges(
-                self.doc.selection().ranges(),
+                self.selection().ranges(),
                 line_start(rope, first),
                 line_end(rope, last),
             ),
@@ -1247,7 +1299,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
 
         // The bracket at the cursor and its partner: an outline on both.
         if let Some(syntax) = self.syntax
-            && let primary = self.doc.selection().primary()
+            && let primary = self.selection().primary()
             && primary.is_empty()
             && let Some((a, b)) = syntax.bracket_pair(rope.char_to_byte(primary.head))
         {
@@ -1302,31 +1354,37 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             }
         }
 
+        // In layers of their own: the software renderer of iced ignores
+        // `clip_bounds` for raw text.
+        renderer.with_layer(geo.text, |renderer| {
+            for (line, text) in visible.clone().zip(&layouts) {
+                renderer.fill_raw(Raw {
+                    buffer: Arc::downgrade(&text.buffer),
+                    position: Point::new(text_x, line_y(line)),
+                    color: color(ui.foreground),
+                    clip_bounds: geo.text,
+                });
+            }
+        });
         let mut fonts = lock_fonts();
         let mut cache = state.cache.borrow_mut();
-        for (line, text) in visible.zip(&layouts) {
-            let y = line_y(line);
-            renderer.fill_raw(Raw {
-                buffer: Arc::downgrade(&text.buffer),
-                position: Point::new(text_x, y),
-                color: color(ui.foreground),
-                clip_bounds: geo.text,
-            });
-
-            let number = cache.get(fonts.raw(), style, &(line + 1).to_string());
-            let x =
-                (geo.gutter.x + geo.gutter.width - 1.5 * style.char_width - number.width).round();
-            renderer.fill_raw(Raw {
-                buffer: Arc::downgrade(&number.buffer),
-                position: Point::new(x, y),
-                color: if cursor_lines.contains(&line) {
-                    color(ui.line_number_active)
-                } else {
-                    color(ui.line_number)
-                },
-                clip_bounds: geo.gutter,
-            });
-        }
+        renderer.with_layer(geo.gutter, |renderer| {
+            for line in visible {
+                let number = cache.get(fonts.raw(), style, &(line + 1).to_string());
+                let x = (geo.gutter.x + geo.gutter.width - 1.5 * style.char_width - number.width)
+                    .round();
+                renderer.fill_raw(Raw {
+                    buffer: Arc::downgrade(&number.buffer),
+                    position: Point::new(x, line_y(line)),
+                    color: if cursor_lines.contains(&line) {
+                        color(ui.line_number_active)
+                    } else {
+                        color(ui.line_number)
+                    },
+                    clip_bounds: geo.gutter,
+                });
+            }
+        });
         cache.end_frame();
         drop((fonts, cache));
 

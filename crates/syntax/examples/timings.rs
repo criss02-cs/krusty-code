@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use editor_core::byte_edit::byte_edits;
-use editor_core::{Command, Ctx, Document};
+use editor_core::{Command, Ctx, Document, PaneId};
 use editor_syntax::Syntax;
 use editor_syntax::language::by_name;
 
@@ -43,6 +43,7 @@ fn main() {
         };
         if i == 0 {
             doc.execute(
+                PaneId::default(),
                 Command::SetCursor {
                     pos: middle,
                     extend: false,
@@ -55,12 +56,14 @@ fn main() {
         } else {
             Command::InsertText("x".into())
         };
-        doc.execute(cmd, &ctx);
+        doc.execute(PaneId::default(), cmd, &ctx);
         let t = Instant::now();
         syntax.edit(&byte_edits(&doc.take_changes()));
         assert!(syntax.parse(doc.rope(), None));
         let p = t.elapsed();
-        let line = doc.rope().char_to_line(doc.selection().primary().head);
+        let line = doc
+            .rope()
+            .char_to_line(doc.selection(PaneId::default()).primary().head);
         let t = Instant::now();
         let spans = syntax.highlight_lines(doc.rope(), line.saturating_sub(25)..line + 25);
         let h = t.elapsed();
@@ -82,13 +85,14 @@ fn main() {
         now: Instant::now(),
     };
     doc.execute(
+        PaneId::default(),
         Command::SetCursor {
             pos: middle,
             extend: false,
         },
         &ctx,
     );
-    doc.execute(Command::InsertText("\"".into()), &ctx);
+    doc.execute(PaneId::default(), Command::InsertText("\"".into()), &ctx);
     let t = Instant::now();
     syntax.edit(&byte_edits(&doc.take_changes()));
     syntax.parse(doc.rope(), None);

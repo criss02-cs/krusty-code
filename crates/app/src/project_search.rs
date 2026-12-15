@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use editor_core::ropey::Rope;
 use editor_core::search::{SearchQuery, Searcher};
-use editor_core::{Command, Ctx, Range, Selection};
+use editor_core::{Command, Range, Selection};
 use editor_project::search::{FileMatches, LineMatch, Outcome, Query, search};
 use iced::futures::StreamExt;
 use iced::futures::channel::mpsc::unbounded;
@@ -419,7 +419,7 @@ impl App {
         self.sidebar.focused = false;
         self.sidebar.mode = crate::file_tree::Mode::Search;
         let doc = self.doc();
-        let primary = doc.selection().primary();
+        let primary = self.primary();
         let selected: String = doc.rope().slice(primary.from()..primary.to()).into();
         let mut task = Task::none();
         if !selected.is_empty()
@@ -548,11 +548,7 @@ impl App {
             }
             count += edits.len();
             files += 1;
-            let ctx = Ctx {
-                page_lines: self.page_lines,
-                now: Instant::now(),
-            };
-            doc.execute(Command::ReplaceRanges(edits), &ctx);
+            doc.replace(edits, Instant::now());
         }
         let mut details = format!(
             "{count} occorrenze sostituite in {files} file. I file restano modificati e non \

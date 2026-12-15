@@ -24,7 +24,7 @@ pub mod workspace;
 pub use buffer::Buffer;
 pub use byte_edit::{ByteEdit, Point};
 pub use command::{Command, Completion};
-pub use document::{Ctx, DiskChange, Document};
+pub use document::{Ctx, DiskChange, Document, PaneId};
 pub use line_ending::LineEnding;
 pub use movement::Movement;
 pub use ropey;

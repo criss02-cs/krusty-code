@@ -75,7 +75,7 @@ impl History {
 mod tests {
     use std::time::Instant;
 
-    use editor_core::{Command, Ctx, Document, Range, Selection, Workspace};
+    use editor_core::{Command, Ctx, Document, PaneId, Range, Selection, Workspace};
 
     use super::*;
 
@@ -141,10 +141,11 @@ mod tests {
             now: Instant::now(),
         };
         doc.execute(
+            PaneId::default(),
             Command::SetSelection(Selection::single(Range::point(0))),
             &ctx,
         );
-        doc.execute(Command::InsertText("xyz\n".into()), &ctx);
+        doc.execute(PaneId::default(), Command::InsertText("xyz\n".into()), &ctx);
         h.map(id, &doc.take_changes());
         assert_eq!(h.go(true, place(id, 0), all).map(|p| p.pos), Some(9));
     }

@@ -1,0 +1,116 @@
+//! Lo stato di un documento che appartiene a chi lo guarda: selezioni e tab
+//! stop dello snippet. Lo stesso documento in due pannelli ha un testo e una
+//! cronologia soli, ma due viste.
+
+use std::sync::LazyLock;
+
+use super::Document;
+use crate::selection::{Range, Selection};
+use crate::transaction::{Assoc, Transaction};
+
+/// A pane of the workspace; a document has at most one view in each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct PaneId(pub(crate) u64);
+
+#[derive(Debug, Clone)]
+pub(super) struct View {
+    pub selection: Selection,
+    /// I tab stop dello snippet inserito per ultimo, finché ci si lavora.
+    pub tab_stops: Option<TabStops>,
+}
+
+/// A cursor at the start: the view of a pane that never showed the document.
+static START: LazyLock<View> = LazyLock::new(|| View {
+    selection: Selection::point(0),
+    tab_stops: None,
+});
+
+impl Default for View {
+    fn default() -> Self {
+        START.clone()
+    }
+}
+
+impl View {
+    /// Follows an edit made elsewhere (another view, the disk, a rename).
+    pub fn map(&mut self, txn: &Transaction) {
+        self.selection = self.selection.map(txn);
+        if let Some(t) = &mut self.tab_stops {
+            t.map(txn);
+        }
+    }
+}
+
+/// The tab stops of an inserted snippet, kept in step with every edit.
+#[derive(Debug, Clone)]
+pub(super) struct TabStops {
+    /// In tab order, each with its ranges at every cursor and the index of
+    /// the primary's; the last is where the cursors end (`$0`).
+    pub stops: Vec<(Vec<(usize, usize)>, usize)>,
+    pub current: usize,
+    /// The text inserted at each cursor: the snippet ends when the primary
+    /// leaves it.
+    pub extents: Vec<(usize, usize)>,
+}
+
+impl TabStops {
+    pub fn map(&mut self, txn: &Transaction) {
+        let map = |(s, e): (usize, usize)| {
+            let s = txn.map_pos(s, Assoc::Before);
+            (s, txn.map_pos(e, Assoc::After).max(s))
+        };
+        for (ranges, _) in &mut self.stops {
+            for r in ranges.iter_mut() {
+                *r = map(*r);
+            }
+        }
+        for r in &mut self.extents {
+            *r = map(*r);
+        }
+    }
+
+    /// The selection of stop `i` (each range selected, the primary's primary).
+    pub fn selection(&self, i: usize) -> Option<Selection> {
+        let (ranges, primary) = self.stops.get(i)?;
+        let ranges = ranges.iter().map(|&(s, e)| Range::new(s, e)).collect();
+        Some(Selection::new(ranges, *primary))
+    }
+}
+
+impl Document {
+    /// The selection of `pane`'s view: a cursor at the start if the pane
+    /// never did anything with the document.
+    pub fn selection(&self, pane: PaneId) -> &Selection {
+        &self.views.get(&pane).unwrap_or(&START).selection
+    }
+
+    /// Inside a snippet: Tab goes to its next tab stop.
+    pub fn in_snippet(&self, pane: PaneId) -> bool {
+        self.views.get(&pane).is_some_and(|v| v.tab_stops.is_some())
+    }
+
+    /// `to` starts where `from` is (a split).
+    pub(crate) fn copy_view(&mut self, from: PaneId, to: PaneId) {
+        let selection = self.selection(from).clone();
+        self.views.insert(
+            to,
+            View {
+                selection,
+                // Two views filling the same placeholders would fight.
+                tab_stops: None,
+            },
+        );
+    }
+
+    /// The document moved to another pane with its tab.
+    pub(crate) fn move_view(&mut self, from: PaneId, to: PaneId) {
+        if let Some(view) = self.views.remove(&from) {
+            self.views.insert(to, view);
+        }
+    }
+
+    /// The pane no longer shows the document.
+    pub(crate) fn remove_view(&mut self, pane: PaneId) {
+        self.views.remove(&pane);
+    }
+}

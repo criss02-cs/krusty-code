@@ -19,7 +19,7 @@ pub type ReferencesResult = Result<Option<Vec<Location>>, editor_lsp::Error>;
 impl App {
     pub(crate) fn find_references(&mut self) -> Task<Message> {
         let doc = self.ws.active_id();
-        let pos = self.doc().selection().primary().head;
+        let pos = self.ws.selection().primary().head;
         let Some(manager) = self.lsp.manager() else {
             return Task::none();
         };

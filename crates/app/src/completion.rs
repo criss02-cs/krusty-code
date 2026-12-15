@@ -463,7 +463,7 @@ impl App {
 
     fn send_completion(&mut self, trigger: Trigger) -> Task<Message> {
         let doc = self.ws.active_id();
-        let primary = self.doc().selection().primary();
+        let primary = self.ws.selection().primary();
         let Some((_, resolve)) = self.completion_provider(doc) else {
             return Task::none();
         };
@@ -570,7 +570,7 @@ impl App {
                 let Some((g, doc)) = self.completion_delay.take() else {
                     return Task::none();
                 };
-                let head = self.doc().selection().primary().head;
+                let head = self.ws.selection().primary().head;
                 let after_word = head > 0 && is_word(self.doc().rope().char(head - 1));
                 if g != generation || doc != self.ws.active_id() || !after_word {
                     return Task::none();
@@ -653,7 +653,7 @@ impl App {
             return Task::none();
         };
         let doc = self.ws.active_doc();
-        let primary = doc.selection().primary();
+        let primary = self.primary();
         let rope = doc.rope();
         let inside = session.doc == self.ws.active_id()
             && primary.is_empty()
@@ -795,7 +795,7 @@ impl App {
             return Task::none();
         }
         let item = &item.raw;
-        let head = self.doc().selection().primary().head;
+        let head = self.ws.selection().primary().head;
         let versions = self.lsp.manager().and_then(|m| m.versions(session.doc));
         let at = session.at;
         // Additional edits (imports) are elsewhere: mapped like diagnostics.

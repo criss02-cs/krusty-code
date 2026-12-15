@@ -83,9 +83,9 @@ impl Outcome {
 }
 
 impl SearchBar {
-    /// Opens the bar; the query starts from the selected text, if it is on one line.
-    pub fn new(doc: &Document, show_replace: bool) -> Self {
-        let primary = doc.selection().primary();
+    /// Opens the bar; the query starts from the selected text (`primary`), if
+    /// it is on one line.
+    pub fn new(doc: &Document, primary: Range, show_replace: bool) -> Self {
         let selected = doc.rope().slice(primary.from()..primary.to()).to_string();
         let text = if selected.contains('\n') {
             String::new()
@@ -158,7 +158,7 @@ impl SearchBar {
         })
     }
 
-    pub fn update(&mut self, msg: Msg, doc: &Document) -> Outcome {
+    pub fn update(&mut self, msg: Msg, doc: &Document, primary: Range) -> Outcome {
         match msg {
             Msg::Query(text) => {
                 self.query.text = text;
@@ -180,9 +180,9 @@ impl SearchBar {
                 self.replacement = text;
                 Outcome::none()
             }
-            Msg::Next => Outcome::command(self.step(doc, true)),
-            Msg::Prev => Outcome::command(self.step(doc, false)),
-            Msg::ReplaceOne => Outcome::command(self.replace_one(doc)),
+            Msg::Next => Outcome::command(self.step(doc, primary, true)),
+            Msg::Prev => Outcome::command(self.step(doc, primary, false)),
+            Msg::ReplaceOne => Outcome::command(self.replace_one(doc, primary)),
             Msg::ReplaceAll => {
                 let command = self.searcher().map(|s| {
                     Command::ReplaceRanges(s.replace_all_edits(doc.rope(), &self.replacement))
@@ -224,9 +224,8 @@ impl SearchBar {
     }
 
     /// Enter / Shift+Enter: the next or previous match from the primary.
-    fn step(&mut self, doc: &Document, forward: bool) -> Option<Command> {
+    fn step(&mut self, doc: &Document, primary: Range, forward: bool) -> Option<Command> {
         let searcher = self.searcher()?;
-        let primary = doc.selection().primary();
         let from = if forward {
             primary.to()
         } else {
@@ -238,23 +237,22 @@ impl SearchBar {
     }
 
     /// Replaces the primary if it is a match; otherwise just finds the next.
-    fn replace_one(&mut self, doc: &Document) -> Option<Command> {
+    fn replace_one(&mut self, doc: &Document, p: Range) -> Option<Command> {
         let searcher = self.searcher()?;
-        let p = doc.selection().primary();
         if searcher.is_match(doc.rope(), p.from(), p.to()) {
             let edits =
                 searcher.replace_edits(doc.rope(), &[(p.from(), p.to())], &self.replacement);
             return Some(Command::ReplaceRanges(edits));
         }
-        self.step(doc, true)
+        self.step(doc, p, true)
     }
 
     /// After a single replacement the app selects the next match.
-    pub fn after_replace(&mut self, doc: &Document) -> Option<Command> {
-        self.step(doc, true)
+    pub fn after_replace(&mut self, doc: &Document, primary: Range) -> Option<Command> {
+        self.step(doc, primary, true)
     }
 
-    fn counter(&self, doc: &Document) -> String {
+    fn counter(&self, doc: &Document, p: Range) -> String {
         match &self.searcher {
             Err(e) => return format!("regex non valida: {e}"),
             Ok(s) if s.is_empty() => return String::new(),
@@ -262,7 +260,6 @@ impl SearchBar {
         }
         match &self.count {
             Count::Done { revision, matches } if *revision == doc.revision() => {
-                let p = doc.selection().primary();
                 match matches.binary_search(&(p.from(), p.to())) {
                     Ok(i) => format!("{} di {}", i + 1, matches.len()),
                     Err(_) if matches.is_empty() => "nessun risultato".to_owned(),
@@ -273,7 +270,7 @@ impl SearchBar {
         }
     }
 
-    pub fn view<'a>(&'a self, doc: &Document) -> Element<'a, Msg> {
+    pub fn view<'a>(&'a self, doc: &Document, primary: Range) -> Element<'a, Msg> {
         let query = text_input("Cerca", &self.query.text)
             .id(QUERY_ID)
             .on_input(Msg::Query)
@@ -281,7 +278,7 @@ impl SearchBar {
             .width(320);
         let find_row = row![
             query,
-            text(self.counter(doc)).width(160),
+            text(self.counter(doc, primary)).width(160),
             icon_button("↑", "Precedente (Maiusc+Invio)", Msg::Prev),
             icon_button("↓", "Successiva (Invio)", Msg::Next),
             toggle(

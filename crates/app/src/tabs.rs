@@ -1,6 +1,6 @@
-//! Barra delle tab: una per documento, con `●` per le modifiche non salvate.
+//! Barra delle tab di un pannello: una per documento, con `●` per le modifiche non salvate.
 
-use editor_core::{DocId, Document, Workspace};
+use editor_core::{DocId, Document, PaneId, Workspace};
 use iced::widget::{button, container, mouse_area, row, scrollable, text};
 use iced::{Element, Length};
 
@@ -14,14 +14,22 @@ pub enum Msg {
     Menu,
 }
 
-pub fn view<'a>(ws: &'a Workspace, theme: &AppTheme) -> Element<'a, Msg> {
+/// The tabs of `pane`. With several panes only the `focused` one has its
+/// active tab in full color; only the first has the `menu`.
+pub fn view<'a>(
+    ws: &'a Workspace,
+    pane: PaneId,
+    focused: bool,
+    menu: bool,
+    theme: &AppTheme,
+) -> Element<'a, Msg> {
     let ui = theme.ui;
-    let active = ws.active_id();
-    let tabs = ws.labels().into_iter().map(|(id, label)| {
+    let active = ws.active_in(pane);
+    let tabs = ws.labels(pane).into_iter().map(|(id, label)| {
         let modified = ws.get(id).is_some_and(|d| d.is_modified());
         // Deleted on disk (file watcher): still open, marked.
         let deleted = ws.get(id).is_some_and(Document::is_deleted);
-        let is_active = id == active;
+        let is_active = Some(id) == active;
         let label = match (deleted, modified) {
             (true, _) => format!("{label} (eliminato){}", if modified { " ●" } else { "" }),
             (false, true) => format!("{label} ●"),
@@ -41,10 +49,10 @@ pub fn view<'a>(ws: &'a Workspace, theme: &AppTheme) -> Element<'a, Msg> {
             .spacing(6)
             .align_y(iced::Alignment::Center);
         let tab = container(content).padding([4, 10]).style(move |_| {
-            let (bg, fg) = if is_active {
-                (ui.tab_active, ui.foreground)
-            } else {
-                (ui.tab_inactive, ui.muted)
+            let (bg, fg) = match (is_active, focused) {
+                (true, true) => (ui.tab_active, ui.foreground),
+                (true, false) => (ui.tab_active, ui.muted),
+                (false, _) => (ui.tab_inactive, ui.muted),
             };
             container::background(color(bg)).color(color(fg))
         });
@@ -58,10 +66,12 @@ pub fn view<'a>(ws: &'a Workspace, theme: &AppTheme) -> Element<'a, Msg> {
             scrollable::Scrollbar::new().width(2).scroller_width(2),
         ))
         .width(Length::Fill);
-    let menu = button(text("File").size(13))
-        .padding([4, 10])
-        .style(button::text)
-        .on_press(Msg::Menu);
+    let menu = menu.then(|| {
+        button(text("File").size(13))
+            .padding([4, 10])
+            .style(button::text)
+            .on_press(Msg::Menu)
+    });
     container(row![menu, bar].align_y(iced::Alignment::Center))
         .width(Length::Fill)
         .style(move |_| container::background(color(ui.tab_bar)).color(color(ui.foreground)))

@@ -19,6 +19,7 @@ mod menu;
 mod modal;
 mod nav;
 mod palette;
+mod panes;
 mod picker;
 mod popup;
 mod project_search;
@@ -32,6 +33,8 @@ mod status_bar;
 mod swipe;
 mod tabs;
 mod theme;
+#[cfg(test)]
+mod ui_test;
 mod watch;
 mod widget;
 
@@ -46,10 +49,11 @@ use commands::Cmd;
 use editor_config::keys::Chord;
 use editor_core::grapheme::next_grapheme_boundary;
 use editor_core::workspace::find_root;
-use editor_core::{Close, Command, Ctx, DocId, Document, Movement, Workspace};
+use editor_core::{Close, Command, DocId, Document, Movement, PaneId, Range, Workspace};
 use editor_project::tree::Tree;
 use editor_syntax::{Parsed, Syntax, language};
 use iced::futures::channel::oneshot;
+use iced::widget::pane_grid::Axis;
 use iced::widget::{column, container, mouse_area, opaque, operation, space, stack};
 use iced::{Element, Event, Subscription, Task, event, keyboard, window};
 use keymap::{Action, Global, KeyPress, Keymap, Resolved};
@@ -67,6 +71,7 @@ const PARSE_BUDGET: Duration = Duration::from_millis(3);
 
 struct App {
     ws: Workspace,
+    panes: panes::Panes,
     /// None if the system clipboard is unavailable (copy/paste become no-ops).
     clipboard: Option<arboard::Clipboard>,
     /// The find/replace bar, when open. It works on the active document.
@@ -165,17 +170,18 @@ impl std::fmt::Debug for ParseResult {
 
 #[derive(Debug)]
 struct Closing {
-    /// Still to close, in order.
-    queue: Vec<DocId>,
+    /// Still to close, in order: a tab of a pane or, quitting, the
+    /// document whatever the pane.
+    queue: Vec<(PaneId, DocId)>,
     /// Quit once every tab in the queue is closed.
     exit: bool,
 }
 
 #[derive(Debug, Clone)]
 enum Message {
-    Edit(widget::Edit),
+    Edit(PaneId, widget::Edit),
     /// The mouse over the editor's text (rest, movement).
-    Pointer(widget::Pointer),
+    Pointer(PaneId, widget::Pointer),
     Search(search_bar::Msg),
     Picker(picker::Msg),
     Locations(locations::Msg),
@@ -202,7 +208,9 @@ enum Message {
     /// A click outside the picker.
     ClosePicker,
     Menu(menu::Msg),
-    Tab(tabs::Msg),
+    Tab(PaneId, tabs::Msg),
+    /// The splits and the tabs dragged between panes.
+    Pane(panes::Msg),
     /// A key press from the subscription (see `App::key`).
     Key(KeyPress, event::Status),
     /// A key handled by the app wherever the focus is; the status says
@@ -242,6 +250,7 @@ impl App {
     fn new(ws: Workspace) -> Self {
         let sidebar = file_tree::Sidebar::new(ws.root());
         Self {
+            panes: panes::Panes::new(ws.pane()),
             ws,
             clipboard: arboard::Clipboard::new()
                 .inspect_err(|e| eprintln!("krustycode: appunti non disponibili: {e}"))
@@ -296,19 +305,21 @@ impl App {
         match message {
             Message::Search(msg) => !matches!(msg, search_bar::Msg::Counted { .. }),
             Message::Picker(msg) => !matches!(msg, picker::Msg::Tick),
-            Message::Edit(_)
+            Message::Edit(..)
             | Message::Locations(_)
-            | Message::Pointer(_)
+            | Message::Pointer(..)
             | Message::ClosePicker
             | Message::Menu(_)
-            | Message::Tab(_)
+            | Message::Tab(..)
             | Message::Global(..)
             | Message::Key(..)
             | Message::Palette(_)
             | Message::CloseWindow => true,
             Message::Tree(msg) => !matches!(msg, file_tree::Msg::Scrolled { .. }),
             Message::ProjectSearch(msg) => !matches!(msg, project_search::Msg::Results(..)),
-            Message::OpenPicked(_)
+            // A drag must end even under a dialog.
+            Message::Pane(_)
+            | Message::OpenPicked(_)
             | Message::FolderPicked(_)
             | Message::Fs(_)
             | Message::SavePicked { .. }
@@ -329,6 +340,11 @@ impl App {
 
     fn doc(&self) -> &Document {
         self.ws.active_doc()
+    }
+
+    /// The primary range of the active view.
+    fn primary(&self) -> Range {
+        self.ws.selection().primary()
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -360,13 +376,14 @@ impl App {
             self.dialogs = self.dialogs.saturating_sub(1);
         }
         // Any key or click hides the popup.
-        if matches!(message, Message::Edit(_) | Message::Global(..)) {
+        if matches!(message, Message::Edit(..) | Message::Global(..)) {
             self.hide_popup();
         }
         let before = (self.ws.active_id(), self.doc().revision());
         let task = match message {
-            Message::Pointer(pointer) => self.pointer(pointer),
-            Message::Edit(edit) => {
+            Message::Pointer(pane, pointer) => self.pointer(pane, pointer),
+            Message::Edit(pane, edit) => {
+                self.focus_pane(pane);
                 self.page_lines = edit.page_lines;
                 // The editor has the focus again (a click): the field goes.
                 self.rename = None;
@@ -417,12 +434,15 @@ impl App {
                 Task::none()
             }
             Message::ClosePicker => self.close_picker(),
-            Message::Tab(tabs::Msg::Activate(id)) => {
+            Message::Tab(pane, tabs::Msg::Activate(id)) => {
+                self.focus_pane(pane);
                 self.ws.activate(id);
+                self.panes.start_drag(pane, id);
                 operation::focus(widget::EDITOR_ID)
             }
-            Message::Tab(tabs::Msg::Close(id)) => self.request_close(vec![id], false),
-            Message::Tab(tabs::Msg::Menu) => {
+            Message::Tab(pane, tabs::Msg::Close(id)) => self.request_close(vec![(pane, id)], false),
+            Message::Pane(msg) => self.pane_message(msg),
+            Message::Tab(_, tabs::Msg::Menu) => {
                 self.menu = !self.menu;
                 Task::none()
             }
@@ -443,7 +463,7 @@ impl App {
                 Task::none()
             }
             Message::Key(..) => Task::none(),
-            Message::CloseWindow => self.request_close(self.ws.ids().collect(), true),
+            Message::CloseWindow => self.request_quit(),
             Message::OpenPicked(path) => match path {
                 Some(path) => self.open(path),
                 None => Task::none(),
@@ -484,6 +504,7 @@ impl App {
             Message::Completion(msg) => self.completion_message(msg),
             Message::Signature(msg) => self.signature_message(msg),
         };
+        self.sync_panes();
         // Another tab: the tree shows its file.
         if self.ws.active_id() != before.0
             && self.sidebar.visible
@@ -506,8 +527,8 @@ impl App {
     }
 
     /// After every message: hands the changes of every document to its
-    /// syntax and its language server, then brings the active document's
-    /// syntax up to date.
+    /// syntax and its language server, then brings the syntax of those on
+    /// screen up to date.
     fn sync_docs(&mut self) -> Task<Message> {
         self.sync_prefs();
         self.syntaxes.retain(|id, _| self.ws.get(*id).is_some());
@@ -537,12 +558,22 @@ impl App {
         Task::batch([lsp, self.sync_syntax()])
     }
 
-    /// The active document's syntax: language detection (also after "save
+    fn sync_syntax(&mut self) -> Task<Message> {
+        Task::batch(
+            self.ws
+                .visible()
+                .into_iter()
+                .map(|id| self.sync_syntax_of(id)),
+        )
+    }
+
+    /// The syntax of a document on screen: language detection (also after "save
     /// as"), then a parse within `PARSE_BUDGET` or, past it, on another
     /// thread.
-    fn sync_syntax(&mut self) -> Task<Message> {
-        let id = self.ws.active_id();
-        let doc = self.ws.active_doc_mut();
+    fn sync_syntax_of(&mut self, id: DocId) -> Task<Message> {
+        let Some(doc) = self.ws.get(id) else {
+            return Task::none();
+        };
         let path = doc.buffer().path().map(Path::to_path_buf);
         let entry = match self.syntaxes.get_mut(&id) {
             Some(entry) if entry.path == path => entry,
@@ -618,6 +649,9 @@ impl App {
         if std::mem::take(&mut self.menu) && key == Global::Escape {
             return Task::none();
         }
+        if key == Global::Escape {
+            self.panes.cancel_drag();
+        }
         // Keys that do something else close the completion.
         if !matches!(
             key,
@@ -682,11 +716,11 @@ impl App {
                 self.close_signature();
                 Task::none()
             }
-            Global::Escape if self.doc().in_snippet() => {
+            Global::Escape if self.doc().in_snippet(self.ws.pane()) => {
                 self.execute(Command::LeaveSnippet);
                 Task::none()
             }
-            Global::Escape if self.doc().selection().ranges().len() > 1 => {
+            Global::Escape if self.ws.selection().ranges().len() > 1 => {
                 self.execute(Command::CollapseToPrimary);
                 Task::none()
             }
@@ -739,7 +773,7 @@ impl App {
                         Task::none()
                     }
                     None => {
-                        let mut bar = SearchBar::new(self.ws.active_doc(), replace);
+                        let mut bar = SearchBar::new(self.ws.active_doc(), self.primary(), replace);
                         let task = bar.recount(self.ws.active_doc()).map(Message::Search);
                         self.search = Some(bar);
                         task
@@ -757,7 +791,12 @@ impl App {
                 self.ws.cycle(cmd == Cmd::TabNext);
                 Task::none()
             }
-            Cmd::TabClose => self.request_close(vec![self.ws.active_id()], false),
+            Cmd::TabClose => self.request_close(vec![(self.ws.pane(), self.ws.active_id())], false),
+            Cmd::SplitRight => self.split(Axis::Vertical),
+            Cmd::SplitDown => self.split(Axis::Horizontal),
+            Cmd::FocusPane1 => self.focus_nth(0),
+            Cmd::FocusPane2 => self.focus_nth(1),
+            Cmd::FocusPane3 => self.focus_nth(2),
             Cmd::FileNew => {
                 self.ws.new_untitled();
                 operation::focus(widget::EDITOR_ID)
@@ -768,7 +807,7 @@ impl App {
             }
             Cmd::FolderOpen => self.open_folder(),
             Cmd::FileSave => self.save(self.ws.active_id(), false),
-            Cmd::Quit => self.request_close(self.ws.ids().collect(), true),
+            Cmd::Quit => self.request_quit(),
             Cmd::Settings => self.open_settings(false),
             Cmd::ProjectSettings => self.open_settings(true),
             Cmd::Palette => {
@@ -808,11 +847,11 @@ impl App {
             }
             Cmd::NavBack | Cmd::NavForward => self.navigate(cmd == Cmd::NavBack),
             Cmd::Hover => {
-                let head = self.doc().selection().primary().head;
+                let head = self.ws.selection().primary().head;
                 self.show_popup(head, Vec::new())
             }
             Cmd::Definition => {
-                let head = self.doc().selection().primary().head;
+                let head = self.ws.selection().primary().head;
                 self.goto_definition(head)
             }
             Cmd::References => self.find_references(),
@@ -880,8 +919,18 @@ impl App {
         }
     }
 
-    fn pointer(&mut self, pointer: widget::Pointer) -> Task<Message> {
+    fn pointer(&mut self, pane: PaneId, pointer: widget::Pointer) -> Task<Message> {
+        if pane != self.ws.pane() {
+            // Hovers and links are asked for the active view only.
+            match pointer {
+                widget::Pointer::Focus | widget::Pointer::Definition { .. } => {
+                    self.focus_pane(pane);
+                }
+                _ => return Task::none(),
+            }
+        }
         match pointer {
+            widget::Pointer::Focus => {}
             widget::Pointer::Moved => self.hide_popup(),
             widget::Pointer::Link { pos } => return self.link_at(pos),
             widget::Pointer::Definition { pos } => {
@@ -902,7 +951,7 @@ impl App {
     /// its message.
     fn goto_diagnostic(&mut self, forward: bool) {
         let doc = self.ws.active_id();
-        let head = self.doc().selection().primary().head;
+        let head = self.ws.selection().primary().head;
         let Some(start) = self.diagnostics.next(doc, head, forward).map(|d| d.start) else {
             return;
         };
@@ -962,8 +1011,9 @@ impl App {
         let Some(bar) = &mut self.search else {
             return Task::none();
         };
+        let primary = self.ws.selection().primary();
         let is_replace_one = matches!(msg, search_bar::Msg::ReplaceOne);
-        let outcome = bar.update(msg, self.ws.active_doc());
+        let outcome = bar.update(msg, self.ws.active_doc(), primary);
         let replaced = matches!(outcome.command, Some(Command::ReplaceRanges(_)));
         if let Some(command) = outcome.command {
             self.execute(command);
@@ -972,7 +1022,8 @@ impl App {
         if is_replace_one
             && replaced
             && let Some(bar) = &mut self.search
-            && let Some(command) = bar.after_replace(self.ws.active_doc())
+            && let Some(command) =
+                bar.after_replace(self.ws.active_doc(), self.ws.selection().primary())
         {
             self.execute(command);
         }
@@ -1019,16 +1070,12 @@ impl App {
     }
 
     fn execute(&mut self, command: Command) {
-        let ctx = Ctx {
-            page_lines: self.page_lines,
-            now: Instant::now(),
-        };
-        self.ws.active_doc_mut().execute(command, &ctx);
+        self.ws.execute(command, self.page_lines, Instant::now());
     }
 
     /// Copies the selection; returns false if there was nothing to copy.
     fn copy(&mut self) -> bool {
-        let Some(text) = self.doc().copy_text() else {
+        let Some(text) = self.doc().copy_text(self.ws.pane()) else {
             return false;
         };
         let Some(clipboard) = self.clipboard.as_mut() else {
@@ -1113,9 +1160,15 @@ impl App {
         Task::none()
     }
 
+    fn request_quit(&mut self) -> Task<Message> {
+        let pane = self.ws.pane();
+        let queue = self.ws.ids().map(|id| (pane, id)).collect();
+        self.request_close(queue, true)
+    }
+
     /// Closes `ids` in order, asking about unsaved changes; with `exit`,
     /// quits at the end.
-    fn request_close(&mut self, ids: Vec<DocId>, exit: bool) -> Task<Message> {
+    fn request_close(&mut self, ids: Vec<(PaneId, DocId)>, exit: bool) -> Task<Message> {
         if self.closing.is_some() {
             return Task::none();
         }
@@ -1126,10 +1179,9 @@ impl App {
     /// Closes the queued tabs up to the first with unsaved changes, and asks
     /// about that one.
     fn close_next(&mut self) -> Task<Message> {
-        let Some(closing) = &mut self.closing else {
-            return Task::none();
-        };
-        while let Some(&id) = closing.queue.first() {
+        while let Some(closing) = &self.closing
+            && let Some(&(pane, id)) = closing.queue.first()
+        {
             // Quitting closes nothing until every question has been answered:
             // "Annulla" must leave all tabs open.
             let outcome = if closing.exit {
@@ -1138,11 +1190,13 @@ impl App {
                     _ => Close::Closed,
                 }
             } else {
-                self.ws.close(id)
+                self.close_tab(pane, id)
             };
             match outcome {
                 Close::Closed | Close::NotFound => {
-                    closing.queue.remove(0);
+                    if let Some(closing) = &mut self.closing {
+                        closing.queue.remove(0);
+                    }
                 }
                 Close::NeedsConfirmation => {
                     self.ws.activate(id);
@@ -1152,8 +1206,7 @@ impl App {
                 }
             }
         }
-        let exit = closing.exit;
-        self.closing = None;
+        let exit = self.closing.take().is_some_and(|c| c.exit);
         if exit {
             self.quit()
         } else {
@@ -1189,7 +1242,7 @@ impl App {
             Choice::Discard => {
                 match &mut self.closing {
                     Some(closing) if closing.exit => {
-                        closing.queue.retain(|&queued| queued != id);
+                        closing.queue.retain(|&(_, queued)| queued != id);
                     }
                     _ => {
                         self.ws.force_close(id);
@@ -1204,13 +1257,9 @@ impl App {
         }
     }
 
-    fn view(&self) -> Element<'_, Message> {
-        let doc = self.doc();
-        let searcher = self.search.as_ref().and_then(SearchBar::searcher);
-        let syntax = self
-            .syntaxes
-            .get(&self.ws.active_id())
-            .and_then(|s| s.syntax.as_ref());
+    /// The popups of the active view. The order is fixed: the rename field
+    /// has state and must stay first.
+    fn popups(&self) -> Vec<widget::Popup<'_, Message>> {
         let hover = self
             .popup
             .as_ref()
@@ -1220,7 +1269,7 @@ impl App {
                 below: false,
                 content: p.view(&self.theme),
             });
-        let popups: Vec<widget::Popup<'_, Message>> = [
+        [
             self.rename_popup(),
             self.completion_popup(),
             self.signature_popup(),
@@ -1228,31 +1277,12 @@ impl App {
         ]
         .into_iter()
         .flatten()
-        .collect();
-        let editor = widget::editor_view(self.ws.active_id(), doc, &self.theme, Message::Edit)
-            .on_pointer(Message::Pointer)
-            .link(self.link_range())
-            .popups(popups)
-            .center(self.center)
-            .search(searcher)
-            .search_marks(self.search.as_ref().map_or(&[][..], |bar| bar.matches(doc)))
-            .diagnostics(self.diagnostics.of(self.ws.active_id()))
-            .font(&self.settings.font)
-            .keymap(&self.keymap, self.chord.is_some())
-            .syntax(syntax);
-        // Always the same children: the editor keeps its state (scroll) when
-        // the bar opens or closes.
-        let bar: Element<'_, Message> = match &self.search {
-            Some(bar) => bar.view(doc).map(Message::Search),
-            None => space().height(0).into(),
-        };
+        .collect()
+    }
+
+    fn view(&self) -> Element<'_, Message> {
         let status = status_bar::view(self.status_info(), &self.theme).map(Message::Status);
-        let main = column![
-            tabs::view(&self.ws, &self.theme).map(Message::Tab),
-            bar,
-            editor,
-            status
-        ];
+        let main = column![self.panes_view(), status];
         // Always the same children: the editor keeps its state when the
         // panel is shown or hidden.
         let (side, splitter): (Element<'_, Message>, Element<'_, Message>) = if self.sidebar.visible
@@ -1315,7 +1345,7 @@ impl App {
     fn status_info(&self) -> status_bar::Info<'_> {
         let doc = self.doc();
         let rope = doc.rope();
-        let head = doc.selection().primary().head;
+        let head = self.primary().head;
         let line = rope.char_to_line(head);
         // Graphemes from the start of the line.
         let mut column = 1;
@@ -1364,6 +1394,10 @@ impl App {
 fn global_event(event: Event, status: event::Status, _window: window::Id) -> Option<Message> {
     match event {
         Event::Window(window::Event::CloseRequested) => Some(Message::CloseWindow),
+        // Also when a widget used it: it may end a drag started elsewhere.
+        Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+            Some(Message::Pane(panes::Msg::Released))
+        }
         Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
             file_tree::set_cursor(position);
             None
