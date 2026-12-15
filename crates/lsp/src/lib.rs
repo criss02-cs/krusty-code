@@ -9,6 +9,7 @@ pub mod log;
 pub mod manager;
 pub mod position;
 pub mod servers;
+pub mod shell_env;
 pub mod sync;
 pub mod transport;
 pub mod uri;

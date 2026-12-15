@@ -1445,7 +1445,7 @@ fn main() -> ExitCode {
             app.remember_folder();
             app.start_watcher();
             // The file given on the command line starts parsing right away.
-            let task = app.sync_docs();
+            let task = Task::batch([app.load_shell_path(), app.sync_docs()]);
             (app, task)
         },
         App::update,

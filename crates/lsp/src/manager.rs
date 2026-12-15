@@ -35,6 +35,7 @@ use crate::client::{self, Client, Error, EventSender, ServerEvent, ServerId};
 use crate::log::Log;
 use crate::position::{Encoding, to_lsp};
 use crate::servers::{self, ServerConfig};
+use crate::shell_env;
 use crate::sync::{SyncOptions, Versions, content_changes};
 use crate::uri;
 use crate::watch::Watchers;
@@ -111,6 +112,8 @@ pub struct Manager {
     next_id: ServerId,
     log: Option<Log>,
     registry: Vec<Arc<ServerConfig>>,
+    /// The `PATH` to find the servers and to give them, if not ours.
+    path: Option<String>,
 }
 
 impl Manager {
@@ -130,6 +133,7 @@ impl Manager {
             next_id: 1,
             log: Log::from_env(),
             registry: servers::defaults().into_iter().map(Arc::new).collect(),
+            path: None,
         })
     }
 
@@ -138,6 +142,19 @@ impl Manager {
         let mut manager = Self::new()?;
         manager.set_registry(registry);
         Ok(manager)
+    }
+
+    /// The `PATH` of the login shell (see [`shell_env`]), for [`set_path`].
+    ///
+    /// [`set_path`]: Self::set_path
+    pub fn shell_path(&self) -> impl Future<Output = Option<String>> + Send + 'static + use<> {
+        let path = self.timeout(shell_env::TIMEOUT, shell_env::path_of(shell_env::shell()));
+        async move { path.await.flatten() }
+    }
+
+    /// The `PATH` of the servers started from now on.
+    pub fn set_path(&mut self, path: String) {
+        self.path = Some(path);
     }
 
     /// The servers for documents opened from now on (the first serving a
@@ -251,10 +268,10 @@ impl Manager {
     /// Spawns server `id`'s process and returns its `initialize`.
     fn start(&mut self, id: ServerId) -> Option<Start> {
         let rt = self.rt.as_ref()?.handle().clone();
-        let (events, log) = (self.events.clone(), self.log.clone());
+        let (events, log, path) = (self.events.clone(), self.log.clone(), self.path.clone());
         let server = self.server_mut(id)?;
         server.capabilities = None;
-        let Some(program) = servers::find_program(&server.config.command) else {
+        let Some(program) = servers::find_program(&server.config.command, path.as_deref()) else {
             server.status = Status::NotFound;
             if let Some(log) = &log {
                 log.write(&server.config.name, "!!", "programma non trovato nel PATH");
@@ -263,6 +280,10 @@ impl Manager {
         };
         let mut command = tokio::process::Command::new(program);
         command.args(&server.config.args).current_dir(&server.root);
+        // The servers start programs too (cargo, node).
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
         let root_uri = uri::from_path(&server.root);
         let folder_name = server
             .root

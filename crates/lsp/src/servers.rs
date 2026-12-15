@@ -82,10 +82,10 @@ pub fn for_language(
     })
 }
 
-/// The program `command` as found in `PATH` (on Windows also with the
+/// The program `command` as found in `search`, or in our `PATH` (on Windows also with the
 /// extensions of `PATHEXT`: npm installs servers as `.cmd` scripts, which
 /// `Command` would not find by name).
-pub fn find_program(command: &str) -> Option<PathBuf> {
+pub fn find_program(command: &str, search: Option<&str>) -> Option<PathBuf> {
     let path = Path::new(command);
     if path.components().count() > 1 {
         return path.is_file().then(|| path.to_path_buf());
@@ -100,7 +100,7 @@ pub fn find_program(command: &str) -> Option<PathBuf> {
     } else {
         Vec::new()
     };
-    let dirs = std::env::var_os("PATH")?;
+    let dirs = search.map_or_else(|| std::env::var_os("PATH"), |p| Some(p.into()))?;
     for dir in std::env::split_paths(&dirs) {
         let candidate = dir.join(command);
         if !cfg!(windows) && candidate.is_file() {
@@ -146,9 +146,14 @@ mod tests {
 
     #[test]
     fn missing_programs_are_not_found() {
-        assert_eq!(find_program("programma-che-non-esiste-davvero"), None);
+        assert_eq!(find_program("programma-che-non-esiste-davvero", None), None);
         // The test binary itself, by path.
         let exe = std::env::current_exe().unwrap();
-        assert_eq!(find_program(exe.to_str().unwrap()), Some(exe));
+        assert_eq!(find_program(exe.to_str().unwrap(), None), Some(exe.clone()));
+        // By name, in a given path only.
+        let name = exe.file_name().unwrap().to_str().unwrap();
+        let dir = exe.parent().unwrap().to_str();
+        assert_eq!(find_program(name, None), None);
+        assert_eq!(find_program(name, dir), Some(exe.clone()));
     }
 }

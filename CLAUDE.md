@@ -89,6 +89,7 @@ crates/lsp   (editor-lsp) lsp-types 0.97, serde_json, tokio (runtime proprio)
   client.rs       Client: processo o stream, richieste con ID, risposte al server,
                   cancel, initialize, shutdown
   sync.rs         SyncOptions, content_changes (didChange), Versions (risposte vecchie)
+  shell_env.rs    PATH della shell di login (app avviata dal Finder)
   watch.rs        Watchers: registrazioni di didChangeWatchedFiles (globset)
   servers.rs      registro SERVERS (comando, linguaggi → languageId), find_program
   manager.rs      Manager: un server per linguaggio e radice, documenti aperti, stato
@@ -804,6 +805,11 @@ iced non permette.
 - Un server per (configurazione, radice del workspace), avviato al primo documento del
   linguaggio. `find_program` cerca nel PATH con PATHEXT (gli shim `.cmd` di npm); su
   Windows i server partono con `CREATE_NO_WINDOW`.
+- **PATH** (`shell_env.rs`): un'app aperta dal Finder ha solo
+  `/usr/bin:/bin:/usr/sbin:/sbin`. Su Unix, senza `TERM` (cioè non da un terminale),
+  all'avvio si chiede alla shell (`$SHELL -l -i -c … env`, al più 5 s, sul runtime
+  dell'LSP); `sync_lsp` non avvia server finché non risponde (`Lsp::waiting_path`).
+  Il risultato serve a trovare i server ed è il loro `PATH` (lanciano `cargo`, `node`).
 - Programma mancante → stato `NotFound` (nessun nuovo tentativo, l'editor funziona);
   crash → `Failed(messaggio)` con "Riavvia" nella barra di stato, che riapre tutti i
   documenti di quel server.

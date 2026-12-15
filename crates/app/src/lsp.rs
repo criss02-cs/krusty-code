@@ -13,8 +13,8 @@ use editor_core::workspace::find_root;
 use editor_core::{AppliedTxn, DocId};
 use editor_lsp::lsp_types::{InitializeResult, PublishDiagnosticsParams};
 use editor_lsp::manager::Start;
-use editor_lsp::uri;
 use editor_lsp::{Event, Manager, ServerEvent, ServerId, Status};
+use editor_lsp::{shell_env, uri};
 use editor_syntax::language;
 use iced::futures::Stream;
 use iced::{Subscription, Task};
@@ -38,6 +38,9 @@ pub struct Lsp {
     /// None if the runtime could not start: the editor works without LSP.
     manager: Option<Manager>,
     events: Events,
+    /// The shell was asked for the `PATH`: no server starts until it
+    /// answers.
+    waiting_path: bool,
     /// The path each document was attached with (to see "save as").
     paths: HashMap<DocId, Option<PathBuf>>,
     /// The last `window/showMessage` of a server.
@@ -79,6 +82,8 @@ pub enum Msg {
     /// Boxed: `InitializeResult` is large.
     Started(ServerId, Box<Result<InitializeResult, editor_lsp::Error>>),
     Restart(ServerId),
+    /// The `PATH` of the login shell, if it could be read.
+    ShellPath(Option<String>),
 }
 
 impl Lsp {
@@ -90,6 +95,7 @@ impl Lsp {
         Self {
             manager,
             events: Events(Arc::new(Mutex::new(receiver))),
+            waiting_path: false,
             paths: HashMap::new(),
             message: None,
             progress: HashMap::new(),
@@ -198,9 +204,24 @@ impl App {
         }
     }
 
+    /// At the start: started from the Finder the app has only the system's
+    /// `PATH`, so it asks the shell for the user's.
+    pub(crate) fn load_shell_path(&mut self) -> Task<Message> {
+        let Some(manager) = self.lsp.manager.as_ref().filter(|_| shell_env::needed()) else {
+            return Task::none();
+        };
+        self.lsp.waiting_path = true;
+        Task::perform(manager.shell_path(), |path| {
+            Message::Lsp(Msg::ShellPath(path))
+        })
+    }
+
     /// Attaches documents with a (new) file to their server, detaches the
     /// closed ones.
     pub(crate) fn sync_lsp(&mut self) -> Task<Message> {
+        if self.lsp.waiting_path {
+            return Task::none();
+        }
         let Some(manager) = &mut self.lsp.manager else {
             return Task::none();
         };
@@ -248,6 +269,14 @@ impl App {
             return Task::none();
         };
         match msg {
+            // The documents are attached by `sync_lsp`, after this message.
+            Msg::ShellPath(path) => {
+                self.lsp.waiting_path = false;
+                match path {
+                    Some(path) => manager.set_path(path),
+                    None => eprintln!("krustycode: PATH della shell non disponibile"),
+                }
+            }
             Msg::Started(server, result) => manager.initialized(server, *result),
             Msg::Restart(server) => {
                 if let Some(start) = manager.restart(server) {
