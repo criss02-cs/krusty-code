@@ -44,6 +44,12 @@ pub enum Modal {
         files: usize,
         replacement: String,
     },
+    /// The editor crashed: "Restore the last session?", with the number of
+    /// its unsaved documents.
+    Restore {
+        unsaved: usize,
+        report: Option<std::path::PathBuf>,
+    },
     /// A report with only OK (e.g. the files a rename changed).
     Info {
         title: String,
@@ -67,6 +73,7 @@ impl Modal {
             Self::ConfirmClose { .. }
             | Self::ConfirmDelete { .. }
             | Self::DiskConflict { .. }
+            | Self::Restore { .. }
             | Self::ConfirmReplace { .. } => Choice::Save,
             // Reloading can be undone, overwriting cannot.
             Self::SaveConflict { .. } => Choice::Discard,
@@ -139,6 +146,30 @@ impl Modal {
                     space::horizontal(),
                     action("Annulla", Choice::Dismiss, secondary),
                     action("Sostituisci", Choice::Save, button::primary),
+                ]
+                .spacing(8)
+                .into(),
+            ),
+            Self::Restore { unsaved, report } => (
+                "KrustyCode non si è chiuso bene",
+                {
+                    let mut text = match unsaved {
+                        0 => "Riaprire la sessione di prima?".to_owned(),
+                        1 => "Riaprire la sessione di prima, con un documento non salvato?"
+                            .to_owned(),
+                        n => {
+                            format!("Riaprire la sessione di prima, con {n} documenti non salvati?")
+                        }
+                    };
+                    if let Some(report) = report {
+                        text += &format!(" Il resoconto dell'errore è in {}", report.display());
+                    }
+                    text
+                },
+                row![
+                    action("Mettila da parte", Choice::Discard, secondary),
+                    space::horizontal(),
+                    action("Riapri", Choice::Save, button::primary),
                 ]
                 .spacing(8)
                 .into(),

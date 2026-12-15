@@ -11,6 +11,11 @@ fn file() -> Option<PathBuf> {
         .map(|d| d.data_local_dir().join("last_folder"))
 }
 
+/// Where the sessions and the copies of unsaved documents are.
+pub fn backup_dir() -> Option<PathBuf> {
+    file().map(|f| f.with_file_name("backup"))
+}
+
 /// The last folder opened, if it still exists.
 pub fn last_folder() -> Option<PathBuf> {
     read(&file()?)

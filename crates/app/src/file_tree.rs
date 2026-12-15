@@ -86,6 +86,27 @@ pub enum Mode {
     Git,
 }
 
+impl Mode {
+    const ALL: [(Self, &'static str); 3] = [
+        (Self::Files, "files"),
+        (Self::Search, "search"),
+        (Self::Git, "git"),
+    ];
+
+    /// Its name in the session.
+    pub fn id(self) -> &'static str {
+        Self::ALL.iter().find(|m| m.0 == self).map_or("", |m| m.1)
+    }
+
+    pub fn by_id(id: &str) -> Option<Self> {
+        Self::ALL.iter().find(|m| m.1 == id).map(|m| m.0)
+    }
+}
+
+pub fn clamp_width(width: f32) -> f32 {
+    width.clamp(MIN_WIDTH, MAX_WIDTH)
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
     Mode(Mode),
@@ -494,7 +515,7 @@ impl App {
             }
             Msg::Resize(x) => {
                 if sidebar.resizing {
-                    sidebar.width = x.clamp(MIN_WIDTH, MAX_WIDTH);
+                    sidebar.width = clamp_width(x);
                 }
                 Task::none()
             }

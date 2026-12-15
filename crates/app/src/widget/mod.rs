@@ -29,6 +29,7 @@ use iced::{
 
 use crate::diagnostics::{Diagnostic, Severity};
 use crate::keymap::{self, Action, Keymap};
+use crate::session::Scrolls;
 use crate::theme::{AppTheme, LINK, color};
 pub use layout::Font;
 use layout::{LineCache, LineLayout, TextStyle, lock_fonts};
@@ -140,6 +141,8 @@ pub struct EditorView<'a, Message> {
     link: Option<(usize, usize)>,
     /// Every match of the search, sorted, marked on the scrollbar.
     search_marks: &'a [(usize, usize)],
+    /// Where the scroll is kept for the session.
+    scrolls: Option<&'a Scrolls>,
 }
 
 impl<'a, Message> EditorView<'a, Message> {
@@ -181,6 +184,11 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn popups(mut self, popups: Vec<Popup<'a, Message>>) -> Self {
         self.popups = popups;
+        self
+    }
+
+    pub fn scrolls(mut self, scrolls: &'a Scrolls) -> Self {
+        self.scrolls = Some(scrolls);
         self
     }
 
@@ -232,6 +240,7 @@ pub fn editor_view<'a, Message>(
         chord_pending: false,
         link: None,
         search_marks: &[],
+        scrolls: None,
     }
 }
 
@@ -467,14 +476,19 @@ impl State {
     }
 
     /// Swaps the per-document view state when another document is shown.
-    fn show_doc(&mut self, id: DocId) {
+    /// `first`: the scroll (line, pixels) of a document never shown here.
+    fn show_doc(&mut self, id: DocId, first: Option<(f32, f32)>) {
         if self.doc_id == Some(id) {
             return;
         }
         if let Some(old) = self.doc_id {
             self.views.insert(old, (self.scroll, self.last_seen));
         }
-        (self.scroll, self.last_seen) = self.views.remove(&id).unwrap_or_default();
+        (self.scroll, self.last_seen) = self.views.remove(&id).unwrap_or_else(|| {
+            let line_height = self.style().map_or(0.0, |s| s.line_height);
+            let (line, x) = first.unwrap_or_default();
+            (Vector::new(x, line * line_height), None)
+        });
         self.doc_id = Some(id);
         self.is_dragging = false;
         self.preedit = None;
@@ -862,7 +876,8 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             *state.cache.borrow_mut() = LineCache::default();
         }
         // `layout` runs after every rebuild of the view, before `update` and `draw`.
-        state.show_doc(self.id);
+        let first = self.scrolls.and_then(|s| s.get(self.pane, self.id));
+        state.show_doc(self.id, first);
         Node::new(limits.max())
     }
 
@@ -898,6 +913,10 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             Event::Window(window::Event::RedrawRequested(now)) => {
                 state.now = *now;
                 let seen = (self.doc.revision(), self.selection().primary().head);
+                if state.last_seen.is_none() {
+                    // A scroll of the last session: the file may be shorter.
+                    state.clamp_scroll(self.doc, bounds);
+                }
                 if !self.active {
                     state.centered = self.center;
                     if let Some((revision, _)) = state.last_seen
@@ -917,6 +936,10 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     }
                     state.last_seen = Some(seen);
                     state.blink_start = *now;
+                }
+                if let Some(scrolls) = self.scrolls {
+                    let line = state.scroll.y / line_height;
+                    scrolls.set(self.pane, self.id, (line, state.scroll.x));
                 }
                 if state.is_focused && state.is_window_focused {
                     let elapsed = now.saturating_duration_since(state.blink_start).as_millis();

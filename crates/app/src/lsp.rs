@@ -346,6 +346,7 @@ impl App {
 
     /// Shuts the servers down, then quits.
     pub(crate) fn quit(&mut self) -> Task<Message> {
+        self.quitting = true;
         match &mut self.lsp.manager {
             Some(manager) => Task::future(manager.shutdown_all()).then(|()| iced::exit()),
             None => iced::exit(),

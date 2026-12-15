@@ -132,6 +132,23 @@ impl Terminals {
         }
     }
 
+    /// For the session: the panel, not the shells.
+    pub fn session(&self) -> editor_session::Terminal {
+        editor_session::Terminal {
+            visible: self.visible,
+            height: self.height,
+        }
+    }
+
+    /// A panel that was open gets a new shell; the keyboard stays where it is.
+    pub fn restore(&mut self, saved: &editor_session::Terminal) {
+        self.height = saved.height.max(MIN_HEIGHT);
+        if saved.visible && !self.visible {
+            self.visible = true;
+            self.starting = self.tabs.is_empty();
+        }
+    }
+
     pub fn focused(&self) -> bool {
         self.focused
     }

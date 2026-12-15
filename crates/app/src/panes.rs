@@ -4,7 +4,8 @@
 //! ogni pannello lo sa il `Workspace`.
 
 use editor_core::{Close, DocId, PaneId};
-use iced::widget::pane_grid::{self, Axis, Node, Pane};
+use editor_session::Layout;
+use iced::widget::pane_grid::{self, Axis, Configuration, Node, Pane};
 use iced::widget::{column, container, mouse_area, opaque, operation, space, stack};
 use iced::{Color, Element, Length, Task, mouse};
 
@@ -47,6 +48,36 @@ impl Panes {
             grid: pane_grid::State::new(first).0,
             drag: None,
         }
+    }
+
+    /// The panes of another session.
+    pub fn with_layout(layout: Configuration<PaneId>) -> Self {
+        Self {
+            grid: pane_grid::State::with_configuration(layout),
+            drag: None,
+        }
+    }
+
+    /// The tree of splits, each pane made by `pane`.
+    pub fn layout(&self, pane: &dyn Fn(PaneId) -> editor_session::Pane) -> Layout {
+        fn visit(
+            node: &Node,
+            grid: &pane_grid::State<PaneId>,
+            pane: &dyn Fn(PaneId) -> editor_session::Pane,
+        ) -> Layout {
+            match node {
+                Node::Split {
+                    axis, ratio, a, b, ..
+                } => Layout::Split {
+                    side_by_side: *axis == Axis::Vertical,
+                    ratio: *ratio,
+                    a: Box::new(visit(a, grid, pane)),
+                    b: Box::new(visit(b, grid, pane)),
+                },
+                Node::Pane(p) => Layout::Pane(grid.get(*p).map(|p| pane(*p)).unwrap_or_default()),
+            }
+        }
+        visit(self.grid.layout(), &self.grid, pane)
     }
 
     fn find(&self, id: PaneId) -> Option<Pane> {
@@ -267,6 +298,7 @@ impl App {
                 Vec::new()
             })
             .center(self.center)
+            .scrolls(&self.session.scrolls)
             .search(search.and_then(SearchBar::searcher))
             .search_marks(search.map_or(&[][..], |bar| bar.matches(doc)))
             .diagnostics(self.diagnostics.of(id))

@@ -102,6 +102,15 @@ impl Document {
         );
     }
 
+    /// The view `pane` had in the last session (the text may be shorter now).
+    pub(crate) fn restore_view(&mut self, pane: PaneId, selection: &Selection) {
+        let view = View {
+            selection: selection.clamp(self.rope().len_chars()),
+            tab_stops: None,
+        };
+        self.views.insert(pane, view);
+    }
+
     /// The document moved to another pane with its tab.
     pub(crate) fn move_view(&mut self, from: PaneId, to: PaneId) {
         if let Some(view) = self.views.remove(&from) {

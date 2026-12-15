@@ -910,6 +910,7 @@ dependencies = [
  "editor-git",
  "editor-lsp",
  "editor-project",
+ "editor-session",
  "editor-syntax",
  "editor-terminal",
  "iced",

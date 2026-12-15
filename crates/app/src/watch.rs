@@ -71,6 +71,14 @@ fn stream(events: &Events) -> impl Stream<Item = Message> + use<> {
     })
 }
 
+fn is_inside(event: &FsEvent, dir: &Path) -> bool {
+    match event {
+        FsEvent::Created(p) | FsEvent::Changed(p) | FsEvent::Removed(p) => p.starts_with(dir),
+        FsEvent::Renamed(from, to) => from.starts_with(dir) && to.starts_with(dir),
+        FsEvent::Git | FsEvent::Rescan => false,
+    }
+}
+
 impl App {
     /// Watches the root and the global configuration (again: after
     /// "open folder", or once the configuration folder exists).
@@ -83,12 +91,19 @@ impl App {
         self.watch.global = !extra.is_empty();
         let slot = Arc::downgrade(&self.watch.watcher);
         let root = self.ws.root().map(Path::to_path_buf);
+        // On macOS inside the configuration folder: we write there all the time.
+        let backups = editor_config::backup_dir();
         // Starting reads the whole root: seconds or minutes if it is huge.
         background::start("watcher", move || {
             let git_dirs = root.as_deref().map(editor_git::git_dirs);
             let git_dirs = git_dirs.unwrap_or_default();
-            let watcher = Watcher::new(root.as_deref(), &extra, &git_dirs, move |events| {
-                let _ = sender.unbounded_send(events);
+            let watcher = Watcher::new(root.as_deref(), &extra, &git_dirs, move |mut events| {
+                if let Some(backups) = &backups {
+                    events.retain(|e| !is_inside(e, backups));
+                }
+                if !events.is_empty() {
+                    let _ = sender.unbounded_send(events);
+                }
             });
             match watcher {
                 Ok(w) => {
@@ -191,7 +206,7 @@ impl App {
 
     /// The open documents at these paths (or inside these folders) compare
     /// themselves with the disk.
-    fn check_docs(&mut self, paths: &[PathBuf]) {
+    pub(crate) fn check_docs(&mut self, paths: &[PathBuf]) {
         let ids: Vec<DocId> = self
             .ws
             .ids()

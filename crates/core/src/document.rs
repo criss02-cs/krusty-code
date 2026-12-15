@@ -13,6 +13,7 @@ use crate::command::{Command, Completion};
 use crate::grapheme::{next_grapheme_boundary, prev_grapheme_boundary, visual_col};
 use crate::history::{EditKind, History};
 use crate::indent::{Prefs, Settings};
+use crate::line_ending::LineEnding;
 use crate::movement::{self, Movement};
 use crate::search::{SearchQuery, Searcher};
 use crate::selection::{Range, Selection};
@@ -84,6 +85,22 @@ impl Document {
         let mut doc = Buffer::open(path).map(Self::from_buffer)?;
         doc.settings = Settings::for_file(doc.buffer.path(), doc.rope(), &doc.prefs);
         Ok(doc)
+    }
+
+    /// A document from its backup copy: the changes are not saved, and no
+    /// undo brings back the file. `text` is as it was in memory; `disk` is
+    /// the [`Buffer::disk_hash`] of then.
+    pub fn recovered(
+        path: Option<PathBuf>,
+        text: &str,
+        line_ending: LineEnding,
+        disk: Option<u64>,
+    ) -> Self {
+        let mut doc = Self::from_buffer(Buffer::recovered(path, text, line_ending, disk));
+        doc.settings = Settings::for_file(doc.buffer.path(), doc.rope(), &doc.prefs);
+        // No entry has this id.
+        doc.saved_state = u64::MAX;
+        doc
     }
 
     /// The configured indentation: recomputes the settings with it.

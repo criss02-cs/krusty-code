@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use config::{Config, DEFAULT_THEME, Editor, Files, Ignored, Language, Lsp, Terminal};
-pub use last_folder::{last_folder, save_last_folder};
+pub use last_folder::{backup_dir, last_folder, save_last_folder};
 pub use load::{ConfigError, Loaded, from_sources, load};
 
 /// The application's name, for its folders (one place to rename it).

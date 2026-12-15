@@ -33,6 +33,7 @@ mod project_search;
 mod references;
 mod rename;
 mod search_bar;
+mod session;
 mod settings;
 mod signature;
 mod status_bar;
@@ -148,6 +149,9 @@ struct App {
     project_search: project_search::ProjectSearch,
     terminals: terminal::Terminals,
     git: git::Git,
+    session: session::Session,
+    /// Everything is saved and the servers are stopping: no more input.
+    quitting: bool,
 }
 
 /// What the overlay of the picker shows.
@@ -312,6 +316,8 @@ impl App {
             project_search: project_search::ProjectSearch::default(),
             terminals: terminal::Terminals::default(),
             git: git::Git::default(),
+            session: session::Session::default(),
+            quitting: false,
         }
     }
 
@@ -400,7 +406,7 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        if self.dialogs > 0 && Self::is_user_input(&message) {
+        if (self.dialogs > 0 || self.quitting) && Self::is_user_input(&message) {
             return Task::none();
         }
         let message = match message {
@@ -549,6 +555,8 @@ impl App {
             },
             Message::FolderPicked(path) => {
                 if let Some(path) = path {
+                    let same = |root: &Path| root.canonicalize().ok() == path.canonicalize().ok();
+                    let same = self.ws.root().is_some_and(same);
                     self.ws.set_root(path);
                     self.sidebar.tree = self.ws.root().map_or_else(Tree::empty, Tree::new);
                     self.remember_folder();
@@ -558,6 +566,9 @@ impl App {
                     self.load_settings();
                     // The picker lists the old root's files.
                     self.picker = None;
+                    if !same {
+                        self.session_folder_changed();
+                    }
                 }
                 operation::focus(widget::EDITOR_ID)
             }
@@ -601,6 +612,7 @@ impl App {
         }
         self.show_conflict();
         let parse = self.sync_docs();
+        self.sync_session();
         let completion = self.sync_completion();
         let signature = self.sync_signature();
         // Another document or a changed text: the match count must be redone.
@@ -1305,7 +1317,12 @@ impl App {
         Task::none()
     }
 
+    /// With the session safe on disk nothing is asked: the next start brings
+    /// the unsaved changes back.
     fn request_quit(&mut self) -> Task<Message> {
+        if self.closing.is_none() && self.flush_session() {
+            return self.quit();
+        }
         let pane = self.ws.pane();
         let queue = self.ws.ids().map(|id| (pane, id)).collect();
         self.request_close(queue, true)
@@ -1374,6 +1391,10 @@ impl App {
         let Some(modal) = self.modal.take() else {
             return Task::none();
         };
+        if let Modal::Restore { .. } = modal {
+            self.restore_choice(choice);
+            return operation::focus(widget::EDITOR_ID);
+        }
         if let Modal::DiskConflict { id, hash, .. } = modal {
             self.resolve_conflict(id, hash, choice == Choice::Save);
             return operation::focus(widget::EDITOR_ID);
@@ -1682,6 +1703,9 @@ fn main() -> ExitCode {
             // After the migration of the old configuration folder, which
             // must not find the new one already there (same folder on macOS).
             app.remember_folder();
+            if let Some(dir) = editor_config::backup_dir() {
+                app.start_session(dir);
+            }
             app.start_watcher();
             // The file given on the command line starts parsing right away.
             let task = Task::batch([

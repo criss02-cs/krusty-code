@@ -17,6 +17,21 @@ const MAX_RECENT: usize = 100;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DocId(u64);
 
+/// Not reused while the workspace lives: a key for what depends on it.
+impl From<DocId> for u64 {
+    fn from(id: DocId) -> Self {
+        id.0
+    }
+}
+
+/// A pane to restore: see [`Workspace::restore`].
+#[derive(Debug, Clone)]
+pub struct PaneTabs {
+    /// The index of each tab's document, and its selection.
+    pub tabs: Vec<(usize, Selection)>,
+    pub active: usize,
+}
+
 /// Esito di [`Workspace::close_tab`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Close {
@@ -156,6 +171,66 @@ impl Workspace {
         let id = self.add(doc);
         self.panes[self.focused].tabs.push(id);
         Ok(id)
+    }
+
+    /// Adds a document that comes from no file, in a new last tab.
+    pub fn add_background(&mut self, doc: Document) -> DocId {
+        let id = self.add(doc);
+        self.panes[self.focused].tabs.push(id);
+        id
+    }
+
+    /// Replaces every document and pane with those of another session.
+    /// Returns the new id of each pane, none for those left without tabs.
+    /// Without documents nothing changes.
+    pub fn restore(
+        &mut self,
+        docs: Vec<Document>,
+        panes: Vec<PaneTabs>,
+        focused: usize,
+    ) -> Vec<Option<PaneId>> {
+        if docs.is_empty() || panes.is_empty() {
+            return vec![None; panes.len()];
+        }
+        self.entries.clear();
+        let ids: Vec<DocId> = docs.into_iter().map(|doc| self.add(doc)).collect();
+        for e in self.entries.iter().rev() {
+            if let Some(path) = e.doc.buffer().path() {
+                let path = path.to_path_buf();
+                self.recent.retain(|p| *p != path);
+                self.recent.insert(0, path);
+            }
+        }
+        self.recent.truncate(MAX_RECENT);
+        self.panes.clear();
+        let mut new = Vec::with_capacity(panes.len());
+        for saved in panes {
+            let id = self.alloc_pane();
+            let mut tabs: Vec<DocId> = Vec::new();
+            for (i, selection) in &saved.tabs {
+                if let Some(&doc) = ids.get(*i)
+                    && !tabs.contains(&doc)
+                {
+                    tabs.push(doc);
+                    self.entries[*i].doc.restore_view(id, selection);
+                }
+            }
+            let active = saved.active.min(tabs.len().saturating_sub(1));
+            new.push((!tabs.is_empty()).then_some(id));
+            self.panes.push(Pane { id, tabs, active });
+        }
+        self.focused = focused.min(self.panes.len() - 1);
+        // Never a document that nobody shows.
+        for id in ids {
+            if self.panes.iter().all(|p| p.position(id).is_none()) {
+                let pane = &mut self.panes[self.focused];
+                pane.tabs.push(id);
+                new[self.focused] = Some(pane.id);
+            }
+        }
+        self.drop_empty_panes();
+        self.activate(self.active_id());
+        new
     }
 
     /// Opens a new empty buffer after the active tab and activates it.
@@ -894,5 +969,56 @@ mod tests {
         assert_eq!(ws.len(), 2);
         assert_eq!(ws.visible(), [b]);
         fs::remove_dir_all(&dir)
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+    use crate::{LineEnding, Range};
+
+    fn pane(tabs: &[(usize, usize)], active: usize) -> PaneTabs {
+        let tab = |&(doc, pos): &(usize, usize)| (doc, Selection::point(pos));
+        PaneTabs {
+            tabs: tabs.iter().map(tab).collect(),
+            active,
+        }
+    }
+
+    fn doc(text: &str) -> Document {
+        Document::recovered(None, text, LineEnding::Lf, None)
+    }
+
+    #[test]
+    fn a_session_replaces_documents_and_panes() {
+        let mut ws = Workspace::without_root();
+        let old = ws.active_id();
+        let panes = vec![pane(&[(0, 1), (1, 99)], 1), pane(&[(0, 2)], 0)];
+        let ids = ws.restore(vec![doc("aaa"), doc("bb")], panes, 1);
+        let ids: Vec<PaneId> = ids.into_iter().flatten().collect();
+        assert_eq!(ws.panes().collect::<Vec<_>>(), ids);
+        assert!(ws.get(old).is_none());
+        assert_eq!(ws.pane(), ids[1]);
+        assert_eq!(ws.selection().primary(), Range::point(2));
+        // The text is shorter than it was.
+        ws.focus_pane(ids[0]);
+        assert_eq!(ws.active_doc().rope(), "bb");
+        assert_eq!(ws.selection().primary(), Range::point(2));
+        assert!(ws.active_doc().is_modified());
+    }
+
+    #[test]
+    fn a_wrong_session_loses_no_document() {
+        let mut ws = Workspace::without_root();
+        // An empty pane, a document that does not exist, one nobody shows.
+        let panes = vec![pane(&[], 3), pane(&[(7, 0), (0, 0), (0, 0)], 9)];
+        let ids = ws.restore(vec![doc("a"), doc("b")], panes, 5);
+        assert_eq!(ids[0], None);
+        let tabs = ws.tabs(ids[1].unwrap());
+        assert_eq!(tabs.len(), 2);
+        // Nothing to restore.
+        let before = ws.active_id();
+        assert_eq!(ws.restore(Vec::new(), vec![pane(&[], 0)], 0), [None]);
+        assert_eq!(ws.active_id(), before);
     }
 }

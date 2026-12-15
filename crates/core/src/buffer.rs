@@ -76,6 +76,21 @@ impl Buffer {
         }
     }
 
+    /// `text` is taken as it is: it was in memory, not in a file.
+    pub(crate) fn recovered(
+        path: Option<PathBuf>,
+        text: &str,
+        line_ending: LineEnding,
+        disk: Option<u64>,
+    ) -> Self {
+        Self {
+            rope: Rope::from_str(text),
+            path,
+            line_ending,
+            disk,
+        }
+    }
+
     /// Opens `path`. A missing file yields an empty buffer bound to that path,
     /// so `editor new.txt` works like in most editors.
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
