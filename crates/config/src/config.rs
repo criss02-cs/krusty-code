@@ -18,6 +18,7 @@ pub struct Config {
     /// (`rust`, `typescript`, `tsx`...).
     pub languages: BTreeMap<String, Language>,
     pub files: Files,
+    pub terminal: Terminal,
     /// Command id → shortcuts, replacing the command's defaults.
     pub keys: BTreeMap<String, Bindings>,
 }
@@ -29,6 +30,7 @@ impl Default for Config {
             editor: Editor::default(),
             languages: BTreeMap::new(),
             files: Files::default(),
+            terminal: Terminal::default(),
             keys: BTreeMap::new(),
         }
     }
@@ -101,6 +103,32 @@ pub enum Ignored {
     Hide,
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Terminal {
+    /// None: the shell of the system.
+    pub shell: Option<String>,
+    pub args: Vec<String>,
+    #[serde(deserialize_with = "scrollback")]
+    pub scrollback: usize,
+    /// Ids of the commands whose shortcuts work in the terminal too,
+    /// instead of going to the shell.
+    pub app_keys: Vec<String>,
+}
+
+impl Default for Terminal {
+    fn default() -> Self {
+        Self {
+            shell: None,
+            args: Vec::new(),
+            scrollback: 10_000,
+            app_keys: ["terminal.toggle", "file.quick_open", "palette.open"]
+                .map(str::to_owned)
+                .to_vec(),
+        }
+    }
+}
+
 /// Languages formatted on save when nothing says otherwise.
 const FORMAT_ON_SAVE: &[&str] = &["rust"];
 
@@ -144,6 +172,17 @@ fn font_size<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     } else {
         Err(serde::de::Error::custom(format!(
             "font_size deve essere tra 6 e 72, non {size}"
+        )))
+    }
+}
+
+fn scrollback<'de, D: Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+    let lines = usize::deserialize(d)?;
+    if lines <= 100_000 {
+        Ok(lines)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "scrollback deve essere al più 100000, non {lines}"
         )))
     }
 }

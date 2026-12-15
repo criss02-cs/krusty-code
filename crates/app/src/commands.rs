@@ -48,6 +48,10 @@ pub enum Cmd {
     FocusPane1,
     FocusPane2,
     FocusPane3,
+    ToggleTerminal,
+    NewTerminal,
+    TerminalCopy,
+    TerminalPaste,
 }
 
 /// Where a command's keys are handled.
@@ -58,6 +62,8 @@ pub enum Scope {
     /// Only while the editor has the focus (fields keep their own keys,
     /// like Ctrl+C in the search field).
     Editor,
+    /// Only while the terminal has the focus.
+    Terminal,
 }
 
 pub struct Info {
@@ -100,6 +106,33 @@ const fn editor(
         keys,
     }
 }
+
+const fn terminal(
+    cmd: Cmd,
+    id: &'static str,
+    label: &'static str,
+    keys: &'static [&'static str],
+) -> Info {
+    Info {
+        cmd,
+        id,
+        label,
+        scope: Scope::Terminal,
+        keys,
+    }
+}
+
+/// In the terminal Ctrl+C belongs to the programs; Cmd+C does not.
+const TERMINAL_COPY: &[&str] = if cfg!(target_os = "macos") {
+    &["ctrl+shift+c", "cmd+c"]
+} else {
+    &["ctrl+shift+c"]
+};
+const TERMINAL_PASTE: &[&str] = if cfg!(target_os = "macos") {
+    &["ctrl+shift+v", "cmd+v"]
+} else {
+    &["ctrl+shift+v"]
+};
 
 /// History of positions: Alt+←/→, or on macOS (where Alt+arrows jump
 /// words) Ctrl+- / Ctrl+Shift+-.
@@ -211,6 +244,31 @@ pub static COMMANDS: &[Info] = &[
         "pane.focus_3",
         "Vista: vai al terzo pannello",
         &["mod+3"],
+    ),
+    // Many layouts (the Italian one) have no key for the backtick.
+    app(
+        Cmd::ToggleTerminal,
+        "terminal.toggle",
+        "Terminale: mostra/nascondi",
+        &["ctrl+`", "mod+j"],
+    ),
+    app(
+        Cmd::NewTerminal,
+        "terminal.new",
+        "Terminale: nuovo",
+        &["ctrl+shift+`"],
+    ),
+    terminal(
+        Cmd::TerminalCopy,
+        "terminal.copy",
+        "Terminale: copia",
+        TERMINAL_COPY,
+    ),
+    terminal(
+        Cmd::TerminalPaste,
+        "terminal.paste",
+        "Terminale: incolla",
+        TERMINAL_PASTE,
     ),
     app(Cmd::Find, "find", "Cerca", &["mod+f"]),
     app(Cmd::FindReplace, "find.replace", "Sostituisci", &["mod+h"]),

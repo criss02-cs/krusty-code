@@ -23,7 +23,7 @@ piccolo Zed/Lapce). Si lavora per milestone.
   watcher (ricarica, conflitti, file eliminati, `didChangeWatchedFiles`), ricerca e
   sostituzione nel progetto (Ctrl+Shift+F).
 - **M5b (in corso):** split (fatto): pannelli annidati con le loro tab, stesso documento
-  in più viste. Da fare: terminale integrato, integrazione git.
+  in più viste; terminale integrato (fatto). Da fare: integrazione git.
 - Da fare: code action, semantic tokens, inlay hint, debug (DAP).
 
 ## Comandi
@@ -113,6 +113,11 @@ crates/project (editor-project) ignore, notify-debouncer-full; nessuna dipendenz
                   file temporanei dei salvataggi)
   search.rs       ricerca nei file: overrides (include/escludi), search (ignore
                   parallelo + grep-searcher + Searcher del core), MAX_MATCHES
+crates/terminal (editor-terminal) portable-pty 0.9, alacritty_terminal 0.26; nessuna
+                           dipendenza di UI
+  lib.rs          Terminal: shell nel PTY, thread, avvisi (Notice), selezione, mouse
+  frame.rs        Frame: istantanea dello schermo con i colori risolti, Palette
+  keys.rs         tasti, mouse e incolla nel formato di xterm
 crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore, trash
   build.rs        su Windows icona e nome del prodotto nell'exe (winresource, rc.exe)
   assets/         icon.png (512), krustycode.ico (PNG 16..256), window.rgba (64×64
@@ -124,6 +129,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   palette.rs      command palette e scelta del tema (overlay del picker)
   tabs.rs         barra delle tab di un pannello
   panes.rs        split: griglia dei pannelli (pane_grid), focus, trascinamento tab
+  terminal.rs     pannello dei terminali: tab, avvio delle shell, focus, copia/incolla
   ui_test.rs      solo test: l'App vera senza finestra (eventi, focus, screenshot)
   watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
   project_search.rs  vista "Cerca" della barra laterale: risultati in streaming,
@@ -137,6 +143,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   theme.rs        AppTheme: palette di iced, colori di UI e diagnostiche, SyntaxTheme
   search_bar.rs   barra cerca/sostituisci (widget iced normali), conteggio asincrono
   widget/mod.rs   EditorView: widget custom (disegno, input, scroll, IME)
+  widget/terminal.rs TerminalView: disegno della griglia, tasti e mouse → TermEvent
   widget/layout.rs TextStyle (font, metriche, shaping colorato), LineLayout, LineCache
   lsp.rs          Lsp: Manager, eventi dei server, progress, messaggi; sync_lsp
   status_bar.rs   barra di stato (linguaggio, riga:col, server, conteggi, messaggio)
@@ -561,6 +568,37 @@ iced non permette.
 - Un editor non attivo non segue il cursore: resta sulle sue righe (`stay_on_lines`).
 - Tab trascinata: `Panes::drag`; un livello sopra ogni pannello riceve il mouse e colora
   la destinazione. Rilasciata altrove o Esc: niente.
+
+### Terminale (`crates/terminal`, `terminal.rs`, `widget/terminal.rs`)
+- Non si usa l'event loop di alacritty ma `portable-pty` con quattro thread per
+  terminale: lettura dal PTY → canale limitato → interprete (`vte` + `Term` dietro
+  `FairMutex`), scrittura, attesa della fine del processo.
+- **Frequenza limitata**: l'interprete manda alla UI al più un `Notice::Redraw` ogni 16 ms,
+  e il successivo solo dopo che la UI ha preso l'istantanea (`Terminal::frame`, che lo
+  risveglia con `Output::Taken`). Così l'output di `cat` non si accoda mai in iced e un
+  terminale nascosto, a cui nessuno chiede l'istantanea, non costa niente.
+- Gli avvisi arrivano con `Task::run` su un canale `futures`, come quelli dell'LSP.
+  `App::update` gestisce `Message::Term` **prima** di `sync_docs` e ritorna subito.
+- `Frame`: per riga, sfondi e tratti di testo dello stesso stile (ASCII insieme, ogni altro
+  carattere da solo nella sua cella, così un font di ripiego non sposta il resto). Linee e
+  blocchi (U+2500.., U+2580..) sono disegnati come quad: il glifo è più basso della cella e
+  lascerebbe fessure. Lo shaping è in cache per testo e stile, il colore no.
+- La shell parte quando il widget ha detto quante celle ci stanno (`TermEvent::Resize`):
+  ridimensionata appena partita ridisegnerebbe il prompt. Senza `[terminal] shell` è quella
+  di sistema come shell di login. La cartella è la radice del workspace.
+- **Tasti**: con il focus il widget cattura tutto, tranne i comandi di `[terminal] app_keys`
+  (id del registro) e quelli di ambito `Scope::Terminal` (Ctrl+Shift+C/V, su macOS anche
+  Cmd+C/V). `App::update` ignora i `Key` catturati mentre il terminale ha il focus. Su
+  macOS Option scrive i caratteri del layout (`[`, `{`, `@`), non è Meta; Option+←/→ sono
+  Esc b / Esc f.
+- Ctrl+` mostra il pannello, ci porta il focus, o lo nasconde se ce l'ha già. Seconda
+  scorciatoia Ctrl+J (Cmd+J): sul layout italiano il backtick non ha un tasto.
+- Mouse: ai programmi che lo chiedono (Shift seleziona comunque); rotella = cronologia, o
+  frecce nei programmi a schermo intero che non usano il mouse (`less`). Doppio/triplo
+  click = parola/riga. OSC 52 può scrivere negli appunti, mai leggerli.
+- La fine della shell chiude la tab (con un messaggio se il codice non è 0), l'ultima il
+  pannello. Chiudere una tab manda l'hangup ai suoi programmi, senza chiedere.
+- Colori: `[terminal]` nei temi (base e 16 ANSI).
 
 ### Highlighting nell'app
 - `App::syntaxes: HashMap<DocId, DocSyntax { path, syntax }>`. `sync_syntax` dopo
@@ -1029,7 +1067,8 @@ tastiera, focus, `Task`; i file di prova in un `TempDir`, mai `.rs`/`.py`/`.ts` 
 partire un server). Per guardare quello che disegna: `KRUSTY_SHOTS=<cartella> cargo test
 -p editor panes` scrive gli screenshot di `ui.shot(nome)` in RGBA grezzo
 (`<nome>.<larghezza>x<altezza>.rgba`). Usa il renderer software, non quello della GPU, e
-non esegue le `Subscription` (eventi LSP, file watcher).
+non esegue le `Subscription` (eventi LSP, file watcher). Il test `vim` (ignorato di default:
+`-- --ignored`) prova il terminale con un programma a schermo intero.
 
 ## Verificare a mano
 Per provare l'app `cargo run -p editor -- <file>`;
@@ -1098,6 +1137,10 @@ Da fare quando serve (non sono stub nel codice):
   (F4); i file fuori dalla radice e i buffer senza file non sono cercati; Esc in un
   campo della barra laterale torna all'editor ma chiude anche la barra di ricerca
   se è aperta.
+- Terminale: nessuna conferma chiudendo una tab o l'app con un programma in esecuzione;
+  niente link cliccabili, ricerca nella cronologia, doppie linee (`═`) senza fessure,
+  protocollo di tastiera kitty, immagini; le tab non scorrono se sono troppe. Su Windows
+  (ConPTY) e Linux mai provato. I terminali aperti non cambiano cartella con "Apri cartella".
 - Le selezioni che si toccano si uniscono: Ctrl+Shift+L su `a` in `aaaa` dà **una**
   selezione `0..4` (VS Code le terrebbe separate).
 - Ctrl+D è sempre esatto (maiuscole, non parola intera); non usa le opzioni della barra.

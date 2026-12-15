@@ -101,6 +101,28 @@ impl TextStyle {
         self.shape_colored(fonts, text, &[], None)
     }
 
+    /// Text of the terminal, without its color.
+    pub fn shape_styled(
+        &self,
+        fonts: &mut ct::FontSystem,
+        text: &str,
+        bold: bool,
+        italic: bool,
+    ) -> ct::Buffer {
+        let mut buffer = ct::Buffer::new(fonts, ct::Metrics::new(self.font_size, self.line_height));
+        buffer.set_wrap(fonts, ct::Wrap::None);
+        buffer.set_size(fonts, None, None);
+        let mut attrs = self.attrs();
+        if bold {
+            attrs = attrs.weight(ct::Weight::BOLD);
+        }
+        if italic {
+            attrs = attrs.style(ct::Style::Italic);
+        }
+        buffer.set_text(fonts, text, &attrs, ct::Shaping::Advanced, None);
+        buffer
+    }
+
     /// Shapes a line colored by `spans` (bytes of `text`). Colors do not
     /// change the glyph positions.
     pub fn shape_colored(

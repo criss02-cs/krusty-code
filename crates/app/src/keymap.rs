@@ -118,12 +118,15 @@ impl Keymap {
             }
         }
         // A configured shortcut wins over a default one with the same keys.
-        let configured: Vec<Binding> = overrides
-            .values()
-            .flat_map(|b| b.0.iter().cloned())
+        // Those of the terminal live on their own.
+        let in_terminal = |cmd: Cmd| info(cmd).scope == Scope::Terminal;
+        let configured: Vec<(bool, &Binding)> = overrides
+            .iter()
+            .filter_map(|(id, list)| Some((in_terminal(by_id(id)?.cmd), list)))
+            .flat_map(|(terminal, list)| list.0.iter().map(move |b| (terminal, b)))
             .collect();
         bindings.retain(|(b, cmd)| {
-            !configured.contains(b)
+            !configured.contains(&(in_terminal(*cmd), b))
                 || overrides
                     .get(info(*cmd).id)
                     .is_some_and(|o| o.0.contains(b))
@@ -165,7 +168,19 @@ impl Keymap {
 
     /// `chord` starts some shortcut: it is never text or an editing key.
     pub fn is_bound(&self, chord: &Chord) -> bool {
-        self.bindings.iter().any(|(b, _)| b.0[0] == *chord)
+        self.bindings
+            .iter()
+            .any(|(b, cmd)| b.0[0] == *chord && info(*cmd).scope != Scope::Terminal)
+    }
+
+    /// The command of `chord` while the terminal has the focus: its own
+    /// ones and those the configuration lets through (`app_keys`).
+    /// Everything else is for the shell.
+    pub fn terminal_command(&self, chord: &Chord, app_keys: &[Cmd]) -> Option<Cmd> {
+        self.bindings.iter().find_map(|(b, cmd)| {
+            let ours = info(*cmd).scope == Scope::Terminal || app_keys.contains(cmd);
+            (ours && b.0.len() == 1 && b.0[0] == *chord).then_some(*cmd)
+        })
     }
 
     /// The first shortcut of `cmd`, for menus and the palette.

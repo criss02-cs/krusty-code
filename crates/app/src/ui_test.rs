@@ -99,7 +99,7 @@ impl Ui {
         });
     }
 
-    fn send(&mut self, message: Message) {
+    pub fn send(&mut self, message: Message) {
         let task = self.app.update(message);
         self.spawn(task);
     }
@@ -142,11 +142,13 @@ impl Ui {
 
     /// Applies what the tasks have produced so far.
     pub fn settle(&mut self) {
+        let mut focus_moved = false;
         // The quick ones (focus) finish at once, but on another thread.
         while let Ok(action) = self.actions.1.recv_timeout(Duration::from_millis(15)) {
             match action {
                 Action::Output(message) => self.send(message),
                 Action::Widget(operation) => {
+                    focus_moved = true;
                     let mut current = Some(operation);
                     while let Some(mut operation) = current.take() {
                         self.with(|ui, renderer, _| ui.operate(renderer, operation.as_mut()));
@@ -157,6 +159,10 @@ impl Ui {
                 }
                 _ => {}
             }
+        }
+        if focus_moved {
+            // iced draws again after an operation.
+            self.frame();
         }
     }
 

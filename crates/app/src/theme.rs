@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use editor_config::theme::{self as config_theme, Diagnostics, Rgba, Ui};
+use editor_config::theme::{self as config_theme, Diagnostics, Rgba, Terminal, Ui};
 use editor_syntax::{Highlight, NAMES};
 use iced::advanced::graphics::text::cosmic_text as ct;
 use iced::theme::{Palette, palette};
@@ -21,6 +21,7 @@ pub struct AppTheme {
     pub iced: Theme,
     pub ui: Ui,
     pub diagnostics: Diagnostics,
+    pub terminal: Terminal,
     pub syntax: SyntaxTheme,
     /// Bumped at every change: the editor's cached layouts carry colors.
     pub generation: u64,
@@ -57,6 +58,7 @@ impl AppTheme {
             iced,
             ui,
             diagnostics: d,
+            terminal: theme.terminal,
             syntax: SyntaxTheme {
                 link: {
                     let Rgba([r, g, b, a]) = ui.link;
@@ -133,6 +135,28 @@ fn fallback() -> config_theme::Theme {
             warning: gray,
             info: gray,
             hint: gray,
+        },
+        terminal: Terminal {
+            background: ui.background,
+            foreground: ui.foreground,
+            cursor: gray,
+            selection: gray,
+            black: gray,
+            red: gray,
+            green: gray,
+            yellow: gray,
+            blue: gray,
+            magenta: gray,
+            cyan: gray,
+            white: gray,
+            bright_black: gray,
+            bright_red: gray,
+            bright_green: gray,
+            bright_yellow: gray,
+            bright_blue: gray,
+            bright_magenta: gray,
+            bright_cyan: gray,
+            bright_white: gray,
         },
     }
 }

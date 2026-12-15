@@ -32,6 +32,7 @@ mod status_bar;
 #[cfg(target_os = "macos")]
 mod swipe;
 mod tabs;
+mod terminal;
 mod theme;
 #[cfg(test)]
 mod ui_test;
@@ -132,6 +133,7 @@ struct App {
     link: link::Link,
     watch: watch::Watch,
     project_search: project_search::ProjectSearch,
+    terminals: terminal::Terminals,
 }
 
 /// What the overlay of the picker shows.
@@ -219,6 +221,7 @@ enum Message {
     Palette(palette::Msg),
     Tree(file_tree::Msg),
     ProjectSearch(project_search::Msg),
+    Term(terminal::Msg),
     /// Changes on disk (file watcher).
     Fs(Vec<editor_project::watcher::FsEvent>),
     /// The window's close button.
@@ -286,6 +289,7 @@ impl App {
             link: link::Link::default(),
             watch: watch::Watch::default(),
             project_search: project_search::ProjectSearch::default(),
+            terminals: terminal::Terminals::default(),
         }
     }
 
@@ -317,6 +321,14 @@ impl App {
             | Message::CloseWindow => true,
             Message::Tree(msg) => !matches!(msg, file_tree::Msg::Scrolled { .. }),
             Message::ProjectSearch(msg) => !matches!(msg, project_search::Msg::Results(..)),
+            Message::Term(msg) => match msg {
+                terminal::Msg::Event(event) => !matches!(
+                    event,
+                    widget::terminal::TermEvent::Resize(_) | widget::terminal::TermEvent::Focus(_)
+                ),
+                terminal::Msg::Notice(..) | terminal::Msg::EndResize => false,
+                _ => true,
+            },
             // A drag must end even under a dialog.
             Message::Pane(_)
             | Message::OpenPicked(_)
@@ -352,6 +364,12 @@ impl App {
             return Task::none();
         }
         let message = match message {
+            // For the shell: not a shortcut, not a key of the app.
+            Message::Key(_, event::Status::Captured)
+                if self.terminals.focused() && self.modal.is_none() =>
+            {
+                return Task::none();
+            }
             Message::Key(press, status) => match self.key(&press) {
                 Some(key) => Message::Global(key, status),
                 None => return Task::none(),
@@ -368,6 +386,11 @@ impl App {
                 Message::Global(Global::Escape, _) => self.update(Message::Modal(Choice::Dismiss)),
                 _ => Task::none(),
             };
+        }
+        // Documents do not change here, and the output of a program may come
+        // sixty times a second.
+        if let Message::Term(msg) = message {
+            return self.terminal_message(msg);
         }
         if matches!(
             message,
@@ -462,7 +485,7 @@ impl App {
                 self.fs_events(events);
                 Task::none()
             }
-            Message::Key(..) => Task::none(),
+            Message::Key(..) | Message::Term(_) => Task::none(),
             Message::CloseWindow => self.request_quit(),
             Message::OpenPicked(path) => match path {
                 Some(path) => self.open(path),
@@ -505,6 +528,10 @@ impl App {
             Message::Signature(msg) => self.signature_message(msg),
         };
         self.sync_panes();
+        if self.picker.is_none() {
+            // Closed by a choice that moved the keyboard by itself.
+            self.terminals.keep_focus();
+        }
         // Another tab: the tree shows its file.
         if self.ws.active_id() != before.0
             && self.sidebar.visible
@@ -753,7 +780,20 @@ impl App {
         ) {
             self.sidebar.focused = false;
         }
+        if matches!(cmd, Cmd::QuickOpen | Cmd::Palette | Cmd::ThemeSelect) {
+            self.terminals.lend_focus();
+        }
         match cmd {
+            Cmd::ToggleTerminal => self.toggle_terminal(),
+            Cmd::NewTerminal => self.new_terminal(),
+            Cmd::TerminalCopy => {
+                self.terminal_copy();
+                Task::none()
+            }
+            Cmd::TerminalPaste => {
+                self.terminal_paste();
+                Task::none()
+            }
             Cmd::ToggleSidebar => self.toggle_sidebar(),
             Cmd::ProjectSearch => self.open_project_search(),
             Cmd::ShowExplorer => {
@@ -908,7 +948,7 @@ impl App {
         };
         // Closed without going back to the previous theme.
         self.picker = None;
-        let focus = operation::focus(widget::EDITOR_ID);
+        let focus = self.terminals.take_back();
         match value {
             palette::Value::Cmd(cmd) => Task::batch([focus, self.run(cmd)]),
             palette::Value::Theme(name) => {
@@ -985,7 +1025,7 @@ impl App {
         {
             self.apply_theme(previous);
         }
-        operation::focus(widget::EDITOR_ID)
+        self.terminals.take_back()
     }
 
     fn open(&mut self, path: PathBuf) -> Task<Message> {
@@ -1282,7 +1322,8 @@ impl App {
 
     fn view(&self) -> Element<'_, Message> {
         let status = status_bar::view(self.status_info(), &self.theme).map(Message::Status);
-        let main = column![self.panes_view(), status];
+        let [term_splitter, terminal] = self.terminal_panel();
+        let main = column![self.panes_view(), term_splitter, terminal, status];
         // Always the same children: the editor keeps its state when the
         // panel is shown or hidden.
         let (side, splitter): (Element<'_, Message>, Element<'_, Message>) = if self.sidebar.visible
@@ -1308,6 +1349,8 @@ impl App {
         let main = iced::widget::row![side, splitter, main];
         let side_layer: Element<'_, Message> = if self.sidebar.resizing {
             file_tree::Sidebar::resize_layer().map(Message::Tree)
+        } else if let Some(layer) = self.terminal_resize_layer() {
+            layer
         } else if let Some(menu) = self.sidebar.menu_layer(&self.theme) {
             menu.map(Message::Tree)
         } else {

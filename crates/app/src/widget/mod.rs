@@ -2,6 +2,7 @@
 //! Non contiene logica di editing.
 
 mod layout;
+pub mod terminal;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

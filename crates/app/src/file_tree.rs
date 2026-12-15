@@ -38,7 +38,7 @@ pub fn set_cursor(p: Point) {
     CURSOR.store(bits, Ordering::Relaxed);
 }
 
-fn cursor() -> Point {
+pub fn cursor() -> Point {
     let bits = CURSOR.load(Ordering::Relaxed);
     #[allow(clippy::cast_possible_truncation)]
     Point::new(

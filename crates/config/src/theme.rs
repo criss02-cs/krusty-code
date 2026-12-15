@@ -1,6 +1,6 @@
 //! Temi in TOML: colori dell'interfaccia (`[ui]`), delle capture di
 //! tree-sitter (`[syntax]`) e delle gravità delle diagnostiche
-//! (`[diagnostics]`). Due temi integrati; quelli dell'utente stanno nella
+//! (`[diagnostics]`), i colori del terminale (`[terminal]`). Due temi integrati; quelli dell'utente stanno nella
 //! cartella `themes` della configurazione e possono partire da un altro
 //! (`inherits`, di default "Scuro"): le chiavi mancanti vengono da lì.
 
@@ -119,6 +119,39 @@ colors! {
     Diagnostics, PartialDiagnostics { error, warning, info, hint }
 }
 
+colors! {
+    /// Colors of the terminal: the 16 of the ANSI palette are in order.
+    Terminal, PartialTerminal {
+        background, foreground, cursor, selection,
+        black, red, green, yellow, blue, magenta, cyan, white,
+        bright_black, bright_red, bright_green, bright_yellow,
+        bright_blue, bright_magenta, bright_cyan, bright_white,
+    }
+}
+
+impl Terminal {
+    pub fn ansi(&self) -> [Rgba; 16] {
+        [
+            self.black,
+            self.red,
+            self.green,
+            self.yellow,
+            self.blue,
+            self.magenta,
+            self.cyan,
+            self.white,
+            self.bright_black,
+            self.bright_red,
+            self.bright_green,
+            self.bright_yellow,
+            self.bright_blue,
+            self.bright_magenta,
+            self.bright_cyan,
+            self.bright_white,
+        ]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Theme {
     pub name: String,
@@ -127,6 +160,7 @@ pub struct Theme {
     /// (`function.method` → `function`).
     pub syntax: BTreeMap<String, Rgba>,
     pub diagnostics: Diagnostics,
+    pub terminal: Terminal,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -137,6 +171,7 @@ struct ThemeFile {
     ui: PartialUi,
     syntax: BTreeMap<String, Rgba>,
     diagnostics: PartialDiagnostics,
+    terminal: PartialTerminal,
 }
 
 const DARK: &str = include_str!("../themes/dark.toml");
@@ -166,6 +201,10 @@ fn parse_complete(text: &str) -> Result<Theme, String> {
             .diagnostics
             .complete()
             .map_err(|f| format!("manca diagnostics.{f}"))?,
+        terminal: file
+            .terminal
+            .complete()
+            .map_err(|f| format!("manca terminal.{f}"))?,
         syntax: file.syntax,
     })
 }
@@ -197,6 +236,7 @@ pub fn parse(path: &Path, text: &str, themes: &[Theme]) -> Result<Theme, ConfigE
         ui: file.ui.over(&base.ui),
         syntax,
         diagnostics: file.diagnostics.over(&base.diagnostics),
+        terminal: file.terminal.over(&base.terminal),
     })
 }
 

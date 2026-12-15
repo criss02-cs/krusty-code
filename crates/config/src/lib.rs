@@ -12,7 +12,7 @@ pub mod theme;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub use config::{Config, DEFAULT_THEME, Editor, Files, Ignored, Language, Lsp};
+pub use config::{Config, DEFAULT_THEME, Editor, Files, Ignored, Language, Lsp, Terminal};
 pub use last_folder::{last_folder, save_last_folder};
 pub use load::{ConfigError, Loaded, from_sources, load};
 

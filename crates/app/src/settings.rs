@@ -46,6 +46,15 @@ pub const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` davanti a 
 # File ignorati da .gitignore nell'albero: "dim" (in grigio) o "hide".
 # ignored = "dim"
 
+[terminal]
+# La shell (di default quella di sistema) e i suoi argomenti.
+# shell = "/bin/zsh"
+# args = ["-l"]
+# Righe conservate sopra lo schermo.
+# scrollback = 10000
+# Comandi le cui scorciatoie valgono anche nel terminale: le altre vanno alla shell.
+# app_keys = ["terminal.toggle", "file.quick_open", "palette.open"]
+
 # Scorciatoie: per ogni id di comando una combinazione, un elenco, o "" per toglierla.
 # Gli id sono nella palette dei comandi (Ctrl+Shift+P).
 [keys]
@@ -150,8 +159,9 @@ impl App {
         self.settings.themes = themes;
         self.sidebar.tree.hide_ignored =
             self.settings.config.files.ignored == editor_config::Ignored::Hide;
-        let (keymap, key_errors) = Keymap::new(&self.settings.config.keys);
+        let (keymap, mut key_errors) = Keymap::new(&self.settings.config.keys);
         self.keymap = keymap;
+        key_errors.extend(self.terminals.set_app_keys(&self.settings.config.terminal));
         errors.extend(key_errors.into_iter().map(|message| ConfigError {
             path: PathBuf::new(),
             line: None,
@@ -190,6 +200,7 @@ impl App {
             return false;
         };
         self.theme = AppTheme::new(theme, self.theme.generation + 1);
+        self.terminals.set_theme(&self.theme);
         true
     }
 
