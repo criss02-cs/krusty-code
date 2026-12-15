@@ -421,6 +421,20 @@ impl Sidebar {
     }
 }
 
+/// `to` is `from` written with other capitals, on a file system that ignores
+/// them: both lead to one file, and the folder has no entry called `to`.
+fn is_same_entry(from: &Path, to: &Path) -> bool {
+    let same = matches!(
+        (from.canonicalize(), to.canonicalize()),
+        (Ok(a), Ok(b)) if a == b
+    );
+    let listed = || {
+        let mut entries = std::fs::read_dir(to.parent()?).ok()?;
+        Some(entries.any(|e| e.is_ok_and(|e| Some(e.file_name().as_os_str()) == to.file_name())))
+    };
+    same && listed() == Some(false)
+}
+
 impl App {
     pub(crate) fn tree_message(&mut self, msg: Msg) -> Task<Message> {
         let sidebar = &mut self.sidebar;
@@ -614,7 +628,7 @@ impl App {
     /// Renames on disk; open documents, the tree and the language servers
     /// follow.
     pub(crate) fn rename_file(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
-        if to.exists() {
+        if to.exists() && !is_same_entry(from, to) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 format!("{} esiste già", to.display()),

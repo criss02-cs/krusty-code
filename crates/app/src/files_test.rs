@@ -91,3 +91,22 @@ fn saving_does_not_overwrite_what_others_wrote() {
     assert_eq!(disk(), "xbase\n");
     assert!(ui.app.modal.is_none() && !ui.app.doc().is_modified());
 }
+
+#[test]
+fn renaming_changes_only_the_capitals() {
+    let (dir, path, mut ui) = open("capitals", "a.txt", "testo\n");
+    let other = dir.write("b.txt", "altro\n");
+    let upper = dir.0.join("A.txt");
+    ui.app.rename_file(&path, &upper).unwrap();
+    let mut names: Vec<_> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".txt"))
+        .collect();
+    names.sort();
+    assert_eq!(names, ["A.txt", "b.txt"]);
+    assert_eq!(ui.app.doc().buffer().path(), Some(upper.as_path()));
+    // Another file is never replaced.
+    assert!(ui.app.rename_file(&upper, &other).is_err());
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "altro\n");
+}
