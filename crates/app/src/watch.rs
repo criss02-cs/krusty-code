@@ -31,7 +31,9 @@ impl Hash for Events {
 }
 
 pub struct Watch {
-    watcher: Option<Watcher>,
+    /// Filled by the thread that starts the watcher. A new start replaces
+    /// the slot: a watcher that arrives late for the old one is dropped.
+    watcher: Arc<Mutex<Option<Watcher>>>,
     sender: UnboundedSender<Vec<FsEvent>>,
     events: Events,
     /// Whether the global configuration folder is watched (it may not
@@ -46,7 +48,7 @@ impl Default for Watch {
     fn default() -> Self {
         let (sender, receiver) = unbounded();
         Self {
-            watcher: None,
+            watcher: Arc::default(),
             sender,
             events: Events(Arc::new(Mutex::new(Some(receiver)))),
             global: false,
@@ -78,16 +80,26 @@ impl App {
         let extra: Vec<PathBuf> = global.iter().filter(|d| d.is_dir()).cloned().collect();
         let sender = self.watch.sender.clone();
         // The old one stops first (dropped).
-        self.watch.watcher = None;
-        match Watcher::new(self.ws.root(), &extra, move |events| {
-            let _ = sender.unbounded_send(events);
-        }) {
-            Ok(w) => {
-                self.watch.watcher = Some(w);
-                self.watch.global = !extra.is_empty();
+        self.watch.watcher = Arc::default();
+        self.watch.global = !extra.is_empty();
+        let slot = Arc::downgrade(&self.watch.watcher);
+        let root = self.ws.root().map(Path::to_path_buf);
+        // Starting reads the whole root: seconds or minutes if it is huge.
+        std::thread::spawn(move || {
+            let watcher = Watcher::new(root.as_deref(), &extra, move |events| {
+                let _ = sender.unbounded_send(events);
+            });
+            match watcher {
+                Ok(w) => {
+                    if let Some(slot) = slot.upgrade()
+                        && let Ok(mut slot) = slot.lock()
+                    {
+                        *slot = Some(w);
+                    }
+                }
+                Err(e) => eprintln!("krustycode: file watcher non disponibile: {e}"),
             }
-            Err(e) => eprintln!("krustycode: file watcher non disponibile: {e}"),
-        }
+        });
     }
 
     /// The configuration folder was just created: watch it too.

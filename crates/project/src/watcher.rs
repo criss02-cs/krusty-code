@@ -163,6 +163,8 @@ pub struct Watcher {
 
 impl Watcher {
     /// Without a `root` only the `extra` folders are watched.
+    /// Reads all the folders (on macOS and Windows), so it can be slow: not
+    /// for the UI thread. What changes meanwhile is reported at the end.
     /// `on_events` is called on the watcher's thread with each batch.
     pub fn new(
         root: Option<&Path>,
@@ -185,13 +187,15 @@ impl Watcher {
                 on_events(events);
             }
         })?;
-        if let Some(root) = root {
-            debouncer.watch(root, RecursiveMode::Recursive)?;
-        }
+        // The root last: on macOS each new folder restarts the stream of
+        // events, and those of a long scan of the root could be lost.
         for dir in extra {
             if dir.is_dir() {
                 debouncer.watch(dir, RecursiveMode::Recursive)?;
             }
+        }
+        if let Some(root) = root {
+            debouncer.watch(root, RecursiveMode::Recursive)?;
         }
         Ok(Self {
             _debouncer: debouncer,

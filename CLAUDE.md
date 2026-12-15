@@ -571,7 +571,10 @@ iced non permette.
 ### File watcher (`project/src/watcher.rs`, `core/src/document/disk.rs`, `app/src/watch.rs`)
 - `Watcher::new(radice, extra, callback)`: `notify-debouncer-full` (200 ms) sulla
   radice e sulla cartella della configurazione globale (se esiste: viene aggiunta
-  quando l'app la crea). Eventi semplificati in `FsEvent` (creato, cambiato,
+  quando l'app la crea). Parte in un thread (`App::start_watcher`): su macOS e
+  Windows legge tutta la radice, e una cartella enorme bloccava la finestra; le
+  modifiche fatte intanto arrivano alla fine. Cambiando cartella la scansione vecchia
+  non si può fermare: finisce e il suo watcher viene scartato. Eventi semplificati in `FsEvent` (creato, cambiato,
   eliminato, rinominato con i due percorsi, `Rescan` se se ne sono persi). Il
   `Filter` scarta `.git/`, i file ignorati (il `.gitignore` più profondo che ha
   un'opinione decide; un `.gitignore` cambiato si rilegge) e i nostri file
