@@ -356,6 +356,7 @@ impl App {
                         | git::Msg::Compare(..)
                         | git::Msg::Step { .. }
                         | git::Msg::Leave
+                        | git::Msg::MoreCommits
                 )
             }
             Message::Status(_) => true,

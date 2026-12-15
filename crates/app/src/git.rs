@@ -3,6 +3,8 @@
 //! calcolate in un thread; il popup di una modifica con "Ripristina"; il
 //! confronto affiancato con l'ultimo commit, aperto dall'elenco dei file.
 
+mod log;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,7 +15,7 @@ use editor_git::{Against, Head, Hunk, Snapshot, Status};
 use editor_syntax::{Syntax, language};
 use iced::futures::channel::oneshot;
 use iced::widget::{
-    Column, button, column, container, mouse_area, opaque, row, scrollable, space, text,
+    Column, button, column, container, mouse_area, opaque, row, rule, scrollable, space, text,
 };
 use iced::{Alignment, Color, Element, Font, Length, Task, Theme, mouse};
 
@@ -26,6 +28,8 @@ const SIZE: u32 = 13;
 const MAX_LINES: usize = 300;
 /// Files shown in the list, at most.
 const MAX_FILES: usize = 1000;
+/// Height of the list of the files, at most, above the commits.
+const FILES_HEIGHT: f32 = 280.0;
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -47,6 +51,10 @@ pub enum Msg {
     },
     /// From the comparison to the editor.
     Leave,
+    /// The commits were read (None: the reading failed).
+    Log(log::Key, Option<editor_git::Log>),
+    /// "Mostra altri", below the commits.
+    MoreCommits,
 }
 
 /// None: no highlighting for this language.
@@ -128,6 +136,7 @@ pub struct Git {
     pub compare: Option<Compare>,
     /// Bumped to bring the comparison on its change.
     centered: u64,
+    history: log::History,
 }
 
 impl Default for Git {
@@ -143,6 +152,7 @@ impl Default for Git {
             popup: None,
             compare: None,
             centered: 0,
+            history: log::History::default(),
         }
     }
 }
@@ -150,6 +160,7 @@ impl Default for Git {
 impl Git {
     pub fn folder_changed(&mut self) {
         self.snapshot = None;
+        self.history.clear();
         self.folder += 1;
         self.stale = true;
     }
@@ -188,9 +199,34 @@ impl Git {
         self.snapshot.as_ref().map_or(&[], Snapshot::changes)
     }
 
-    /// The sidebar's list of the changed files; `active` is the one in the
-    /// editor.
+    /// The sidebar: the changed files and, below, the commits. `active` is
+    /// the file in the editor.
     pub fn view<'a>(
+        &'a self,
+        root: &Path,
+        active: Option<&Path>,
+        theme: &AppTheme,
+    ) -> Element<'a, Msg> {
+        let files = self.files_view(root, active, theme);
+        if self.history.is_empty() {
+            return scrollable(files)
+                .height(Length::Fill)
+                .width(Length::Fill)
+                .into();
+        }
+        let commits = scrollable(self.history.view(theme))
+            .height(Length::Fill)
+            .width(Length::Fill);
+        column![
+            container(scrollable(files).width(Length::Fill)).max_height(FILES_HEIGHT),
+            rule::horizontal(1),
+            title("COMMIT", theme),
+            commits,
+        ]
+        .into()
+    }
+
+    fn files_view<'a>(
         &'a self,
         root: &Path,
         active: Option<&Path>,
@@ -208,8 +244,7 @@ impl Git {
             };
             return note(label.to_owned()).into();
         }
-        let mut rows =
-            Column::new().push(container(text("MODIFICHE").size(11).color(muted)).padding([6, 10]));
+        let mut rows = Column::new().push(title("MODIFICHE", theme));
         for (path, status) in files.iter().take(MAX_FILES) {
             let letter = match status {
                 Status::New => "N",
@@ -253,10 +288,7 @@ impl Git {
         if files.len() > MAX_FILES {
             rows = rows.push(note(format!("… altri {} file", files.len() - MAX_FILES)));
         }
-        scrollable(rows)
-            .height(Length::Fill)
-            .width(Length::Fill)
-            .into()
+        rows.into()
     }
 
     fn diff(&self, id: DocId, against: Against) -> Option<&Diff> {
@@ -291,6 +323,12 @@ impl Git {
     }
 }
 
+fn title<'a>(label: &'a str, theme: &AppTheme) -> Element<'a, Msg> {
+    container(text(label).size(11).color(color(theme.ui.muted)))
+        .padding([6, 10])
+        .into()
+}
+
 /// Runs `f` in a thread; `None` if it panics.
 fn background<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
@@ -318,7 +356,11 @@ impl App {
         {
             self.git.popup = None;
         }
-        let mut tasks = vec![self.sync_git_status(), self.sync_compare()];
+        let mut tasks = vec![
+            self.sync_git_status(),
+            self.sync_git_log(),
+            self.sync_compare(),
+        ];
         let compared = self.git.compare.as_ref().map(|c| c.doc);
         self.git.docs.retain(|(id, against), _| {
             self.ws.get(*id).is_some() && (*against == Against::Index || compared == Some(*id))
@@ -452,6 +494,8 @@ impl App {
             Msg::Close => self.git.popup = None,
             Msg::Revert => self.revert_change(),
             Msg::Open(path) => return self.open_change(&path),
+            Msg::Log(key, log) => self.log_read(key, log),
+            Msg::MoreCommits => self.more_commits(),
         }
         Task::none()
     }

@@ -6,6 +6,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 mod diff;
+mod log;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -17,6 +18,7 @@ use gix::status::tree_index::TrackRenames;
 use gix::status::{Item, UntrackedFiles};
 
 pub use diff::{Hunk, Kind, Revert, hunks, revert};
+pub use log::{Commit, Graph, Log, RefKind};
 
 /// Larger files have no reference text (and so no marks).
 const MAX_BASE: usize = 16 * 1024 * 1024;
@@ -488,6 +490,45 @@ mod tests {
         assert!(!repo.try_git(&["merge", "altro"]));
         assert_eq!(repo.read(&[]).status(&file), Some(Status::Conflict));
         assert_eq!(base(&file, Against::Index).as_deref(), Some("main\n"));
+    }
+
+    #[test]
+    fn the_log_knows_branches_and_what_was_pushed() {
+        let repo = Repo::new("log");
+        let log = |limit| Log::read(&repo.0, limit).unwrap().unwrap();
+        assert_eq!(log(9), Log::default());
+        for name in ["uno", "due", "tre"] {
+            repo.write(name, "x");
+            repo.git(&["add", "-A"]);
+            repo.git(&["commit", "-q", "-m", &format!("{name}\n\nAltro testo")]);
+        }
+        let row = |c: &Commit| (c.summary.clone(), c.local_only, c.refs.clone());
+        let main = (RefKind::Current, "main".to_owned());
+        // No remotes: nothing to push.
+        assert_eq!(
+            row(&log(9).commits[0]),
+            ("tre".into(), false, vec![main.clone()])
+        );
+        // As after a push of "due".
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
+        repo.git(&["tag", "-a", "v1", "-m", "v1", "HEAD~2"]);
+        let all = log(9);
+        assert!(!all.more);
+        let remote = (RefKind::Remote, "origin/main".to_owned());
+        let tag = (RefKind::Tag, "v1".to_owned());
+        assert_eq!(
+            all.commits.iter().map(row).collect::<Vec<_>>(),
+            [
+                ("tre".into(), true, vec![main]),
+                ("due".into(), false, vec![remote]),
+                ("uno".into(), false, vec![tag]),
+            ]
+        );
+        assert_eq!(all.commits[0].message, "tre\n\nAltro testo");
+        assert_eq!(all.commits[0].author, "t");
+        assert_eq!(all.commits[0].date.len(), "15/12/2026 20:19".len());
+        let some = log(2);
+        assert!(some.more && some.commits.len() == 2);
     }
 
     #[test]

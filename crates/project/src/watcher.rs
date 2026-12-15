@@ -17,6 +17,8 @@ use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, ne
 pub use notify_debouncer_full::notify::Error;
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
+/// Branches (the remote ones change with a push or fetch) and tags.
+const REFS: [&str; 3] = ["refs/heads", "refs/remotes", "refs/tags"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FsEvent {
@@ -82,7 +84,7 @@ impl Filter {
             if path.extension().is_some_and(|e| e == "lock") {
                 return false;
             }
-            inside.starts_with("refs/heads")
+            REFS.iter().any(|refs| inside.starts_with(refs))
                 || [
                     "HEAD",
                     "index",
@@ -252,9 +254,10 @@ impl Watcher {
             }
             // Not `objects`, which may be huge.
             debouncer.watch(dir, RecursiveMode::NonRecursive)?;
-            let heads = dir.join("refs/heads");
-            if heads.is_dir() {
-                debouncer.watch(heads, RecursiveMode::Recursive)?;
+            for refs in REFS.map(|refs| dir.join(refs)) {
+                if refs.is_dir() {
+                    debouncer.watch(refs, RecursiveMode::Recursive)?;
+                }
             }
         }
         if let Some(root) = root {
@@ -329,7 +332,13 @@ mod tests {
     fn the_state_of_git() {
         let root = Path::new("/repo/sub");
         let mut filter = Filter::new(root, &[PathBuf::from("/repo/.git")]);
-        for path in ["HEAD", "index", "refs/heads/a/b", "packed-refs"] {
+        for path in [
+            "HEAD",
+            "index",
+            "refs/heads/a/b",
+            "refs/remotes/o/a",
+            "packed-refs",
+        ] {
             assert!(filter.is_git_state(&Path::new("/repo/.git").join(path)));
             assert!(filter.is_git_state(&root.join(".git").join(path)));
         }

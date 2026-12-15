@@ -122,6 +122,7 @@ crates/terminal (editor-terminal) portable-pty 0.9, alacritty_terminal 0.26; nes
 crates/git   (editor-git) gix 0.91 (sola lettura), similar; nessuna dipendenza di UI
   lib.rs          Snapshot (branch, stato dei file), base (testo di riferimento), git_dirs
   diff.rs         Hunk: differenze per righe; revert
+  log.rs          Log: ultimi commit con branch, tag e colonne del grafo
 crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore, trash
   build.rs        su Windows icona e nome del prodotto nell'exe (winresource, rc.exe)
   assets/         icon.png (512), krustycode.ico (PNG 16..256), window.rgba (64×64
@@ -136,6 +137,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   terminal.rs     pannello dei terminali: tab, avvio delle shell, focus, copia/incolla
   ui_test.rs      solo test: l'App vera senza finestra (eventi, focus, screenshot)
   git.rs          stato del repository, modifiche dei documenti, popup "Ripristina"
+  git/log.rs      elenco dei commit nella vista GIT, con il grafo
   watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
   project_search.rs  vista "Cerca" della barra laterale: risultati in streaming,
                   anteprima della sostituzione, Sostituisci tutto
@@ -621,7 +623,7 @@ iced non permette.
   un altro alla fine. Il diff è tra base e **testo in memoria**; nell'attesa i segni vecchi
   seguono il testo con `Document::map_line`. ~10 ms su 100.000 righe, stato ~3 ms qui.
 - Si rilegge lo stato a ogni evento del watcher; la base quando arriva `FsEvent::Git`:
-  `HEAD`, `index`, `refs/heads/**`, `packed-refs`, `MERGE_HEAD`... (mai i `.lock`: git scrive
+  `HEAD`, `index`, `refs/{heads,remotes,tags}/**`, `packed-refs`, `MERGE_HEAD`... (mai i `.lock`: git scrive
   lì e poi rinomina). Se `.git` è fuori dalla radice (worktree, sottocartella) si osservano
   anche quelle cartelle, senza `objects`.
 - Gutter: barre (aggiunte, modificate) e triangolo (rimosse) sul bordo destro. Click →
@@ -633,6 +635,12 @@ iced non permette.
   dall'ultimo commit (`Snapshot::changes`; N nuovo, M modificato, E eliminato, ! conflitto),
   il loro numero nell'etichetta. Click = confronto affiancato (un file nuovo si apre e
   basta). Sola lettura: niente commit né staging.
+- **Commit** (`git/log.rs`), sotto le modifiche (al più 280 px, poi scorrono): quelli del
+  branch attuale e del remoto che segue, per data (gli ordinamenti topologici leggono prima
+  tutta la storia), 200 alla volta ("Mostra altri"). Letti solo con la vista aperta, di nuovo
+  quando cambia `(folder, commits, limite)`. Anello = HEAD, ↑ = in nessun branch remoto
+  (niente se non ci sono remoti), un'etichetta e `+n`; tooltip con messaggio, data e id.
+  `Lanes` assegna le colonne: ogni colonna aspetta un commit, il genitore di uno già visto.
 - **Confronto** (`widget/diff.rs`, `Git::compare`, uno alla volta): ultimo commit a sinistra
   (`Against::Head`; il gutter invece usa `Against::Index`), testo attuale a destra, righe
   allineate in `Block`, parte cambiata della riga più scura, scroll comune. La freccia
@@ -1186,6 +1194,7 @@ Da fare quando serve (non sono stub nel codice):
 - Git: stato e branch solo del repository che contiene la cartella aperta (non di quelli in
   sottocartelle); senza cartella, o per file di altri repository, la base si legge
   all'apertura e non segue i commit. I colori dei file seguono il disco, non le modifiche non salvate.
+  I commit non si aprono (né file né differenze di un commit passato); niente altri branch.
   Nel confronto non si scrive, non si seleziona e non si cerca; niente barra di scroll
   orizzontale (trackpad, Shift+rotella, ←/→). Un file con modifiche solo in staging non ha
   segni nel gutter. Niente filtri (`working-tree-encoding`, LFS).
