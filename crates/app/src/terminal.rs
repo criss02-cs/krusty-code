@@ -302,8 +302,7 @@ impl App {
             Notice::Exit(code) => {
                 if code != 0 {
                     let name = self.terminal_title(id);
-                    self.lsp.message =
-                        Some(format!("Terminale «{name}» terminato con codice {code}"));
+                    self.notice = Some(format!("Terminale «{name}» terminato con codice {code}"));
                 }
                 return self.terminals.close(id);
             }
@@ -411,7 +410,7 @@ impl App {
         if let Some(clipboard) = &mut self.clipboard
             && let Err(e) = clipboard.set_text(text)
         {
-            eprintln!("krustycode: appunti non disponibili: {e}");
+            self.notice = Some(format!("Appunti non disponibili: {e}"));
         }
     }
 
@@ -603,7 +602,7 @@ mod tests {
         ui.chord("d", Modifiers::CTRL);
         wait(&mut ui, "fine", |app| app.terminals.tabs.is_empty());
         assert!(!ui.app.terminals.visible);
-        assert!(ui.app.lsp.message.is_none());
+        assert!(ui.app.notice.is_none());
     }
 
     #[test]

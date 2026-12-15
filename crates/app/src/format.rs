@@ -67,7 +67,7 @@ impl App {
     pub(crate) fn format(&mut self) -> Task<Message> {
         let doc = self.ws.active_id();
         if !self.can_format(doc) {
-            self.lsp.message = Some("Formattazione non disponibile per questo file".into());
+            self.notice = Some("Formattazione non disponibile per questo file".into());
             return Task::none();
         }
         self.request_format(doc, false)
@@ -153,8 +153,8 @@ impl App {
         }
         match result {
             Some(Ok(edits)) => self.apply_format(pending, edits.unwrap_or_default()),
-            Some(Err(e)) => self.lsp.message = Some(format!("Formattazione: {e}")),
-            None => self.lsp.message = Some("Formattazione: il server non ha risposto".into()),
+            Some(Err(e)) => self.notice = Some(format!("Formattazione: {e}")),
+            None => self.notice = Some("Formattazione: il server non ha risposto".into()),
         }
         if pending.save {
             return self.save_now(pending.doc, false);

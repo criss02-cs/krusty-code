@@ -17,7 +17,7 @@ pub struct Info<'a> {
     pub server: Option<ServerStatus>,
     /// Errors and warnings in the workspace.
     pub counts: (usize, usize),
-    /// The last message of a server (`window/showMessage`).
+    /// See `App::notice`.
     pub message: Option<&'a str>,
 }
 

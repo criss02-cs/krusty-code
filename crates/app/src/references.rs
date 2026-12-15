@@ -29,7 +29,7 @@ impl App {
             .and_then(|c| c.references_provider.as_ref())
             .is_some_and(|p| !matches!(p, editor_lsp::lsp_types::OneOf::Left(false)));
         let Some((target, params)) = manager.position(doc, pos).filter(|_| supported) else {
-            self.lsp.message = Some("Riferimenti non disponibili per questo file".into());
+            self.notice = Some("Riferimenti non disponibili per questo file".into());
             return Task::none();
         };
         let (_, result) = target.client.request::<References>(ReferenceParams {
@@ -65,7 +65,7 @@ impl App {
         let locations = match result {
             Ok(locations) => locations.unwrap_or_default(),
             Err(e) => {
-                self.lsp.message = Some(format!("Riferimenti: {e}"));
+                self.notice = Some(format!("Riferimenti: {e}"));
                 return Task::none();
             }
         };
@@ -80,7 +80,7 @@ impl App {
             })
             .collect();
         if jumps.is_empty() {
-            self.lsp.message = Some("Nessun riferimento trovato".into());
+            self.notice = Some("Nessun riferimento trovato".into());
             return Task::none();
         }
         jumps.sort_by(|a, b| {

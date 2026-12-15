@@ -561,7 +561,7 @@ impl App {
                 if let Some(clipboard) = &mut self.clipboard
                     && let Err(e) = clipboard.set_text(text)
                 {
-                    eprintln!("krustycode: appunti non disponibili: {e}");
+                    self.notice = Some(format!("Appunti non disponibili: {e}"));
                 }
                 Task::none()
             }

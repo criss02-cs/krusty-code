@@ -43,8 +43,6 @@ pub struct Lsp {
     waiting_path: bool,
     /// The path each document was attached with (to see "save as").
     paths: HashMap<DocId, Option<PathBuf>>,
-    /// The last `window/showMessage` of a server.
-    pub message: Option<String>,
     /// Work in progress (`$/progress`) of each server, oldest first.
     progress: HashMap<ServerId, Vec<(String, Progress)>>,
 }
@@ -101,7 +99,6 @@ impl Lsp {
             events: Events(Arc::new(Mutex::new(receiver))),
             waiting_path: false,
             paths: HashMap::new(),
-            message: None,
             progress: HashMap::new(),
         }
     }
@@ -281,7 +278,12 @@ impl App {
                 self.lsp.waiting_path = false;
                 match path {
                     Some(path) => manager.set_path(path),
-                    None => eprintln!("krustycode: PATH della shell non disponibile"),
+                    None => {
+                        self.notice = Some(
+                            "PATH della shell non disponibile: qualche server potrebbe mancare"
+                                .to_owned(),
+                        );
+                    }
                 }
             }
             Msg::Started(server, process, result) => {
@@ -307,7 +309,7 @@ impl App {
                             let name = manager
                                 .server(server)
                                 .map_or("", |s| s.config.name.as_str());
-                            self.lsp.message = Some(format!("{name}: {text}"));
+                            self.notice = Some(format!("{name}: {text}"));
                         }
                     }
                     "$/progress" => self.lsp.progress(server, &params),

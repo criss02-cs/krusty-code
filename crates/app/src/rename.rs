@@ -87,7 +87,7 @@ impl App {
             .and_then(|c| c.rename_provider.as_ref());
         let prepare = match provider {
             None | Some(OneOf::Left(false)) => {
-                self.lsp.message = Some("Rinomina non disponibile per questo file".into());
+                self.notice = Some("Rinomina non disponibile per questo file".into());
                 return Task::none();
             }
             Some(OneOf::Left(true)) => false,
@@ -120,7 +120,7 @@ impl App {
         let Some(((start, end), placeholder)) =
             symbol.or_else(|| word_at(rope, pos).map(|r| (r, None)))
         else {
-            self.lsp.message = Some("Niente da rinominare qui".into());
+            self.notice = Some("Niente da rinominare qui".into());
             return Task::none();
         };
         let old = placeholder.unwrap_or_else(|| rope.slice(start..end).to_string());
@@ -164,11 +164,11 @@ impl App {
                 let response = match *result {
                     Ok(Some(response)) => response,
                     Ok(None) => {
-                        self.lsp.message = Some("Questo elemento non si può rinominare".into());
+                        self.notice = Some("Questo elemento non si può rinominare".into());
                         return Task::none();
                     }
                     Err(e) => {
-                        self.lsp.message = Some(format!("Rinomina: {e}"));
+                        self.notice = Some(format!("Rinomina: {e}"));
                         return Task::none();
                     }
                 };
@@ -200,8 +200,8 @@ impl App {
                 };
                 match *result {
                     Ok(Some(edit)) => self.apply_rename(&pending, edit),
-                    Ok(None) => self.lsp.message = Some("Rinomina: nessuna modifica".into()),
-                    Err(e) => self.lsp.message = Some(format!("Rinomina: {e}")),
+                    Ok(None) => self.notice = Some("Rinomina: nessuna modifica".into()),
+                    Err(e) => self.notice = Some(format!("Rinomina: {e}")),
                 }
                 Task::none()
             }
@@ -447,9 +447,9 @@ impl Summary {
     fn report(mut self, app: &mut App) {
         let edits: usize = self.files.iter().map(|f| f.1).sum();
         match self.files.as_slice() {
-            [] => app.lsp.message = Some("Rinomina: nessuna modifica".into()),
+            [] => app.notice = Some("Rinomina: nessuna modifica".into()),
             [(label, n, false)] => {
-                app.lsp.message = Some(format!("Rinominati {n} punti in {label}"));
+                app.notice = Some(format!("Rinominati {n} punti in {label}"));
             }
             _ => {
                 self.files.sort();

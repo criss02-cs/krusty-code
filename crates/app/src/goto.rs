@@ -65,7 +65,7 @@ impl App {
             .and_then(|s| s.capabilities.as_ref())
             .is_some_and(|c| c.definition_provider.is_some());
         let Some((target, params)) = manager.position(doc, pos).filter(|_| supported) else {
-            self.lsp.message = Some("Go-to-definition non disponibile per questo file".into());
+            self.notice = Some("Go-to-definition non disponibile per questo file".into());
             return Task::none();
         };
         let (_, result) = target
@@ -99,11 +99,11 @@ impl App {
         let response = match result {
             Ok(Some(response)) => response,
             Ok(None) => {
-                self.lsp.message = Some("Nessuna definizione trovata".into());
+                self.notice = Some("Nessuna definizione trovata".into());
                 return Task::none();
             }
             Err(e) => {
-                self.lsp.message = Some(format!("Go-to-definition: {e}"));
+                self.notice = Some(format!("Go-to-definition: {e}"));
                 return Task::none();
             }
         };
@@ -123,7 +123,7 @@ impl App {
         }
         match jumps.len() {
             0 => {
-                self.lsp.message = Some("Nessuna definizione trovata".into());
+                self.notice = Some("Nessuna definizione trovata".into());
                 Task::none()
             }
             1 => {

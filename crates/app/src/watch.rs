@@ -210,7 +210,10 @@ impl App {
                     self.watch.conflicts.push(id);
                 }
                 Ok(DiskChange::Unchanged | DiskChange::Reloaded | DiskChange::Deleted) => {}
-                Err(e) => eprintln!("krustycode: rilettura non riuscita: {e}"),
+                Err(e) => {
+                    let name = doc.buffer().display_name();
+                    self.notice = Some(format!("{name} è cambiato ma non si può rileggere: {e}"));
+                }
             }
         }
     }

@@ -141,12 +141,12 @@ impl App {
         match editor_config::migrate(self.ws.root()) {
             Ok(moved) if !moved.is_empty() => {
                 let list: Vec<_> = moved.iter().map(|p| p.display().to_string()).collect();
-                self.lsp.message = Some(format!("Configurazione spostata in {}", list.join(", ")));
+                self.notice = Some(format!("Configurazione spostata in {}", list.join(", ")));
                 // The tree may have been read before the move.
                 self.sidebar.tree.refresh_all();
             }
             Ok(_) => {}
-            Err(e) => eprintln!("krustycode: configurazione non spostata: {e}"),
+            Err(e) => self.notice = Some(format!("Configurazione non spostata: {e}")),
         }
         let loaded = editor_config::load_for(self.ws.root());
         let mut errors = self.settings.set(loaded);

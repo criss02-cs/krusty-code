@@ -95,6 +95,10 @@ struct App {
     /// System dialogs open. They are owned by the window but, being async
     /// (another thread), do not disable it: meanwhile input is ignored here.
     dialogs: usize,
+    /// The last message for the user, in the status bar until dismissed: the
+    /// outcome of a command, what a server says, a problem in the background.
+    /// What needs an answer, or must not be missed, is a [`Modal`].
+    notice: Option<String>,
     /// The in-app modal (close confirmation, error), when shown. Meanwhile
     /// the rest of the window ignores input.
     modal: Option<Modal>,
@@ -277,6 +281,7 @@ impl App {
             syntaxes: HashMap::new(),
             theme: AppTheme::dark(),
             dialogs: 0,
+            notice: None,
             modal: None,
             modals: VecDeque::new(),
             chord: None,
@@ -565,7 +570,7 @@ impl App {
                 self.lsp_message(lsp::Msg::Restart(id))
             }
             Message::Status(status_bar::Msg::DismissMessage) => {
-                self.lsp.message = None;
+                self.notice = None;
                 Task::none()
             }
             Message::Completion(msg) => self.completion_message(msg),
@@ -700,7 +705,7 @@ impl App {
 
     /// The answer to a command that needs a folder when none is open.
     fn no_folder(&mut self) -> Task<Message> {
-        self.lsp.message = Some("Nessuna cartella aperta: usa File → Apri cartella".to_owned());
+        self.notice = Some("Nessuna cartella aperta: usa File → Apri cartella".to_owned());
         Task::none()
     }
 
@@ -1211,7 +1216,7 @@ impl App {
         match clipboard.set_text(text) {
             Ok(()) => true,
             Err(e) => {
-                eprintln!("krustycode: appunti non disponibili: {e}");
+                self.notice = Some(format!("Appunti non disponibili: {e}"));
                 false
             }
         }
@@ -1540,7 +1545,7 @@ impl App {
             column,
             server: self.lsp.status(self.ws.active_id()),
             counts: self.diagnostics.counts(),
-            message: self.lsp.message.as_deref(),
+            message: self.notice.as_deref(),
         }
     }
 
