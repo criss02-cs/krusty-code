@@ -125,13 +125,52 @@ fn write_file(path: &Path, write: &impl Fn(&mut dyn Write) -> io::Result<()>) ->
 }
 
 /// Non-atomic fallback: truncates and rewrites the existing file, keeping its
-/// inode/identity, links and metadata.
+/// inode/identity, links and metadata. A copy of the old content stands next
+/// to it meanwhile: it is put back if writing fails, and a crash leaves it.
 fn write_in_place(
     path: &Path,
     write: &impl Fn(&mut dyn Write) -> io::Result<()>,
 ) -> io::Result<()> {
-    let file = OpenOptions::new().write(true).truncate(true).open(path)?;
-    finish(file, write)
+    let copy = safety_copy(path)?;
+    let truncate = || OpenOptions::new().write(true).truncate(true).open(path);
+    let Err(e) = truncate().and_then(|file| finish(file, write)) else {
+        let _ = fs::remove_file(&copy);
+        return Ok(());
+    };
+    let restored = File::open(&copy).and_then(|mut old| {
+        let mut file = truncate()?;
+        io::copy(&mut old, &mut file)?;
+        file.sync_all()
+    });
+    if restored.is_ok() {
+        let _ = fs::remove_file(&copy);
+        return Err(e);
+    }
+    Err(io::Error::new(
+        e.kind(),
+        format!("{e}. Il contenuto di prima è in {}", copy.display()),
+    ))
+}
+
+/// Copies `path` next to itself or, if the folder is not writable, in the
+/// temporary folder. Without a copy the file must not be touched.
+fn safety_copy(path: &Path) -> io::Result<PathBuf> {
+    let near = temp_path(path)?;
+    let far = near
+        .file_name()
+        .map(|name| std::env::temp_dir().join(name))
+        .unwrap_or_else(|| near.clone());
+    let copy = |to: &Path| {
+        fs::copy(path, to)
+            .and_then(|_| OpenOptions::new().write(true).open(to)?.sync_all())
+            .inspect_err(|_| {
+                let _ = fs::remove_file(to);
+            })
+    };
+    match copy(&near) {
+        Ok(()) => Ok(near),
+        Err(_) => copy(&far).map(|()| far),
+    }
 }
 
 fn finish(file: File, write: &impl Fn(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
@@ -220,6 +259,31 @@ mod tests {
     #[cfg(windows)]
     fn symlink(target: &Path, link: &Path) -> bool {
         std::os::windows::fs::symlink_file(target, link).is_ok()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_in_place_puts_the_old_content_back() {
+        let dir = TempDir::new("in-place");
+        let (a, b) = (dir.path("a.txt"), dir.path("b.txt"));
+        fs::write(&a, "originale").unwrap();
+        fs::hard_link(&a, &b).unwrap();
+        let failed = save(&a, |w| {
+            // More than the buffer: part of it reaches the file.
+            w.write_all(&[b'x'; 100_000])?;
+            Err(io::Error::other("disco pieno"))
+        });
+        assert_eq!(failed.unwrap_err().to_string(), "disco pieno");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "originale");
+        assert_eq!(dir.entries(), 2, "copy left behind");
+        // A folder where nothing can be created: the copy goes elsewhere.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m| fs::set_permissions(&dir.0, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555);
+        let saved = save_str(&a, "nuovo");
+        mode(0o755);
+        saved.unwrap();
+        assert_eq!(fs::read_to_string(&b).unwrap(), "nuovo");
     }
 
     #[test]
