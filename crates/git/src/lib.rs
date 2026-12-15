@@ -271,16 +271,24 @@ fn ignored(
     Ok(out)
 }
 
-/// The text the changes of `path` are measured from: what is in the index,
-/// or in HEAD if the index has none (a conflict). With `\n` line ends, like
+/// What the text of a file is compared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Against {
+    /// What is staged; the last commit if the index has none (a conflict).
+    Index,
+    /// The last commit.
+    Head,
+}
+
+/// The text the changes of `path` are measured from. With `\n` line ends, like
 /// the text of the editor. None: not tracked, or not a text.
-pub fn base(path: &Path) -> Option<String> {
+pub fn base(path: &Path, against: Against) -> Option<String> {
     let repo = discover(path.parent()?)?;
     let workdir = canonical(repo.workdir()?);
     let relative = relative(&workdir, path)?;
     let index = repo.index_or_empty().ok()?;
     let staged = index.entry_by_path_and_stage(relative.as_bstr(), Stage::Unconflicted);
-    let id = match staged {
+    let id = match staged.filter(|_| against == Against::Index) {
         Some(entry) => entry.id,
         None => {
             let tree = repo.head_tree().ok()?;
@@ -451,17 +459,19 @@ mod tests {
     fn the_base_is_the_index_then_the_head() {
         let repo = Repo::new("base");
         let file = repo.write("d/a.txt", "uno\r\ndue\r\n");
-        assert_eq!(base(&file), None, "not tracked");
+        assert_eq!(base(&file, Against::Index), None, "not tracked");
         repo.commit();
         repo.write("d/a.txt", "tre\n");
-        assert_eq!(base(&file).as_deref(), Some("uno\ndue\n"));
+        assert_eq!(base(&file, Against::Index).as_deref(), Some("uno\ndue\n"));
         repo.git(&["add", "-A"]);
-        assert_eq!(base(&file).as_deref(), Some("tre\n"));
+        assert_eq!(base(&file, Against::Index).as_deref(), Some("tre\n"));
+        let head = base(&file, Against::Head);
+        assert_eq!(head.as_deref(), Some("uno\ndue\n"));
         let binary = repo.0.join("bin");
         std::fs::write(&binary, [0xff, 0xfe, 0]).unwrap();
         repo.commit();
-        assert_eq!(base(&binary), None);
-        assert_eq!(base(&repo.0.join("non/esiste")), None);
+        assert_eq!(base(&binary, Against::Index), None);
+        assert_eq!(base(&repo.0.join("non/esiste"), Against::Index), None);
     }
 
     #[test]
@@ -477,7 +487,7 @@ mod tests {
         repo.commit();
         assert!(!repo.try_git(&["merge", "altro"]));
         assert_eq!(repo.read(&[]).status(&file), Some(Status::Conflict));
-        assert_eq!(base(&file).as_deref(), Some("main\n"));
+        assert_eq!(base(&file, Against::Index).as_deref(), Some("main\n"));
     }
 
     #[test]

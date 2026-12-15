@@ -348,7 +348,15 @@ impl App {
             | Message::References(..) => false,
             Message::Lsp(_) => false,
             Message::Git(msg) => {
-                matches!(msg, git::Msg::Revert | git::Msg::Close | git::Msg::Open(_))
+                matches!(
+                    msg,
+                    git::Msg::Revert
+                        | git::Msg::Close
+                        | git::Msg::Open(_)
+                        | git::Msg::Compare(..)
+                        | git::Msg::Step { .. }
+                        | git::Msg::Leave
+                )
             }
             Message::Status(_) => true,
             Message::Completion(msg) => matches!(msg, completion::Msg::Click(_)),
@@ -408,13 +416,14 @@ impl App {
         // Any key or click hides the popup.
         if matches!(message, Message::Edit(..) | Message::Global(..)) {
             self.hide_popup();
-            self.git.going_to = None;
             let was_open = self.git.popup.take().is_some();
             if was_open && matches!(message, Message::Global(Global::Escape, _)) {
                 return Task::none();
             }
         }
         let before = (self.ws.active_id(), self.doc().revision());
+        let compared = self.comparing(self.ws.pane());
+        let searching = self.search.is_some();
         let task = match message {
             Message::Pointer(pane, pointer) => self.pointer(pane, pointer),
             Message::Edit(pane, edit) => {
@@ -564,7 +573,16 @@ impl App {
             }
             _ => Task::none(),
         };
-        Task::batch([task, recount, parse, completion, signature])
+        // The comparison and the editor take each other's place: the keyboard
+        // follows, unless a field has just opened.
+        let opened =
+            self.picker.is_some() || self.rename_open() || (self.search.is_some() && !searching);
+        let focus = if self.comparing(self.ws.pane()) != compared && !opened {
+            operation::focus(widget::EDITOR_ID)
+        } else {
+            Task::none()
+        };
+        Task::batch([task, recount, parse, completion, signature, focus])
     }
 
     /// After every message: hands the changes of every document to its
@@ -749,6 +767,10 @@ impl App {
             Global::Escape if self.rename_open() => self.close_rename(),
             // Captured: the search field had the focus (it handles Esc).
             Global::Escape if status == event::Status::Captured => self.close_search(),
+            Global::Escape if self.comparing(self.ws.pane()).is_some() => {
+                self.git.compare = None;
+                Task::none()
+            }
             Global::Escape if self.completion_visible() => {
                 self.close_completion();
                 Task::none()
@@ -793,6 +815,20 @@ impl App {
             Cmd::Find | Cmd::FindReplace | Cmd::QuickOpen | Cmd::Palette | Cmd::ThemeSelect
         ) {
             self.sidebar.focused = false;
+        }
+        // They work on the text of the editor, not on the comparison.
+        if matches!(
+            cmd,
+            Cmd::Find
+                | Cmd::FindReplace
+                | Cmd::Rename
+                | Cmd::Hover
+                | Cmd::Complete
+                | Cmd::SignatureHelp
+                | Cmd::NextDiagnostic
+                | Cmd::PrevDiagnostic
+        ) {
+            self.git.compare = None;
         }
         if matches!(cmd, Cmd::QuickOpen | Cmd::Palette | Cmd::ThemeSelect) {
             self.terminals.lend_focus();
@@ -1055,6 +1091,7 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf) -> Task<Message> {
+        self.git.compare = None;
         match self.ws.open(&path) {
             Ok(_) => operation::focus(widget::EDITOR_ID),
             Err(e) => {

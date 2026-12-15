@@ -1,18 +1,24 @@
 //! Git nell'app: stato del repository della cartella aperta (branch, colori
 //! di albero e tab) e differenze dei documenti visibili rispetto all'indice,
-//! calcolate in un thread; il popup di una modifica con "Ripristina".
+//! calcolate in un thread; il popup di una modifica con "Ripristina"; il
+//! confronto affiancato con l'ultimo commit, aperto dall'elenco dei file.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use editor_core::{Command, DocId, Document};
-use editor_git::{Head, Hunk, Snapshot, Status};
+use editor_core::ropey::Rope;
+use editor_core::{Command, DocId, Document, PaneId, Range};
+use editor_git::{Against, Head, Hunk, Snapshot, Status};
+use editor_syntax::{Syntax, language};
 use iced::futures::channel::oneshot;
-use iced::widget::{Column, button, column, container, mouse_area, row, scrollable, space, text};
+use iced::widget::{
+    Column, button, column, container, mouse_area, opaque, row, scrollable, space, text,
+};
 use iced::{Alignment, Color, Element, Font, Length, Task, Theme, mouse};
 
 use crate::theme::{AppTheme, color};
+use crate::widget::diff::{DiffEvent, DiffView, Side};
 use crate::{App, Message, widget};
 
 const SIZE: u32 = 13;
@@ -26,12 +32,53 @@ pub enum Msg {
     /// The repository was read, for this generation of the folder (None: the
     /// reading failed).
     Status(u64, Option<Box<Option<Snapshot>>>),
-    Diff(DocId, Diff),
+    Diff(DocId, Against, Diff),
+    /// The highlighting of the last commit's text, for a comparison.
+    Parsed(DocId, u64, Highlighted),
     /// A click in the list of the changed files.
     Open(PathBuf),
     /// "Ripristina" in the popup.
     Revert,
     Close,
+    Compare(PaneId, DiffEvent),
+    /// The next or previous change of the comparison.
+    Step {
+        forward: bool,
+    },
+    /// From the comparison to the editor.
+    Leave,
+}
+
+/// None: no highlighting for this language.
+#[derive(Clone)]
+pub struct Highlighted(Option<Arc<Syntax>>);
+
+impl std::fmt::Debug for Highlighted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Highlighted")
+    }
+}
+
+/// The reference text, whole and by lines.
+#[derive(Debug)]
+struct Base {
+    text: String,
+    rope: Rope,
+}
+
+/// A document shown next to what it was in the last commit, in place of the
+/// editor.
+pub struct Compare {
+    pane: PaneId,
+    doc: DocId,
+    /// The change the view is on.
+    at: usize,
+    /// Revision and cursor last seen: a cursor that moves by itself is a
+    /// jump, for the editor.
+    seen: (u64, Range),
+    /// Highlighting of the old text, with the `commits` it is for.
+    syntax: Option<(u64, Option<Arc<Syntax>>)>,
+    parsing: bool,
 }
 
 /// The changes of a document, for the text at `revision`.
@@ -42,7 +89,9 @@ pub struct Diff {
     /// The generation of the reference text (see `Git::commits`).
     commits: u64,
     /// None: not tracked (or not a text, or no repository).
-    base: Option<Arc<str>>,
+    base: Option<Arc<Base>>,
+    /// The text compared.
+    text: Rope,
     hunks: Vec<Hunk>,
 }
 
@@ -74,10 +123,11 @@ pub struct Git {
     open: Vec<PathBuf>,
     /// Bumped when index or commits change: the reference texts too.
     commits: u64,
-    docs: HashMap<DocId, DocGit>,
+    docs: HashMap<(DocId, Against), DocGit>,
     pub popup: Option<Popup>,
-    /// Opened from the list: its first change is shown once it is known.
-    pub going_to: Option<DocId>,
+    pub compare: Option<Compare>,
+    /// Bumped to bring the comparison on its change.
+    centered: u64,
 }
 
 impl Default for Git {
@@ -91,7 +141,8 @@ impl Default for Git {
             commits: 0,
             docs: HashMap::new(),
             popup: None,
-            going_to: None,
+            compare: None,
+            centered: 0,
         }
     }
 }
@@ -208,10 +259,14 @@ impl Git {
             .into()
     }
 
+    fn diff(&self, id: DocId, against: Against) -> Option<&Diff> {
+        self.docs.get(&(id, against))?.last.as_ref()
+    }
+
     /// The marks of a document. While a new diff is computed, the last one
     /// moved with the text.
     pub fn changes(&self, id: DocId, doc: &Document) -> Vec<widget::Change> {
-        let Some(diff) = self.docs.get(&id).and_then(|d| d.last.as_ref()) else {
+        let Some(diff) = self.diff(id, Against::Index) else {
             return Vec::new();
         };
         let current = diff.revision == doc.revision();
@@ -263,10 +318,16 @@ impl App {
         {
             self.git.popup = None;
         }
-        let mut tasks = vec![self.sync_git_status()];
-        self.git.docs.retain(|id, _| self.ws.get(*id).is_some());
+        let mut tasks = vec![self.sync_git_status(), self.sync_compare()];
+        let compared = self.git.compare.as_ref().map(|c| c.doc);
+        self.git.docs.retain(|(id, against), _| {
+            self.ws.get(*id).is_some() && (*against == Against::Index || compared == Some(*id))
+        });
         for id in self.ws.visible() {
-            tasks.push(self.sync_git_diff(id));
+            tasks.push(self.sync_git_diff(id, Against::Index));
+            if compared == Some(id) {
+                tasks.push(self.sync_git_diff(id, Against::Head));
+            }
         }
         Task::batch(tasks)
     }
@@ -303,7 +364,7 @@ impl App {
         )
     }
 
-    fn sync_git_diff(&mut self, id: DocId) -> Task<Message> {
+    fn sync_git_diff(&mut self, id: DocId, against: Against) -> Task<Message> {
         let Some(doc) = self.ws.get(id) else {
             return Task::none();
         };
@@ -311,7 +372,7 @@ impl App {
             return Task::none();
         };
         let (revision, commits) = (doc.revision(), self.git.commits);
-        let entry = self.git.docs.entry(id).or_default();
+        let entry = self.git.docs.entry((id, against)).or_default();
         if entry.last.as_ref().is_some_and(|d| d.path != path) {
             entry.last = None;
         }
@@ -328,22 +389,27 @@ impl App {
             path: path.to_path_buf(),
             revision,
             commits,
+            text: rope.clone(),
             ..Diff::default()
         };
         let failed = diff.clone();
         background(
             move || {
-                let base = known.unwrap_or_else(|| editor_git::base(&diff.path).map(Into::into));
+                let base = known.unwrap_or_else(|| {
+                    let text = editor_git::base(&diff.path, against)?;
+                    let rope = Rope::from_str(&text);
+                    Some(Arc::new(Base { text, rope }))
+                });
                 let hunks = base
                     .as_deref()
-                    .map(|base| editor_git::hunks(base, &rope.to_string()));
+                    .map(|base| editor_git::hunks(&base.text, &rope.to_string()));
                 Diff {
                     base,
                     hunks: hunks.unwrap_or_default(),
                     ..diff
                 }
             },
-            move |diff| Msg::Diff(id, diff.unwrap_or_else(|| failed.clone())),
+            move |diff| Msg::Diff(id, against, diff.unwrap_or_else(|| failed.clone())),
         )
     }
 
@@ -358,13 +424,31 @@ impl App {
                     self.git.snapshot = *snapshot;
                 }
             }
-            Msg::Diff(id, diff) => {
-                if let Some(entry) = self.git.docs.get_mut(&id) {
+            Msg::Diff(id, against, diff) => {
+                if let Some(entry) = self.git.docs.get_mut(&(id, against)) {
                     entry.running = false;
                     entry.last = Some(diff);
                 }
-                self.arrive_at_change();
             }
+            Msg::Parsed(id, commits, Highlighted(syntax)) => {
+                if let Some(compare) = self.git.compare.as_mut().filter(|c| c.doc == id) {
+                    compare.parsing = false;
+                    compare.syntax = Some((commits, syntax));
+                }
+            }
+            Msg::Compare(pane, event) => return self.compare_event(pane, event),
+            Msg::Step { forward } => {
+                if let Some(compare) = &mut self.git.compare
+                    && let Some(entry) = self.git.docs.get(&(compare.doc, Against::Head))
+                    && let Some(n) = entry.last.as_ref().map(|d| d.hunks.len())
+                    && n > 0
+                {
+                    let at = compare.at.min(n - 1);
+                    compare.at = if forward { at + 1 } else { at + n - 1 } % n;
+                    self.git.centered += 1;
+                }
+            }
+            Msg::Leave => self.leave_compare(None),
             Msg::Close => self.git.popup = None,
             Msg::Revert => self.revert_change(),
             Msg::Open(path) => return self.open_change(&path),
@@ -372,8 +456,8 @@ impl App {
         Task::none()
     }
 
-    /// A file of the list, on its first change; again, on the next one. A
-    /// deleted file opens empty, with what it contained in the popup.
+    /// A file of the list: compared with the last commit, from its first
+    /// change. A new file has nothing to be compared with.
     fn open_change(&mut self, path: &Path) -> Task<Message> {
         if path.is_dir() {
             return Task::none();
@@ -384,44 +468,205 @@ impl App {
         if self.modal.is_some() {
             return task;
         }
-        let id = self.ws.active_id();
-        if id != before {
+        let doc = self.ws.active_id();
+        if doc != before {
             self.nav.push(from);
-            self.git.popup = None;
         }
-        self.git.going_to = Some(id);
-        self.arrive_at_change();
+        let snapshot = self.git.snapshot.as_ref();
+        if snapshot.and_then(|s| s.status(path)) != Some(Status::New) {
+            self.git.centered += 1;
+            self.git.compare = Some(Compare {
+                pane: self.ws.pane(),
+                doc,
+                at: 0,
+                seen: (self.doc().revision(), self.primary()),
+                syntax: None,
+                parsing: false,
+            });
+        }
         task
     }
 
-    fn arrive_at_change(&mut self) {
-        if self.git.going_to != Some(self.ws.active_id()) {
-            return;
+    /// The document compared in `pane`, if it is the one shown there.
+    pub(crate) fn comparing(&self, pane: PaneId) -> Option<DocId> {
+        let compare = self.git.compare.as_ref().filter(|c| c.pane == pane)?;
+        (self.ws.active_in(pane) == Some(compare.doc)).then_some(compare.doc)
+    }
+
+    /// Leaves the comparison if its tab was closed, or if something moved
+    /// the cursor (a jump): the editor must show it. Otherwise prepares the
+    /// highlighting of the text on the left.
+    fn sync_compare(&mut self) -> Task<Message> {
+        let Some(compare) = &mut self.git.compare else {
+            return Task::none();
+        };
+        let doc = self.ws.get(compare.doc);
+        let Some(doc) = doc.filter(|_| self.ws.tabs(compare.pane).contains(&compare.doc)) else {
+            self.git.compare = None;
+            return Task::none();
+        };
+        let now = (doc.revision(), doc.selection(compare.pane).primary());
+        if now.0 == compare.seen.0 && now.1 != compare.seen.1 {
+            self.git.compare = None;
+            return Task::none();
         }
-        let Some((_, hunks)) = self.current_diff() else {
+        compare.seen = now;
+        let id = compare.doc;
+        let diff = self.git.docs.get(&(id, Against::Head));
+        let Some(Diff {
+            path,
+            commits,
+            base: Some(base),
+            ..
+        }) = diff.and_then(|d| d.last.as_ref())
+        else {
+            return Task::none();
+        };
+        let done = compare.syntax.as_ref().is_some_and(|(c, _)| c == commits);
+        let Some(language) = language::for_path(path).filter(|_| !done && !compare.parsing) else {
+            return Task::none();
+        };
+        compare.parsing = true;
+        let (base, commits) = (base.rope.clone(), *commits);
+        background(
+            move || {
+                let mut syntax = Syntax::new(language)?;
+                syntax.parse(&base, None);
+                Some(Arc::new(syntax))
+            },
+            move |syntax| Msg::Parsed(id, commits, Highlighted(syntax.flatten())),
+        )
+    }
+
+    /// Puts the cursor on a line of the text compared, in the editor.
+    fn leave_compare(&mut self, line: Option<usize>) {
+        let Some(compare) = self.git.compare.take() else {
             return;
         };
-        let next = self.git.popup.as_ref().map_or(0, |p| p.index + 1);
-        let index = if next < hunks.len() { next } else { 0 };
-        let start = hunks.get(index).map(|h| h.new.start);
-        self.git.going_to = None;
-        // Nothing to show: the changes are all staged.
-        let Some(start) = start else {
+        let diff = self.git.docs.get(&(compare.doc, Against::Head));
+        let Some(diff) = diff.and_then(|d| d.last.as_ref()) else {
             return;
         };
-        let rope = self.doc().rope();
-        let line = start.min(rope.len_lines() - 1);
-        let pos = rope.line_to_char(line);
+        let line = line.or_else(|| diff.hunks.get(compare.at).map(|h| h.new.start));
+        let revision = diff.revision;
+        self.focus_pane(compare.pane);
+        let Some(line) = line else { return };
+        let doc = self.doc();
+        let line = doc.map_line(revision, line);
+        let pos = doc.rope().line_to_char(line);
         self.execute(Command::SetCursor { pos, extend: false });
         self.center += 1;
-        self.git.popup = None;
-        self.show_change(index, line);
+    }
+
+    fn compare_event(&mut self, pane: PaneId, event: DiffEvent) -> Task<Message> {
+        self.focus_pane(pane);
+        self.sidebar.focused = false;
+        match event {
+            DiffEvent::Focus => {}
+            DiffEvent::Run(cmd) => return self.run(cmd),
+            DiffEvent::Edit { line } => self.leave_compare(Some(line)),
+            DiffEvent::Revert { hunk } => self.revert_hunk(Against::Head, hunk),
+        }
+        Task::none()
+    }
+
+    /// The comparison that covers the editor of `pane`, or nothing.
+    pub(crate) fn compare_view(&self, pane: PaneId) -> Element<'_, Message> {
+        let (Some(id), Some(compare)) = (self.comparing(pane), &self.git.compare) else {
+            return space().into();
+        };
+        let ui = self.theme.ui;
+        let diff = self.git.docs.get(&(id, Against::Head));
+        let diff = diff.and_then(|d| d.last.as_ref());
+        let count = diff.map_or(0, |d| d.hunks.len());
+        let small = |s: String| text(s).size(SIZE - 1).wrapping(text::Wrapping::None);
+        let title = match diff {
+            None => "Confronto in corso…".to_owned(),
+            Some(d) if d.base.is_none() => "Niente da confrontare nell'ultimo commit".to_owned(),
+            Some(_) => match count {
+                0 => "Nessuna differenza dall'ultimo commit".to_owned(),
+                n => format!(
+                    "Ultimo commit → testo attuale    {} di {n}",
+                    compare.at.min(n - 1) + 1
+                ),
+            },
+        };
+        let tool = |label: &'static str, msg: Msg| {
+            button(small(label.to_owned()))
+                .padding([2, 8])
+                .style(button::text)
+                .on_press(Message::Git(msg))
+        };
+        let steps = (count > 1).then(|| {
+            row![
+                tool("↑", Msg::Step { forward: false }),
+                tool("↓", Msg::Step { forward: true })
+            ]
+        });
+        let header = row![
+            container(small(title).color(color(ui.muted)))
+                .width(Length::Fill)
+                .clip(true),
+            steps,
+            tool("Apri nell'editor", Msg::Leave),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+        let header = container(header)
+            .padding([2, 10])
+            .width(Length::Fill)
+            .style(move |_| container::background(color(ui.panel)));
+        let body: Element<'_, Message> = match diff {
+            Some(Diff {
+                base: Some(base),
+                text,
+                hunks,
+                revision,
+                commits,
+                ..
+            }) => {
+                let old = Side {
+                    text: &base.rope,
+                    syntax: compare
+                        .syntax
+                        .as_ref()
+                        .filter(|(c, _)| c == commits)
+                        .and_then(|(_, s)| s.as_deref()),
+                };
+                // The tree is the one of the current text.
+                let current = self.ws.get(id).is_some_and(|d| d.revision() == *revision);
+                let syntax = self.syntaxes.get(&id).filter(|_| current);
+                let new = Side {
+                    text,
+                    syntax: syntax.and_then(|s| s.syntax.as_ref()),
+                };
+                DiffView::new(
+                    old,
+                    new,
+                    hunks,
+                    &self.theme,
+                    &self.settings.font,
+                    move |e| Message::Git(Msg::Compare(pane, e)),
+                    (&self.keymap, self.chord.is_some()),
+                )
+                .active(pane == self.ws.pane())
+                .center(self.git.centered, compare.at)
+                .into()
+            }
+            _ => space().height(Length::Fill).into(),
+        };
+        let view = container(column![header, body])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| container::background(color(ui.background)));
+        // Nothing for the editor below.
+        opaque(view)
     }
 
     /// The diff of the active document, if it is for its current text.
-    fn current_diff(&self) -> Option<(&Arc<str>, &[Hunk])> {
-        let diff = self.git.docs.get(&self.ws.active_id())?.last.as_ref()?;
-        let base = diff.base.as_ref()?;
+    fn current_diff(&self, against: Against) -> Option<(&str, &[Hunk])> {
+        let diff = self.git.diff(self.ws.active_id(), against)?;
+        let base = diff.base.as_ref()?.text.as_str();
         (diff.revision == self.doc().revision()).then_some((base, &diff.hunks))
     }
 
@@ -434,7 +679,7 @@ impl App {
         let doc = self.doc();
         let rope = doc.rope();
         let Some((base, hunk)) = self
-            .current_diff()
+            .current_diff(Against::Index)
             .and_then(|(base, hunks)| Some((base, hunks.get(index)?)))
         else {
             return;
@@ -461,8 +706,14 @@ impl App {
         let Some(popup) = self.git.popup.take() else {
             return;
         };
-        let edit = self.current_diff().and_then(|(base, hunks)| {
-            let revert = editor_git::revert(base, hunks.get(popup.index)?);
+        if popup.doc == self.ws.active_id() {
+            self.revert_hunk(Against::Index, popup.index);
+        }
+    }
+
+    fn revert_hunk(&mut self, against: Against, index: usize) {
+        let edit = self.current_diff(against).and_then(|(base, hunks)| {
+            let revert = editor_git::revert(base, hunks.get(index)?);
             let rope = self.doc().rope();
             Some((
                 rope.line_to_char(revert.lines.start),
@@ -470,9 +721,7 @@ impl App {
                 revert.text,
             ))
         });
-        if let Some(edit) = edit
-            && popup.doc == self.ws.active_id()
-        {
+        if let Some(edit) = edit {
             self.execute(Command::ReplaceRanges(vec![edit]));
         }
     }
@@ -602,7 +851,7 @@ mod tests {
 
     fn kinds(app: &App) -> Vec<(std::ops::Range<usize>, Kind)> {
         let id = app.ws.active_id();
-        let ready = app.current_diff().is_some();
+        let ready = app.current_diff(Against::Index).is_some();
         let changes = app.git.changes(id, app.doc());
         let all = changes.into_iter().map(|c| (c.lines, c.kind));
         all.filter(|_| ready).collect()
@@ -675,7 +924,7 @@ mod tests {
                 ui.send(Message::Git(Msg::Revert));
             }
             ui.wait("ripristinata", |app| {
-                app.current_diff().is_some() && kinds(app).len() == left
+                app.current_diff(Against::Index).is_some() && kinds(app).len() == left
             });
         }
         assert_eq!(ui.app.doc().rope().to_string(), original);
@@ -700,28 +949,90 @@ mod tests {
         ui.chord("n", MOD);
         // Below the tabs and the title: a.txt, sub/b.txt, sub/nuovo/c.txt.
         let row = |i: f32| 62.0 + i * 23.0;
-        let index = |app: &App| app.git.popup.as_ref().map(|p| p.index);
+        let hunks = |app: &App| app.current_diff(Against::Head).map(|(_, h)| h.len());
+        let pane = ui.app.ws.pane();
         ui.click(60.0, row(0.0));
-        ui.wait("prima modifica", |app| index(app) == Some(0));
+        ui.wait("confronto", |app| hunks(app) == Some(2));
+        let id = ui.app.ws.active_id();
         assert_eq!(ui.app.doc().buffer().path(), Some(a.as_path()));
-        assert_eq!(ui.app.doc().rope().char_to_line(ui.app.primary().head), 19);
-        ui.shot("git-list");
-        // Again: the next one, then back to the first.
+        assert_eq!(ui.app.comparing(pane), Some(id));
+        ui.shot("git-compare");
+        // Read-only: the keyboard is not the editor's.
+        ui.type_text("x");
+        assert!(!ui.app.doc().is_modified());
+        // The arrow of the first change, then undo.
+        let before = ui.app.doc().rope().to_string();
+        ui.app.git.centered += 1;
+        ui.frame();
+        ui.send(Message::Git(Msg::Compare(
+            pane,
+            DiffEvent::Revert { hunk: 0 },
+        )));
+        ui.wait("ripristinata", |app| hunks(app) == Some(1));
+        assert!(ui.app.doc().rope().to_string().contains("riga 20\n"));
+        ui.chord("z", MOD);
+        ui.wait("annullato", |app| hunks(app) == Some(2));
+        assert_eq!(ui.app.doc().rope().to_string(), before);
+        assert_eq!(ui.app.comparing(pane), Some(id));
+        // The second change, opened in the editor, which has the keyboard.
+        ui.send(Message::Git(Msg::Step { forward: true }));
+        ui.send(Message::Git(Msg::Leave));
+        ui.settle();
+        assert_eq!(ui.app.comparing(pane), None);
+        assert_eq!(ui.app.doc().rope().char_to_line(ui.app.primary().head), 27);
+        ui.type_text("x");
+        assert!(ui.app.doc().rope().to_string().contains("xriga 29"));
+        ui.chord("z", MOD);
+        // Esc, and another tab.
         ui.click(60.0, row(0.0));
-        assert_eq!(index(&ui.app), Some(1));
+        ui.wait("di nuovo", |app| hunks(app) == Some(2));
+        ui.key(Named::Escape, Modifiers::empty());
+        assert_eq!(ui.app.comparing(pane), None);
+        ui.type_text("y");
+        assert!(ui.app.doc().is_modified());
+        ui.chord("z", MOD);
+        // A double click on a line edits it.
         ui.click(60.0, row(0.0));
-        assert_eq!(index(&ui.app), Some(0));
+        ui.wait("ancora", |app| hunks(app) == Some(2));
+        ui.click(800.0, 100.0);
+        ui.press();
+        ui.release();
+        assert_eq!(ui.app.comparing(pane), None);
         // Deleted: what it contained.
         ui.click(60.0, row(1.0));
-        ui.wait("eliminato", |app| {
-            let popup = app.git.popup.as_ref();
-            popup.is_some_and(|p| p.old == ["b"] && p.new.is_empty())
-        });
+        ui.wait("eliminato", |app| hunks(app) == Some(1));
+        assert_eq!(ui.app.doc().rope().len_chars(), 0);
         ui.shot("git-deleted");
         // New: just open.
         ui.click(60.0, row(2.0));
         ui.wait("nuovo", |app| app.doc().rope() == "c\n");
-        assert!(ui.app.git.popup.is_none());
+        assert_eq!(ui.app.comparing(pane), None);
+    }
+
+    #[test]
+    fn the_comparison_is_colored_and_aligned() {
+        let (dir, mut ui) = repo("git-compare");
+        let old = "# Prova\n[a]\nnome = \"uno\"\nvecchia = 1\n\n[b]\nfine = true";
+        let path = dir.write("c.toml", old);
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "c"]);
+        let new = "# Prova\n[a]\nnome = \"due\"\n\n[b]\nfine = true\n\naltro = 2";
+        dir.write("c.toml", new);
+        // Also staged: the comparison is with the commit.
+        git(&dir, &["add", "-A"]);
+        ui.send(Message::Fs(vec![FsEvent::Git]));
+        ui.wait("elenco", |app| app.git.files().len() == 1);
+        ui.send(Message::Git(Msg::Open(path)));
+        let colored = |app: &App| {
+            let syntax = app.git.compare.as_ref().and_then(|c| c.syntax.as_ref());
+            syntax.is_some_and(|(_, s)| s.is_some())
+        };
+        ui.wait("colori", colored);
+        assert_eq!(ui.app.current_diff(Against::Head).unwrap().1.len(), 2);
+        ui.shot("git-toml");
+        ui.chord("\\", MOD);
+        ui.frame();
+        ui.shot("git-compare-split");
     }
 
     #[test]
@@ -753,7 +1064,7 @@ mod tests {
         git(&dir, &["add", "-A"]);
         ui.send(Message::Fs(vec![FsEvent::Git]));
         ui.wait("indice", |app| {
-            app.current_diff().is_some() && kinds(app).is_empty()
+            app.current_diff(Against::Index).is_some() && kinds(app).is_empty()
         });
         assert_eq!(colors(&ui.app), expected);
 

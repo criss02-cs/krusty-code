@@ -148,6 +148,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   theme.rs        AppTheme: palette di iced, colori di UI e diagnostiche, SyntaxTheme
   search_bar.rs   barra cerca/sostituisci (widget iced normali), conteggio asincrono
   widget/mod.rs   EditorView: widget custom (disegno, input, scroll, IME)
+  widget/diff.rs  DiffView: due testi affiancati in sola lettura (confronto di git)
   widget/terminal.rs TerminalView: disegno della griglia, tasti e mouse → TermEvent
   widget/layout.rs TextStyle (font, metriche, shaping colorato), LineLayout, LineCache
   lsp.rs          Lsp: Manager, eventi dei server, progress, messaggi; sync_lsp
@@ -630,9 +631,16 @@ iced non permette.
 
 - Vista **GIT** della barra laterale (Ctrl+Shift+G, `view.git`; `Git::view`): i file diversi
   dall'ultimo commit (`Snapshot::changes`; N nuovo, M modificato, E eliminato, ! conflitto),
-  il loro numero nell'etichetta. Click = apre il file sulla prima modifica con il popup
-  (`going_to`: aspetta il diff), di nuovo = la successiva; un file eliminato si apre vuoto,
-  con il contenuto di prima nel popup. Sola lettura: niente commit né staging.
+  il loro numero nell'etichetta. Click = confronto affiancato (un file nuovo si apre e
+  basta). Sola lettura: niente commit né staging.
+- **Confronto** (`widget/diff.rs`, `Git::compare`, uno alla volta): ultimo commit a sinistra
+  (`Against::Head`; il gutter invece usa `Against::Index`), testo attuale a destra, righe
+  allineate in `Block`, parte cambiata della riga più scura, scroll comune. La freccia
+  rimette il testo del commit (un undo), ↑/↓ passano tra le modifiche; doppio click, "Apri
+  nell'editor" o Esc tornano all'editor. Sta in uno `stack` **sopra** l'editor, che così
+  conserva lo stato, e prende `EDITOR_ID`: chi ridà il focus all'editor lo dà al confronto.
+  Si chiude anche quando un salto sposta il cursore (`sync_compare`). `Diff` tiene il testo
+  con cui è stato calcolato, quindi righe e modifiche sono sempre coerenti.
 
 ### Highlighting nell'app
 - `App::syntaxes: HashMap<DocId, DocSyntax { path, syntax }>`. `sync_syntax` dopo
@@ -1178,8 +1186,9 @@ Da fare quando serve (non sono stub nel codice):
 - Git: stato e branch solo del repository che contiene la cartella aperta (non di quelli in
   sottocartelle); senza cartella, o per file di altri repository, la base si legge
   all'apertura e non segue i commit. I colori dei file seguono il disco, non le modifiche non salvate.
-  Un file con modifiche solo in staging è nell'elenco ma senza segni. Niente comando da
-  tastiera per passare tra le modifiche, niente filtri (`working-tree-encoding`, LFS).
+  Nel confronto non si scrive, non si seleziona e non si cerca; niente barra di scroll
+  orizzontale (trackpad, Shift+rotella, ←/→). Un file con modifiche solo in staging non ha
+  segni nel gutter. Niente filtri (`working-tree-encoding`, LFS).
   Su Windows e Linux mai provato.
 - Le selezioni che si toccano si uniscono: Ctrl+Shift+L su `a` in `aaaa` dà **una**
   selezione `0..4` (VS Code le terrebbe separate).

@@ -656,6 +656,7 @@ impl App {
 
     /// Opens `path` in a tab without moving the keyboard to the editor.
     fn open_file(&mut self, path: &Path) {
+        self.git.compare = None;
         if let Err(e) = self.ws.open(path) {
             self.modal = Some(Modal::Error {
                 title: "Impossibile aprire il file".to_owned(),

@@ -1,6 +1,7 @@
 //! Widget editor: disegna un `Document` e traduce gli input in comandi.
 //! Non contiene logica di editing.
 
+pub mod diff;
 mod layout;
 pub mod terminal;
 

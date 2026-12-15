@@ -235,7 +235,15 @@ impl App {
             }
             _ => space().into(),
         };
-        stack![column![tabs, bar, self.editor(pane, focused)], layer].into()
+        stack![
+            column![
+                tabs,
+                bar,
+                stack![self.editor(pane, focused), self.compare_view(pane)]
+            ],
+            layer
+        ]
+        .into()
     }
 
     fn editor(&self, pane: PaneId, focused: bool) -> Element<'_, Message> {
@@ -247,11 +255,17 @@ impl App {
         };
         let syntax = self.syntaxes.get(&id).and_then(|s| s.syntax.as_ref());
         let search = self.search.as_ref().filter(|_| focused);
+        // Covered by the comparison, which has the keyboard.
+        let comparing = self.comparing(pane).is_some();
         widget::editor_view(id, doc, pane, &self.theme, move |e| Message::Edit(pane, e))
             .on_pointer(move |p| Message::Pointer(pane, p))
-            .active(focused)
+            .active(focused && !comparing)
             .link(self.link_range().filter(|_| focused))
-            .popups(if focused { self.popups() } else { Vec::new() })
+            .popups(if focused && !comparing {
+                self.popups()
+            } else {
+                Vec::new()
+            })
             .center(self.center)
             .search(search.and_then(SearchBar::searcher))
             .search_marks(search.map_or(&[][..], |bar| bar.matches(doc)))
