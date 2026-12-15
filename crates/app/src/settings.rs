@@ -211,15 +211,7 @@ impl App {
         let Some(path) = editor_config::global_file() else {
             return;
         };
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| EXAMPLE.to_owned());
-        let result = set_theme(&text, name)
-            .map_err(|e| e.to_string())
-            .and_then(|text| {
-                path.parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|()| std::fs::write(&path, text))
-                    .map_err(|e| e.to_string())
-            });
+        let result = write_theme(&path, name);
         if result.is_ok() {
             self.watch_global_dir();
         }
@@ -296,6 +288,21 @@ impl App {
     }
 }
 
+/// Sets the theme in the configuration file `path`. Only a missing file
+/// starts from the example: one that cannot be read is left alone.
+fn write_theme(path: &std::path::Path, name: &str) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => EXAMPLE.to_owned(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let text = set_theme(&text, name).map_err(|e| e.to_string())?;
+    path.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| editor_core::save::save(path, |w| w.write_all(text.as_bytes())))
+        .map_err(|e| e.to_string())
+}
+
 /// `text` with its top-level `theme` set to `name`.
 fn set_theme(text: &str, name: &str) -> Result<String, toml_edit::TomlError> {
     let mut doc: toml_edit::DocumentMut = text.parse()?;
@@ -325,6 +332,21 @@ mod tests {
         let loaded = editor_config::from_sources(&[(PathBuf::from("x"), uncommented)]);
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
         assert!(loaded.config.format_on_save("Python"));
+    }
+
+    #[test]
+    fn saving_the_theme_never_replaces_an_unreadable_file() {
+        let dir = crate::ui_test::TempDir::new("theme");
+        let path = dir.0.join("nuova/config.toml");
+        write_theme(&path, "Chiaro").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, set_theme(EXAMPLE, "Chiaro").unwrap());
+        // Latin-1, and broken TOML.
+        for bytes in [&b"# perch\xe9\nfont_size = 15\n"[..], b"[editor\n"] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(write_theme(&path, "Scuro").is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
     }
 
     #[test]

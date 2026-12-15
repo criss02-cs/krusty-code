@@ -26,10 +26,7 @@ mod windows;
 const MAX_SYMLINKS: usize = 40;
 
 /// Writes the file at `path` with the bytes produced by `write`.
-pub(crate) fn save(
-    path: &Path,
-    write: impl Fn(&mut dyn Write) -> io::Result<()>,
-) -> io::Result<()> {
+pub fn save(path: &Path, write: impl Fn(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
     let target = resolve_symlinks(path)?;
     let original = match fs::metadata(&target) {
         Ok(meta) => Some(meta),
