@@ -82,6 +82,12 @@ impl Document {
         self.deleted
     }
 
+    /// Closing the document would lose text: changes not saved, or a file
+    /// that is no longer there.
+    pub fn needs_saving(&self) -> bool {
+        self.is_modified() || self.deleted
+    }
+
     /// The smallest edits from our text to `text`, as one transaction:
     /// cursors outside the changed parts stay where they are.
     fn replace_with(&mut self, text: &str, hash: u64, now: Instant) {
@@ -228,10 +234,12 @@ mod tests {
         std::fs::remove_file(&file.0).unwrap();
         assert_eq!(doc.check_disk(Instant::now()).unwrap(), DiskChange::Deleted);
         assert!(doc.is_deleted());
+        // Not modified, but this is the only copy.
+        assert!(!doc.is_modified() && doc.needs_saving());
         assert_eq!(text(&doc), "testo\n");
         // Saving brings it back.
         doc.save().unwrap();
-        assert!(!doc.is_deleted());
+        assert!(!doc.needs_saving());
         assert_eq!(
             doc.check_disk(Instant::now()).unwrap(),
             DiskChange::Unchanged

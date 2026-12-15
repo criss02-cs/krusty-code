@@ -1303,7 +1303,7 @@ impl App {
             // "Annulla" must leave all tabs open.
             let outcome = if closing.exit {
                 match self.ws.get(id) {
-                    Some(doc) if doc.is_modified() => Close::NeedsConfirmation,
+                    Some(doc) if doc.needs_saving() => Close::NeedsConfirmation,
                     _ => Close::Closed,
                 }
             } else {
@@ -1317,8 +1317,9 @@ impl App {
                 }
                 Close::NeedsConfirmation => {
                     self.ws.activate(id);
-                    let name = self.ws.active_doc().buffer().display_name();
-                    self.show_modal(Modal::ConfirmClose { id, name });
+                    let doc = self.ws.active_doc();
+                    let (name, deleted) = (doc.buffer().display_name(), doc.is_deleted());
+                    self.show_modal(Modal::ConfirmClose { id, name, deleted });
                     return Task::none();
                 }
             }

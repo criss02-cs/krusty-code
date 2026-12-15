@@ -341,7 +341,7 @@ impl Workspace {
     }
 
     /// Closes the tab of `id` in `pane`. The last view of a document with
-    /// unsaved changes does not close.
+    /// unsaved changes (or whose file was deleted) does not close.
     pub fn close_tab(&mut self, pane: PaneId, id: DocId) -> Close {
         let Some(p) = self.pane_index(pane) else {
             return Close::NotFound;
@@ -350,7 +350,7 @@ impl Workspace {
             return Close::NotFound;
         };
         let views = self.panes.iter().filter(|p| p.position(id).is_some());
-        if views.count() == 1 && self.get(id).is_some_and(Document::is_modified) {
+        if views.count() == 1 && self.get(id).is_some_and(Document::needs_saving) {
             return Close::NeedsConfirmation;
         }
         self.panes[p].remove(i);

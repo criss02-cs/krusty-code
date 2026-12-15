@@ -12,6 +12,8 @@ pub enum Modal {
     ConfirmClose {
         id: DocId,
         name: String,
+        /// The file is no longer on disk: this is the only copy.
+        deleted: bool,
     },
     Error {
         title: String,
@@ -64,9 +66,17 @@ impl Modal {
 
     pub fn view(&self) -> Element<'_, Choice> {
         let (title, details, buttons): (&str, String, Element<'_, Choice>) = match self {
-            Self::ConfirmClose { name, .. } => (
-                "Modifiche non salvate",
-                format!("Salvare le modifiche a {name} prima di chiudere?"),
+            Self::ConfirmClose { name, deleted, .. } => (
+                if *deleted {
+                    "File eliminato"
+                } else {
+                    "Modifiche non salvate"
+                },
+                if *deleted {
+                    format!("{name} non è più sul disco. Salvarlo di nuovo prima di chiudere?")
+                } else {
+                    format!("Salvare le modifiche a {name} prima di chiudere?")
+                },
                 row![
                     action("Non salvare", Choice::Discard, secondary),
                     space::horizontal(),

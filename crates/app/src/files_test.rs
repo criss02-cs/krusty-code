@@ -37,3 +37,25 @@ fn a_modal_waits_for_the_one_shown() {
     ui.chord("w", MOD);
     assert!(matches!(ui.app.modal, Some(Modal::ConfirmClose { .. })));
 }
+
+#[test]
+fn a_deleted_file_is_not_closed_without_asking() {
+    let (_dir, path, mut ui) = open("deleted", "a.txt", "unica copia\n");
+    std::fs::remove_file(&path).unwrap();
+    ui.send(Message::Fs(vec![FsEvent::Removed(path.clone())]));
+    let asked = |ui: &Ui| {
+        matches!(
+            ui.app.modal,
+            Some(Modal::ConfirmClose { deleted: true, .. })
+        )
+    };
+    ui.send(Message::CloseWindow);
+    assert!(asked(&ui));
+    ui.key(Named::Escape, Modifiers::empty());
+    ui.chord("w", MOD);
+    assert!(asked(&ui));
+    // Enter saves it again.
+    ui.key(Named::Enter, Modifiers::empty());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "unica copia\n");
+    assert!(ui.app.doc().buffer().path().is_none());
+}
