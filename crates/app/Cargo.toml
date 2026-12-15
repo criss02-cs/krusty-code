@@ -36,7 +36,7 @@ iced_runtime = "0.14"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "block2", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "block2", "objc2-core-foundation"] }
 
 # Icon and version info of the .exe (rc.exe of the Windows SDK).
 [target.'cfg(windows)'.build-dependencies]

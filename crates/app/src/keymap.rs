@@ -178,7 +178,10 @@ impl Keymap {
     /// Everything else is for the shell.
     pub fn terminal_command(&self, chord: &Chord, app_keys: &[Cmd]) -> Option<Cmd> {
         self.bindings.iter().find_map(|(b, cmd)| {
-            let ours = info(*cmd).scope == Scope::Terminal || app_keys.contains(cmd);
+            let ours = info(*cmd).scope == Scope::Terminal
+                || app_keys.contains(cmd)
+                // Cmd+Q quits from anywhere; Ctrl+Q would be the shell's.
+                || (*cmd == Cmd::Quit && chord.mods.logo);
             (ours && b.0.len() == 1 && b.0[0] == *chord).then_some(*cmd)
         })
     }

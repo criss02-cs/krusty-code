@@ -110,3 +110,21 @@ fn renaming_changes_only_the_capitals() {
     assert!(ui.app.rename_file(&upper, &other).is_err());
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "altro\n");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cmd_q_asks_about_unsaved_changes() {
+    use editor_config::keys::Chord;
+    let (_dir, _path, mut ui) = open("cmd-q", "a.txt", "base\n");
+    ui.type_text("x");
+    ui.chord("q", Modifiers::LOGO);
+    assert!(matches!(ui.app.modal, Some(Modal::ConfirmClose { .. })));
+    // Also from the terminal, which keeps the other keys.
+    let command = |keys: &str| {
+        let binding = editor_config::keys::Binding::parse(keys).unwrap();
+        let chord: Chord = binding.0[0];
+        ui.app.keymap.terminal_command(&chord, &[])
+    };
+    assert_eq!(command("cmd+q"), Some(crate::Cmd::Quit));
+    assert_eq!(command("ctrl+q"), None);
+}

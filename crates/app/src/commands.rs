@@ -135,6 +135,13 @@ const TERMINAL_PASTE: &[&str] = if cfg!(target_os = "macos") {
     &["ctrl+shift+v"]
 };
 
+/// Elsewhere Alt+F4 closes the window.
+const QUIT: &[&str] = if cfg!(target_os = "macos") {
+    &["cmd+q"]
+} else {
+    &[]
+};
+
 /// History of positions: Alt+←/→, or on macOS (where Alt+arrows jump
 /// words) Ctrl+- / Ctrl+Shift+-.
 const NAV_BACK: &[&str] = if cfg!(target_os = "macos") {
@@ -179,7 +186,7 @@ pub static COMMANDS: &[Info] = &[
         "Tab: precedente",
         &["ctrl+shift+tab"],
     ),
-    app(Cmd::Quit, "app.quit", "Esci", &[]),
+    app(Cmd::Quit, "app.quit", "Esci", QUIT),
     app(
         Cmd::Settings,
         "settings.open",

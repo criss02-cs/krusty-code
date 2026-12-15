@@ -17,6 +17,8 @@ mod keymap;
 mod link;
 mod locations;
 mod lsp;
+#[cfg(target_os = "macos")]
+mod mac_menu;
 mod markdown;
 mod menu;
 mod modal;
@@ -232,6 +234,8 @@ enum Message {
     Git(git::Msg),
     /// Changes on disk (file watcher).
     Fs(Vec<editor_project::watcher::FsEvent>),
+    /// The event loop runs.
+    Started,
     /// The window's close button.
     CloseWindow,
     /// Ctrl+O dialog result.
@@ -344,6 +348,7 @@ impl App {
             | Message::OpenPicked(_)
             | Message::FolderPicked(_)
             | Message::Fs(_)
+            | Message::Started
             | Message::SavePicked { .. }
             | Message::Modal(_)
             | Message::Definition(..)
@@ -519,6 +524,11 @@ impl App {
                 Task::none()
             }
             Message::Key(..) | Message::Term(_) => Task::none(),
+            Message::Started => {
+                #[cfg(target_os = "macos")]
+                mac_menu::remove_quit();
+                Task::none()
+            }
             Message::CloseWindow => self.request_quit(),
             Message::OpenPicked(path) => match path {
                 Some(path) => self.open(path),
@@ -1664,7 +1674,12 @@ fn main() -> ExitCode {
             app.remember_folder();
             app.start_watcher();
             // The file given on the command line starts parsing right away.
-            let task = Task::batch([app.load_shell_path(), side_buttons(), app.sync_docs()]);
+            let task = Task::batch([
+                Task::done(Message::Started),
+                app.load_shell_path(),
+                side_buttons(),
+                app.sync_docs(),
+            ]);
             (app, task)
         },
         App::update,
