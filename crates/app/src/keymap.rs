@@ -54,6 +54,11 @@ pub enum Global {
     Enter {
         shift: bool,
     },
+    /// Ctrl+Enter (Cmd on macOS): the omnibar opens to the side.
+    EnterAside,
+    Tab {
+        back: bool,
+    },
     /// ↑/↓ without modifiers (lists of the picker and of the completion).
     Arrow {
         down: bool,
@@ -80,6 +85,8 @@ pub enum Resolved {
     Run(Cmd),
     /// The first key of a two-key shortcut: the next one decides.
     Pending(Chord),
+    /// Both: the command runs now, and the next key may complete the other.
+    RunPending(Cmd, Chord),
     None,
 }
 
@@ -152,18 +159,15 @@ impl Keymap {
                 .find(|(b, _)| b.0.len() == 2 && b.0[0] == first && b.0[1] == chord)
                 .map_or(Resolved::None, |(_, cmd)| Resolved::Run(*cmd));
         }
-        for (b, cmd) in &self.bindings {
-            if b.0[0] != chord {
-                continue;
-            }
-            if b.0.len() == 2 {
-                return Resolved::Pending(chord);
-            }
-            if info(*cmd).scope == Scope::App {
-                return Resolved::Run(*cmd);
-            }
+        let starting = || self.bindings.iter().filter(|(b, _)| b.0[0] == chord);
+        let alone = starting().find(|(b, cmd)| b.0.len() == 1 && info(*cmd).scope == Scope::App);
+        let longer = starting().any(|(b, _)| b.0.len() == 2);
+        match (alone, longer) {
+            (Some((_, cmd)), true) => Resolved::RunPending(*cmd, chord),
+            (Some((_, cmd)), false) => Resolved::Run(*cmd),
+            (None, true) => Resolved::Pending(chord),
+            (None, false) => Resolved::None,
         }
-        Resolved::None
     }
 
     /// `chord` starts some shortcut: it is never text or an editing key.
@@ -281,6 +285,10 @@ pub fn fixed(key: &Key, m: Modifiers) -> Option<Global> {
     match key {
         Key::Named(Named::Escape) => Some(Global::Escape),
         Key::Named(Named::Enter) if !primary(m) => Some(Global::Enter { shift: m.shift() }),
+        Key::Named(Named::Enter) => Some(Global::EnterAside),
+        Key::Named(Named::Tab) if m.is_empty() || m == Modifiers::SHIFT => {
+            Some(Global::Tab { back: m.shift() })
+        }
         Key::Named(arrow @ (Named::ArrowUp | Named::ArrowDown)) if m.is_empty() => {
             Some(Global::Arrow {
                 down: *arrow == Named::ArrowDown,
@@ -530,7 +538,8 @@ mod tests {
         let k = chord(&ch("k"), NO_CODE, primary).unwrap();
         let o = chord(&ch("o"), NO_CODE, primary).unwrap();
         let km = keymap();
-        assert_eq!(km.resolve(None, k), Resolved::Pending(k));
+        // Ctrl+K alone opens the omnibar, at once.
+        assert_eq!(km.resolve(None, k), Resolved::RunPending(Cmd::Omnibar, k));
         assert_eq!(km.resolve(Some(k), o), Resolved::Run(Cmd::FolderOpen));
         // Any other second key cancels.
         let x = chord(&ch("x"), NO_CODE, NONE).unwrap();

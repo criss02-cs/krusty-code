@@ -604,9 +604,9 @@ mod tests {
         assert_eq!(ui.app.ws.ids().count(), 1);
         // Ctrl+P is: the picker, and Esc goes back to the terminal.
         ui.chord("p", MOD);
-        assert!(ui.app.picker.is_some() && !ui.app.terminals.focused());
+        assert!(ui.app.omnibar.is_some() && !ui.app.terminals.focused());
         ui.key(Named::Escape, NONE);
-        assert!(ui.app.picker.is_none() && ui.app.terminals.focused());
+        assert!(ui.app.omnibar.is_none() && ui.app.terminals.focused());
         ui.shot("terminal");
         // The editor again, with the terminal hidden; the shell goes on.
         ui.chord("`", Modifiers::CTRL);

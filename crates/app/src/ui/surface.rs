@@ -4,7 +4,7 @@ use editor_config::theme::Ui;
 use iced::widget::{Container, container, mouse_area, opaque, rule, tooltip};
 use iced::{Border, Element, Length, Shadow, Theme, Vector};
 
-use super::{GRID, RADIUS, RADIUS_PANEL, small};
+use super::{GRID, RADIUS, RADIUS_OMNIBAR, RADIUS_PANEL, small};
 use crate::theme::{AppTheme, color};
 
 /// A shell: rounded, on the window's background. iced clips only to
@@ -53,6 +53,24 @@ pub fn popover<'a, M: 'a>(
     container(content)
         .padding(1)
         .style(move |_| floating(&ui, RADIUS_PANEL))
+}
+
+/// The panel of the omnibar, in its thin rust halo.
+pub fn omnibar<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    theme: &AppTheme,
+) -> Container<'a, M> {
+    let ui = theme.ui;
+    let panel = container(content)
+        .padding(1)
+        .style(move |_| floating(&ui, RADIUS_OMNIBAR));
+    container(panel)
+        .padding(GRID)
+        .style(move |_| container::Style {
+            background: Some(color(ui.accent_glow).into()),
+            border: Border::default().rounded(RADIUS_OMNIBAR + GRID),
+            ..container::Style::default()
+        })
 }
 
 /// A thin line between two parts.

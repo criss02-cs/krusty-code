@@ -8,11 +8,10 @@ use editor_lsp::lsp_types::request::References;
 use editor_lsp::lsp_types::{Location, ReferenceContext, ReferenceParams};
 use editor_lsp::{Encoding, uri};
 use iced::Task;
-use iced::widget::operation;
 
 use crate::goto::{Jump, Ticket};
-use crate::locations::{self, Item};
-use crate::{App, Message, Overlay};
+use crate::omnibar::{Item, Target};
+use crate::{App, Message};
 
 pub type ReferencesResult = Result<Option<Vec<Location>>, editor_lsp::Error>;
 
@@ -92,21 +91,19 @@ impl App {
         });
         jumps.dedup();
         let mut files = Files::default();
-        let items: Vec<Item<Jump>> = jumps
+        let items: Vec<Item> = jumps
             .into_iter()
             .map(|jump| Item {
-                label: self.label(&jump.path),
-                line: jump.position.line + 1,
-                preview: files.line(self, &jump.path, jump.position.line as usize),
-                target: jump,
+                title: format!("{}:{}", self.label(&jump.path), jump.position.line + 1),
+                detail: files.line(self, &jump.path, jump.position.line as usize),
+                target: Target::Jump(jump),
             })
             .collect();
         let title = match items.len() {
             1 => "1 riferimento".to_owned(),
             n => format!("{n} riferimenti"),
         };
-        self.picker = Some(Overlay::Locations(locations::List::new(title, items)));
-        operation::focus(locations::INPUT_ID)
+        self.open_locations(title, items)
     }
 }
 

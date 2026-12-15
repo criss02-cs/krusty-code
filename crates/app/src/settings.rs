@@ -56,7 +56,7 @@ pub const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` davanti a 
 # Righe conservate sopra lo schermo.
 # scrollback = 10000
 # Comandi le cui scorciatoie valgono anche nel terminale: le altre vanno alla shell.
-# app_keys = ["terminal.toggle", "file.quick_open", "palette.open"]
+# app_keys = ["terminal.toggle", "omnibar.open", "file.quick_open", "palette.open"]
 
 [log]
 # Quanto si scrive nel log ("Apri log" nella palette): "off", "error", "warn",

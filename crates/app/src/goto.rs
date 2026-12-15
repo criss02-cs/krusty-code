@@ -16,10 +16,10 @@ use editor_lsp::{Encoding, uri};
 use iced::Task;
 use iced::widget::operation;
 
-use crate::locations::{self, Item};
 use crate::modal::Modal;
 use crate::nav::Place;
-use crate::{App, Message, Overlay, widget};
+use crate::omnibar::{Item, Target};
+use crate::{App, Message, widget};
 
 /// A place to jump to, as the server gave it.
 #[derive(Debug, Clone, PartialEq)]
@@ -134,15 +134,12 @@ impl App {
                 let items = jumps
                     .into_iter()
                     .map(|jump| Item {
-                        label: self.label(&jump.path),
-                        line: jump.position.line + 1,
-                        preview: self.line_preview(&jump.path, jump.position.line as usize),
-                        target: jump,
+                        title: format!("{}:{}", self.label(&jump.path), jump.position.line + 1),
+                        detail: self.line_preview(&jump.path, jump.position.line as usize),
+                        target: Target::Jump(jump),
                     })
                     .collect();
-                let list = locations::List::new(format!("{n} definizioni"), items);
-                self.picker = Some(Overlay::Locations(list));
-                operation::focus(locations::INPUT_ID)
+                self.open_locations(format!("{n} definizioni"), items)
             }
         }
     }

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use editor_core::transaction::{AppliedTxn, Assoc};
-use editor_core::{Command, DocId, PaneId};
+use editor_core::{DocId, PaneId};
 use editor_lsp::lsp_types::request::DocumentSymbolRequest;
 use editor_lsp::lsp_types::{
     self, DocumentSymbol, DocumentSymbolParams, DocumentSymbolResponse, OneOf,
@@ -21,7 +21,7 @@ use iced::{Alignment, Color, Element, Length, Padding, Task};
 
 use crate::theme::{AppTheme, color};
 use crate::ui::{self, GRID, RowState};
-use crate::{App, Message, background, widget};
+use crate::{App, Message, background};
 
 const DELAY: Duration = Duration::from_millis(400);
 const SCROLL_ID: Id = Id::new("outline");
@@ -71,6 +71,19 @@ impl Kind {
             Self::Module => "M",
             Self::Constant => "C",
             Self::Section => "#",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Function => "funzione",
+            Self::Struct => "tipo",
+            Self::Enum => "enum",
+            Self::Interface => "interfaccia",
+            Self::Object => "impl",
+            Self::Module => "modulo",
+            Self::Constant => "costante",
+            Self::Section => "sezione",
         }
     }
 
@@ -333,13 +346,7 @@ impl App {
                 };
                 self.outline.symbols = symbols;
             }
-            Msg::Jump(at) => {
-                self.nav.push(self.place());
-                let pos = at.min(self.doc().rope().len_chars());
-                self.execute(Command::SetCursor { pos, extend: false });
-                self.center += 1;
-                return operation::focus(widget::EDITOR_ID);
-            }
+            Msg::Jump(at) => return self.go_to(at),
             Msg::Reveal(pane, path) => {
                 self.focus_pane(pane);
                 self.sidebar.reveal(&path);

@@ -126,7 +126,7 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
         }
     });
     let right = row![
-        place,
+        tip(place, "Vai alla riga"),
         words(indent),
         words(format!("UTF-8 · {ending}")),
         language,

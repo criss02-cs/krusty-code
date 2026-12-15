@@ -18,8 +18,11 @@ pub enum Cmd {
     Settings,
     ProjectSettings,
     ThemeSelect,
+    Omnibar,
     Palette,
     QuickOpen,
+    GotoSymbol,
+    GotoLine,
     Find,
     FindReplace,
     Definition,
@@ -160,6 +163,7 @@ const NAV_FORWARD: &[&str] = if cfg!(target_os = "macos") {
 };
 
 pub static COMMANDS: &[Info] = &[
+    app(Cmd::Omnibar, "omnibar.open", "Cerca ovunque", &["mod+k"]),
     app(
         Cmd::Palette,
         "palette.open",
@@ -172,6 +176,13 @@ pub static COMMANDS: &[Info] = &[
         "Vai al file…",
         &["mod+p"],
     ),
+    app(
+        Cmd::GotoSymbol,
+        "symbol.goto",
+        "Vai al simbolo…",
+        &["mod+shift+o"],
+    ),
+    app(Cmd::GotoLine, "line.goto", "Vai alla riga…", &["ctrl+g"]),
     app(Cmd::FileNew, "file.new", "File: nuovo file", &["mod+n"]),
     app(Cmd::FileOpen, "file.open", "File: apri file…", &["mod+o"]),
     app(

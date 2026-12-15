@@ -19,7 +19,6 @@ mod hover;
 mod huge;
 mod keymap;
 mod link;
-mod locations;
 mod logs;
 mod lsp;
 #[cfg(target_os = "macos")]
@@ -30,8 +29,8 @@ mod markdown;
 mod menu;
 mod modal;
 mod nav;
+mod omnibar;
 mod outline;
-mod palette;
 mod panes;
 mod picker;
 mod popup;
@@ -71,12 +70,11 @@ use editor_core::{Close, Command, DocId, Document, Movement, PaneId, Range, Work
 use editor_project::tree::Tree;
 use editor_syntax::{Parsed, Syntax, language};
 use iced::widget::pane_grid::Axis;
-use iced::widget::{column, container, mouse_area, opaque, operation, space, stack};
+use iced::widget::{column, container, operation, space, stack};
 use iced::{Element, Event, Subscription, Task, event, keyboard, window};
 use keymap::{Action, Global, KeyPress, Keymap, Resolved};
 use modal::{Choice, Modal};
-use palette::Palette;
-use picker::Picker;
+use omnibar::Omnibar;
 use search_bar::SearchBar;
 use theme::AppTheme;
 
@@ -93,8 +91,8 @@ struct App {
     clipboard: Option<arboard::Clipboard>,
     /// The find/replace bar, when open. It works on the active document.
     search: Option<SearchBar>,
-    /// The fuzzy file picker (Ctrl+P) or another list in its overlay.
-    picker: Option<Overlay>,
+    /// The omnibar (Ctrl+K), or another list in its panel.
+    omnibar: Option<Box<Omnibar>>,
     /// Lines per page as last reported by the editor (for commands from the bar).
     page_lines: usize,
     /// Tabs being closed one after the other, each asking about unsaved
@@ -167,23 +165,6 @@ struct App {
     quitting: bool,
 }
 
-/// What the overlay of the picker shows.
-enum Overlay {
-    Files(Box<Picker>),
-    Locations(locations::List<goto::Jump>),
-    Palette(Box<Palette>),
-}
-
-impl Overlay {
-    fn step(&mut self, down: bool) {
-        match self {
-            Self::Files(p) => p.step(down),
-            Self::Locations(l) => l.step(down),
-            Self::Palette(p) => p.step(down),
-        }
-    }
-}
-
 struct DocSyntax {
     /// The path the language was detected from: "save as" may change it.
     path: Option<PathBuf>,
@@ -216,8 +197,7 @@ enum Message {
     /// The mouse over the editor's text (rest, movement).
     Pointer(PaneId, widget::Pointer),
     Search(search_bar::Msg),
-    Picker(picker::Msg),
-    Locations(locations::Msg),
+    Omnibar(omnibar::Msg),
     /// The answer to a hover request.
     Hover(goto::Ticket, Box<hover::HoverResult>),
     /// The answer to a go-to-definition.
@@ -238,8 +218,6 @@ enum Message {
         editor_lsp::Encoding,
         Box<references::ReferencesResult>,
     ),
-    /// A click outside the picker.
-    ClosePicker,
     Menu(menu::Msg),
     /// Opens a menu under the mouse.
     OpenMenu(menu::Which),
@@ -253,7 +231,6 @@ enum Message {
     /// A key handled by the app wherever the focus is; the status says
     /// whether a widget (the search field, for Esc) already used it.
     Global(Global, event::Status),
-    Palette(palette::Msg),
     Tree(file_tree::Msg),
     ProjectSearch(project_search::Msg),
     Term(terminal::Msg),
@@ -299,7 +276,7 @@ impl App {
                 .inspect_err(|e| tracing::warn!("appunti non disponibili: {e}"))
                 .ok(),
             search: None,
-            picker: None,
+            omnibar: None,
             page_lines: 1,
             closing: None,
             syntaxes: HashMap::new(),
@@ -358,17 +335,14 @@ impl App {
     fn is_user_input(message: &Message) -> bool {
         match message {
             Message::Search(msg) => !matches!(msg, search_bar::Msg::Counted { .. }),
-            Message::Picker(msg) => !matches!(msg, picker::Msg::Tick),
+            Message::Omnibar(msg) => msg.is_input(),
             Message::Edit(..)
-            | Message::Locations(_)
             | Message::Pointer(..)
-            | Message::ClosePicker
             | Message::Menu(_)
             | Message::OpenMenu(_)
             | Message::Tab(..)
             | Message::Global(..)
             | Message::Key(..)
-            | Message::Palette(_)
             | Message::CloseWindow => true,
             Message::Tree(msg) => !matches!(msg, file_tree::Msg::Scrolled { .. }),
             Message::ProjectSearch(msg) => !matches!(msg, project_search::Msg::Results(..)),
@@ -508,32 +482,7 @@ impl App {
                 self.edit(edit.action)
             }
             Message::Search(msg) => self.search_message(msg),
-            Message::Picker(msg) => {
-                let chosen = match &mut self.picker {
-                    Some(Overlay::Files(picker)) => picker.update(msg),
-                    _ => None,
-                };
-                match chosen {
-                    Some(path) => {
-                        self.picker = None;
-                        self.open(path)
-                    }
-                    None => Task::none(),
-                }
-            }
-            Message::Locations(msg) => {
-                let chosen = match &mut self.picker {
-                    Some(Overlay::Locations(list)) => list.update(msg),
-                    _ => None,
-                };
-                match chosen {
-                    Some(jump) => {
-                        self.picker = None;
-                        self.jump(jump)
-                    }
-                    None => Task::none(),
-                }
-            }
+            Message::Omnibar(msg) => self.omnibar_message(msg),
             Message::Hover(ticket, result) => {
                 self.hover_result(ticket, *result);
                 Task::none()
@@ -550,7 +499,6 @@ impl App {
                 self.link_result(ticket, encoding, *result);
                 Task::none()
             }
-            Message::ClosePicker => self.close_picker(),
             Message::Tab(pane, tabs::Msg::Activate(id)) => {
                 self.focus_pane(pane);
                 self.ws.activate(id);
@@ -569,7 +517,12 @@ impl App {
                     folders = editor_config::recent_folders();
                     folders.retain(|f| self.ws.root() != Some(f));
                 }
-                self.menu = Some(menu::Menu::new(which, file_tree::cursor(), folders));
+                let mut at = file_tree::cursor();
+                if which != menu::Which::Pane {
+                    // Right below the title bar.
+                    at.y = titlebar::HEIGHT - ui::GRID;
+                }
+                self.menu = Some(menu::Menu::new(which, at, folders));
                 Task::none()
             }
             Message::Menu(menu::Msg::Close) => {
@@ -587,7 +540,6 @@ impl App {
             Message::Window(msg) => self.window_message(msg),
             Message::Outline(msg) => self.outline_message(msg),
             Message::Global(key, status) => self.global(key, status),
-            Message::Palette(msg) => self.palette_message(msg),
             Message::Tree(msg) => self.tree_message(msg),
             Message::Git(msg) => self.git_message(msg),
             Message::ProjectSearch(msg) => self.project_search_message(msg),
@@ -624,8 +576,8 @@ impl App {
                     self.git.folder_changed();
                     // Another project, maybe another `.krustycode/config.toml`.
                     self.load_settings();
-                    // The picker lists the old root's files.
-                    self.picker = None;
+                    // It lists the old root's files.
+                    self.omnibar = None;
                     if !same {
                         self.session_folder_changed();
                     }
@@ -657,7 +609,7 @@ impl App {
             Message::Signature(msg) => self.signature_message(msg),
         };
         self.sync_panes();
-        if self.picker.is_none() {
+        if self.omnibar.is_none() {
             // Closed by a choice that moved the keyboard by itself.
             self.terminals.keep_focus();
         }
@@ -686,7 +638,7 @@ impl App {
         // The comparison and the editor take each other's place: the keyboard
         // follows, unless a field has just opened.
         let opened =
-            self.picker.is_some() || self.rename_open() || (self.search.is_some() && !searching);
+            self.omnibar.is_some() || self.rename_open() || (self.search.is_some() && !searching);
         let focus = if self.comparing(self.ws.pane()) != compared && !opened {
             operation::focus(widget::EDITOR_ID)
         } else {
@@ -808,8 +760,23 @@ impl App {
         let Some(chord) = keymap::chord(&press.key, press.physical, press.modifiers) else {
             return keymap::fixed(&press.key, press.modifiers);
         };
-        match self.keymap.resolve(self.chord.take(), chord) {
+        let first = self.chord.take();
+        let mut resolved = self.keymap.resolve(first, chord);
+        if first.is_some() && self.omnibar.is_some() {
+            match resolved {
+                // Ctrl+K opened it, and was the start of something else.
+                Resolved::Run(_) if self.omnibar.as_ref().is_some_and(|o| o.is_empty()) => {
+                    self.omnibar = None;
+                }
+                _ => resolved = self.keymap.resolve(None, chord),
+            }
+        }
+        match resolved {
             Resolved::Run(cmd) => Some(Global::Run(cmd)),
+            Resolved::RunPending(cmd, first) => {
+                self.chord = Some(first);
+                Some(Global::Run(cmd))
+            }
             Resolved::Pending(first) => {
                 self.chord = Some(first);
                 self.menu = None;
@@ -834,33 +801,19 @@ impl App {
                 | Global::Arrow { .. }
                 | Global::Side { .. }
                 | Global::Enter { .. }
+                | Global::EnterAside
+                | Global::Tab { .. }
                 | Global::Escape
                 | Global::Run(Cmd::Complete | Cmd::SignatureHelp)
         ) {
             self.close_completion();
         }
-        // While the picker is open its field has the keyboard.
-        if let Some(overlay) = &mut self.picker {
-            match key {
-                Global::Escape => return self.close_picker(),
-                Global::Run(Cmd::QuickOpen) if matches!(overlay, Overlay::Files(_)) => {
-                    return self.close_picker();
-                }
-                Global::Run(Cmd::Palette) if matches!(overlay, Overlay::Palette(_)) => {
-                    return self.close_picker();
-                }
-                Global::Arrow { down } => {
-                    overlay.step(down);
-                    self.preview_theme();
-                    return Task::none();
-                }
-                // Enter is the field's submit.
-                Global::Enter { .. } => return Task::none(),
-                _ => {}
-            }
+        // While it is open its field has the keyboard.
+        if let Some(task) = self.omnibar_key(key) {
+            return task;
         }
         // The file tree has the keyboard (Ignored: no field used the key).
-        if self.picker.is_none() && status == event::Status::Ignored {
+        if self.omnibar.is_none() && status == event::Status::Ignored {
             let tree_key = match key {
                 Global::Arrow { down } => Some(file_tree::TreeKey::Step { down }),
                 Global::Side { right } => Some(file_tree::TreeKey::Side { right }),
@@ -917,19 +870,28 @@ impl App {
                     Task::none()
                 }
             }
-            Global::Enter { .. } | Global::Arrow { .. } | Global::Side { .. } | Global::Other => {
-                Task::none()
-            }
+            Global::Enter { .. }
+            | Global::EnterAside
+            | Global::Tab { .. }
+            | Global::Arrow { .. }
+            | Global::Side { .. }
+            | Global::Other => Task::none(),
         }
     }
 
     /// Runs a command of the registry (shortcut, palette, menu).
     fn run(&mut self, cmd: Cmd) -> Task<Message> {
         // These move the keyboard elsewhere.
-        if matches!(
+        let omnibar = matches!(
             cmd,
-            Cmd::Find | Cmd::FindReplace | Cmd::QuickOpen | Cmd::Palette | Cmd::ThemeSelect
-        ) {
+            Cmd::Omnibar
+                | Cmd::Palette
+                | Cmd::QuickOpen
+                | Cmd::GotoSymbol
+                | Cmd::GotoLine
+                | Cmd::ThemeSelect
+        );
+        if omnibar || matches!(cmd, Cmd::Find | Cmd::FindReplace) {
             self.sidebar.focused = false;
         }
         // They work on the text of the editor, not on the comparison.
@@ -943,11 +905,10 @@ impl App {
                 | Cmd::SignatureHelp
                 | Cmd::NextDiagnostic
                 | Cmd::PrevDiagnostic
+                | Cmd::GotoSymbol
+                | Cmd::GotoLine
         ) {
             self.git.compare = None;
-        }
-        if matches!(cmd, Cmd::QuickOpen | Cmd::Palette | Cmd::ThemeSelect) {
-            self.terminals.lend_focus();
         }
         match cmd {
             Cmd::ToggleTerminal => self.toggle_terminal(),
@@ -1027,37 +988,13 @@ impl App {
             Cmd::OpenLspLog => self.open_log(true),
             Cmd::Settings => self.open_settings(false),
             Cmd::ProjectSettings => self.open_settings(true),
-            Cmd::Palette => {
-                self.picker = Some(Overlay::Palette(Box::new(Palette::commands(&self.keymap))));
-                operation::focus(palette::INPUT_ID)
-            }
-            Cmd::ThemeSelect => {
-                let current = self.settings.config.theme.clone();
-                let palette = Palette::themes(self.theme_names(), &current);
-                self.picker = Some(Overlay::Palette(Box::new(palette)));
-                operation::focus(palette::INPUT_ID)
-            }
-            Cmd::QuickOpen => {
-                let Some(root) = self.ws.root() else {
-                    return self.no_folder();
-                };
-                // The active file is not offered: Ctrl+P, Enter goes back to
-                // the previous one.
-                let active = self.doc().buffer().path();
-                let recent: Vec<PathBuf> = self
-                    .ws
-                    .recent()
-                    .iter()
-                    .filter(|p| Some(p.as_path()) != active)
-                    .cloned()
-                    .collect();
-                let (picker, task) = Picker::open(root, &recent);
-                self.picker = Some(Overlay::Files(Box::new(picker)));
-                Task::batch([
-                    task.map(Message::Picker),
-                    operation::focus(picker::INPUT_ID),
-                ])
-            }
+            Cmd::Omnibar => self.open_omnibar(omnibar::Scope::All),
+            Cmd::Palette => self.open_omnibar(omnibar::Scope::Commands),
+            Cmd::GotoSymbol => self.open_omnibar(omnibar::Scope::Symbols),
+            Cmd::GotoLine => self.open_omnibar(omnibar::Scope::Line),
+            Cmd::QuickOpen if self.ws.root().is_none() => self.no_folder(),
+            Cmd::QuickOpen => self.open_omnibar(omnibar::Scope::Files),
+            Cmd::ThemeSelect => self.open_themes(),
             Cmd::NextDiagnostic | Cmd::PrevDiagnostic => {
                 self.goto_diagnostic(cmd == Cmd::NextDiagnostic);
                 Task::none()
@@ -1100,38 +1037,6 @@ impl App {
                     self.execute(Command::Paste(text));
                 }
                 Task::none()
-            }
-        }
-    }
-
-    /// The theme list previews the selected theme.
-    fn preview_theme(&mut self) {
-        if let Some(Overlay::Palette(p)) = &self.picker
-            && p.is_themes()
-            && let Some(palette::Value::Theme(name)) = p.selected_value().cloned()
-        {
-            self.apply_theme(&name);
-        }
-    }
-
-    fn palette_message(&mut self, msg: palette::Msg) -> Task<Message> {
-        let chosen = match &mut self.picker {
-            Some(Overlay::Palette(p)) => p.update(msg),
-            _ => return Task::none(),
-        };
-        let Some(value) = chosen else {
-            self.preview_theme();
-            return Task::none();
-        };
-        // Closed without going back to the previous theme.
-        self.picker = None;
-        let focus = self.terminals.take_back();
-        match value {
-            palette::Value::Cmd(cmd) => Task::batch([focus, self.run(cmd)]),
-            palette::Value::Theme(name) => {
-                self.apply_theme(&name);
-                self.save_theme(&name);
-                focus
             }
         }
     }
@@ -1198,19 +1103,6 @@ impl App {
             hover: Vec::new(),
             hover_ticket: None,
         });
-    }
-
-    fn close_picker(&mut self) -> Task<Message> {
-        let Some(overlay) = self.picker.take() else {
-            return Task::none();
-        };
-        // The theme list was previewing: back to the theme in use.
-        if let Overlay::Palette(p) = overlay
-            && let Some(previous) = &p.previous_theme
-        {
-            self.apply_theme(previous);
-        }
-        self.terminals.take_back()
     }
 
     fn open(&mut self, path: PathBuf) -> Task<Message> {
@@ -1605,23 +1497,6 @@ impl App {
         } else {
             space().into()
         };
-        // Always two layers: the editor keeps its state when the picker opens.
-        let overlay: Element<'_, Message> = match &self.picker {
-            Some(overlay) => {
-                let content = match overlay {
-                    Overlay::Files(picker) => picker.view(&self.theme).map(Message::Picker),
-                    Overlay::Locations(list) => list.view(&self.theme).map(Message::Locations),
-                    Overlay::Palette(p) => p.view(&self.theme).map(Message::Palette),
-                };
-                let centered = container(opaque(content))
-                    .center_x(iced::Length::Fill)
-                    .padding(iced::Padding::ZERO.top(40))
-                    .height(iced::Length::Fill);
-                // Clicks outside the picker close it and never reach the editor.
-                opaque(mouse_area(centered).on_press(Message::ClosePicker))
-            }
-            None => space().into(),
-        };
         let modal: Element<'_, Message> = match &self.modal {
             Some(modal) => modal.view(&self.theme).map(Message::Modal),
             None => space().into(),
@@ -1638,7 +1513,16 @@ impl App {
             space().into()
         };
         let edges = self.resize_edges();
-        stack![main, side_layer, overlay, menu, modal, times, edges].into()
+        stack![
+            main,
+            side_layer,
+            self.omnibar_view(),
+            menu,
+            modal,
+            times,
+            edges
+        ]
+        .into()
     }
 
     fn status_info(&self) -> status_bar::Info<'_> {

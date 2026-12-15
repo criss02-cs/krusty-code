@@ -225,7 +225,7 @@ impl App {
 
     fn omnibar_button(&self, width: f32) -> Element<'_, Message> {
         let ui = self.theme.ui;
-        let keys = self.keymap.shortcut_text(Cmd::QuickOpen);
+        let keys = self.keymap.shortcut_text(Cmd::Omnibar);
         let content = row![
             ui::icon(Icon::Search, 14.0, color(ui.muted)),
             container(ui::label("Cerca file, comandi, simboli…"))
@@ -252,7 +252,7 @@ impl App {
                     ..button::Style::default()
                 }
             })
-            .on_press(Message::Menu(menu::Msg::Pick(Cmd::QuickOpen)))
+            .on_press(Message::Menu(menu::Msg::Pick(Cmd::Omnibar)))
             .into()
     }
 

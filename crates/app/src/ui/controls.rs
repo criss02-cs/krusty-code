@@ -434,6 +434,39 @@ fn field_style(ui: &Ui, status: text_input::Status) -> text_input::Style {
     }
 }
 
+/// The field of the omnibar: the panel is its border.
+pub fn bare_field<'a, M: Clone + 'a>(
+    placeholder: &str,
+    value: &str,
+    theme: &AppTheme,
+) -> TextInput<'a, M> {
+    let ui = theme.ui;
+    text_input(placeholder, value)
+        .size(16)
+        .padding(0)
+        .style(move |_, status| text_input::Style {
+            background: Color::TRANSPARENT.into(),
+            border: Border::default(),
+            ..field_style(&ui, status)
+        })
+}
+
+/// One of the scopes of the omnibar.
+pub fn chip<'a, M: Clone + 'a>(
+    words: impl IntoFragment<'a>,
+    active: bool,
+    theme: &AppTheme,
+) -> Button<'a, M> {
+    let ui = theme.ui;
+    button(label(words).font(MEDIUM))
+        .padding([GRID, 2.5 * GRID])
+        .style(move |_, status| match (active, hot(status)) {
+            (true, _) => plain(Some(ui.accent_veil), ui.accent_bright, RADIUS),
+            (false, true) => plain(Some(ui.row_hover), ui.foreground, RADIUS),
+            (false, false) => plain(None, ui.secondary, RADIUS),
+        })
+}
+
 /// The letter of a kind (of change, of symbol) in a column of its own.
 pub fn letter<'a>(s: impl IntoFragment<'a>, tint: Color) -> Text<'a> {
     text(s)

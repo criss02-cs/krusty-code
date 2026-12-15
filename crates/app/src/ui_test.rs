@@ -420,6 +420,15 @@ fn look() {
     ui.shot("hover");
 
     ui.app.popup = None;
+    ui.chord("k", MOD);
+    ui.type_text("trans");
+    ui.wait("file", |app| {
+        app.omnibar.as_ref().is_some_and(|o| o.titles().len() > 4)
+    });
+    ui.frame();
+    ui.shot("omnibar");
+    ui.key(Named::Escape, iced::keyboard::Modifiers::empty());
+
     ui.app.settings.config.terminal.shell = Some("/bin/sh".into());
     ui.chord("`", iced::keyboard::Modifiers::CTRL);
     for _ in 0..40 {
