@@ -27,7 +27,7 @@ piccolo Zed/Lapce). Si lavora per milestone.
   albero e tab, branch). Commit, push, staging e blame: fuori perimetro, c'è il terminale.
 - **M6 (in corso, branch `m6-solidita`):** solidità, nessuna funzione nuova. Fatto: audit
   (`docs/audit.md`) e correzioni A1–A6, B1–B6, C1, C2; hot exit, backup e recupero dei
-  crash. Da fare: prestazioni, log, pacchetti e CI.
+  crash; prestazioni (vedi Prestazioni). Da fare: log, pacchetti e CI.
 - Da fare: code action, semantic tokens, inlay hint, debug (DAP).
 
 ## Comandi
@@ -63,6 +63,7 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
   save.rs         salvataggio sicuro: symlink, permessi, fallback sul posto
   save/windows.rs ReplaceFileW (unsafe, vedi Convenzioni)
   line_ending.rs  rilevamento LF/CRLF, normalizzazione
+  columns.rs      Columns: colonne visive di una riga lunghissima, un segno ogni 256 char
   grapheme.rs     confini di grafema su Rope, righe, colonne visive
   selection.rs    Range { anchor, head, horiz }, Selection
   transaction.rs  Change, Transaction (apply, invert, map_pos), Assoc, AppliedTxn
@@ -142,6 +143,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   crash.rs        panic hook: avviso (altri thread) o resoconto e copie (UI)
   session.rs      istantanea dopo ogni messaggio, ripristino, cambio di cartella
   mac_menu.rs     macOS: toglie "Quit" dal menu di sistema (Cmd+Q passa dall'app)
+  frame_times.rs  tempi di disegno a schermo (comando `view.frame_times`)
+  huge.rs         file enormi: quali sono, niente colori né LSP
   commands.rs     registro dei comandi: Cmd, id, etichetta, ambito, tasti di default
   keymap.rs       Keymap (default + [keys]), chord, risoluzione; modificatore primario
   palette.rs      command palette e scelta del tema (overlay del picker)
@@ -165,6 +168,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   theme.rs        AppTheme: palette di iced, colori di UI e diagnostiche, SyntaxTheme
   search_bar.rs   barra cerca/sostituisci (widget iced normali), conteggio asincrono
   widget/mod.rs   EditorView: widget custom (disegno, input, scroll, IME)
+  widget/long.rs  Piece: il layout di una riga, o del solo pezzo visibile se è lunghissima
   widget/diff.rs  DiffView: due testi affiancati in sola lettura (confronto di git)
   widget/fold.rs  Fold: la parte sotto un titolo si apre e chiude con un'animazione
   widget/terminal.rs TerminalView: disegno della griglia, tasti e mouse → TermEvent
@@ -495,6 +499,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   dell'albero) → `run` in un thread → `finish_job`, che applica al nuovo albero le
   modifiche arrivate nel frattempo e, se ce n'erano, lascia `needs_parse()`. Al più
   un job per documento.
+- L'albero sostituito si libera in un thread (`discard`): farlo sul thread della UI costava
+  20 ms per parse su 100.000 righe, oltre 100 su 50 MB.
 - Tempi (12.000 righe di Rust, release; in debug sono simili perché le dipendenze
   sono a `opt-level = 2`): parse completo 42 ms, parse incrementale per tasto 0,4 ms
   in media (peggiore 1,2 ms), highlight di 50 righe ≤ 0,6 ms.
@@ -888,6 +894,26 @@ iced non permette.
   del cursore e il preedit; iced disegna da solo il testo in composizione. `Commit` →
   `InsertText`.
 
+### Prestazioni
+- **Righe oltre 10.000 char** (`LONG_LINE`, `widget/long.rs`): shaping del solo pezzo visibile,
+  a blocchi di 256 char, senza colori. `Piece` dà le x rispetto all'inizio del pezzo: dentro
+  vengono dai glifi, fuori da `Columns` × larghezza di una cella, quindi con emoji e caratteri
+  larghi sono approssimate. Le posizioni a schermo si calcolano in `f64` (`Piece::left`): in un
+  `f32` la fine di una riga da 10 MB non ha più i singoli pixel. Chi deve misurare una riga
+  passa da `State::piece`, mai da `cache.get(line_text(..))`. Il confronto di git mostra solo
+  i primi 10.000 char.
+- **File enormi** (`huge.rs`): oltre 20 MB, o con una riga oltre 1 MB, niente albero di
+  tree-sitter né LSP; lo dice la barra di stato accanto al linguaggio. Si decide
+  all'apertura, quando cambia il percorso e dopo un inserimento oltre 1 MB; resta così
+  finché il documento non si chiude.
+- **Tempi a schermo**: "Vista: mostra/nascondi i tempi di disegno". `App::timed_update` e
+  `timed_view` avvolgono `update` e `view`; il riquadro è l'ultimo figlio dello `stack` e
+  chiude il frame. Non comprende la GPU. Le parti sono sommate se arrivano più messaggi.
+- Misure (M2 Pro, release, dal tasto alla fine del disegno, mediana): file piccolo 1,0 ms;
+  100.000 righe 1,4 ms (.rs 0,8, con 3 ms di parse, 330 MB che salgono fino a ~670
+  scrivendo a lungo); 50 MB 1,3 ms e 250 MB; una riga da 10 MB 16 ms e 130 MB (prima 7 s
+  e 3 GB). Primo disegno 0,2–0,3 s, quasi tutto finestra e GPU.
+
 ### `LineCache` (`widget/layout.rs`)
 - Chiave = **contenuto** della riga, non il numero: la cache sopravvive a scroll e a
   modifiche che spostano le righe, e i numeri del gutter si condividono tra righe.
@@ -1253,8 +1279,9 @@ Da fare quando serve (non sono stub nel codice):
   cambia scorrendo in verticale.
 - Trascinando fuori dalla finestra lo scroll avanza solo quando il mouse si muove (niente
   auto-scroll a timer).
-- Righe molto lunghe (file minificati): `line_text` e `visual_col` copiano la riga in una
-  `String` a ogni frame o movimento; lo shaping è di tutta la riga.
+- Righe molto lunghe: ogni modifica ricalcola le colonne di tutta la riga (~15 ms su 10 MB);
+  su/giù e Tab la copiano in una `String` (`visual_col`, 30–50 ms su 10 MB), la ricerca
+  anche. Appena sotto i 10.000 char una riga colorata costa ancora ~12 ms per tasto.
 - Nessun doppio/triplo click (parola/riga), Ctrl+A, Ctrl+Backspace, Shift+Tab,
   copia della riga intera senza selezione: non erano nel perimetro.
 - Ricerca: niente occorrenze su più righe (servirebbe `regex-automata` con un cursore
