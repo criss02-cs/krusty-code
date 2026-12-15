@@ -1,21 +1,26 @@
-//! Barra di stato: linguaggio, posizione, server LSP e progresso,
-//! diagnostiche.
+//! Barra di stato: pillole separate, direttamente sullo sfondo della
+//! finestra. A sinistra server LSP e diagnostiche, a destra posizione,
+//! rientro, file e linguaggio.
 
-use crate::theme::{AppTheme, color};
-use iced::widget::{button, container, row, space, text};
+use editor_core::LineEnding;
+use editor_core::indent::Indent;
+use iced::widget::{container, row, space, tooltip};
 use iced::{Alignment, Element, Length};
 
-use crate::lsp::ServerStatus;
+use crate::commands::Cmd;
+use crate::lsp::{ServerStatus, State};
+use crate::theme::{AppTheme, color};
+use crate::ui::{self, GRID, Icon, PillTone};
 
 pub struct Info<'a> {
-    /// The git branch (or commit) of the folder.
-    pub branch: Option<String>,
     pub language: Option<&'a str>,
     /// See `huge.rs`.
     pub huge: bool,
     /// 1-based line and column (in graphemes).
     pub line: usize,
     pub column: usize,
+    pub indent: Indent,
+    pub line_ending: LineEnding,
     pub server: Option<ServerStatus>,
     /// Errors and warnings in the workspace.
     pub counts: (usize, usize),
@@ -27,17 +32,14 @@ pub struct Info<'a> {
 pub enum Msg {
     Restart(editor_lsp::ServerId),
     DismissMessage,
+    Run(Cmd),
 }
 
-const SIZE: u32 = 12;
-
-fn label<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).size(SIZE).wrapping(text::Wrapping::None)
-}
+pub const HEIGHT: f32 = 34.0;
 
 /// Longest message or server text shown (progress messages of
 /// rust-analyzer can be whole paths).
-const MAX_CHARS: usize = 90;
+const MAX_CHARS: usize = 70;
 
 fn shorten(s: &str) -> String {
     match s.char_indices().nth(MAX_CHARS) {
@@ -47,54 +49,103 @@ fn shorten(s: &str) -> String {
 }
 
 pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
-    let ui = theme.ui;
-    // Message and server text take what is left and are clipped: position,
-    // counts and language always stay visible.
-    let mut left = row![].spacing(14).align_y(Alignment::Center);
-    if let Some(branch) = &info.branch {
-        left = left.push(label(format!("⎇ {}", shorten(branch))));
-    }
-    if let Some(message) = info.message {
-        left = left.push(
-            button(label(shorten(message)))
-                .padding(0)
-                .style(button::text)
-                .on_press(Msg::DismissMessage),
-        );
-    }
-    left = left.push(space().width(Length::Fill));
-    let mut restart = None;
+    let d = theme.diagnostics;
+    let tip = |content, words: &'a str| ui::tip(content, words, tooltip::Position::Top, theme);
+    let words = |s: String| ui::pill(ui::small(s), PillTone::Normal, None, theme);
+
+    // These take what is left and are clipped: the others always stay
+    // visible.
+    let mut left = row![].spacing(1.5 * GRID).align_y(Alignment::Center);
     if let Some(server) = info.server {
-        left = left.push(label(shorten(&server.text)));
-        restart = server.restart;
-    }
-    let mut items = row![container(left).width(Length::Fill).clip(true)]
-        .spacing(14)
-        .align_y(Alignment::Center);
-    if let Some(id) = restart {
-        items = items.push(
-            button(label("Riavvia"))
-                .padding([0, 6])
-                .style(button::secondary)
-                .on_press(Msg::Restart(id)),
-        );
+        let tint = match server.state {
+            State::Ready => d.success,
+            State::Busy => d.warning,
+            State::Down => d.error,
+        };
+        let content = row![
+            ui::dot(1.75 * GRID, color(tint)),
+            ui::small(shorten(&server.text))
+        ];
+        let content = content.spacing(1.5 * GRID).align_y(Alignment::Center);
+        let (message, explain) = match server.restart {
+            Some(id) => (Msg::Restart(id), "Riavvia il server"),
+            None => (Msg::Run(Cmd::OpenLspLog), "Apri il log del server"),
+        };
+        let pill = ui::pill(content, PillTone::Normal, Some(message), theme);
+        left = left.push(tip(pill, explain));
     }
     let (errors, warnings) = info.counts;
-    items = items.push(label(format!("✖ {errors}  ⚠ {warnings}")));
-    items = items.push(label(format!("Riga {}, Col {}", info.line, info.column)));
-    if let Some(language) = info.language {
-        items = items.push(if info.huge {
-            label(format!("{language} (file enorme: senza colori e LSP)"))
-        } else {
-            label(language)
-        });
+    let count = |which, n: usize, tint| {
+        row![
+            ui::icon(which, 14.0, tint),
+            ui::small(n.to_string()).color(tint)
+        ]
+        .spacing(GRID)
+        .align_y(Alignment::Center)
+    };
+    let content = row![
+        count(Icon::Error, errors, color(d.error)),
+        count(Icon::Warning, warnings, color(d.warning)),
+    ]
+    .spacing(2.0 * GRID);
+    let next = Msg::Run(Cmd::NextDiagnostic);
+    let pill = ui::pill(content, PillTone::Normal, Some(next), theme);
+    left = left.push(tip(pill, "Vai al prossimo problema"));
+    if let Some(message) = info.message {
+        let muted = color(theme.ui.muted);
+        let content = row![
+            ui::small(shorten(message)).color(color(theme.ui.foreground)),
+            ui::icon(Icon::Close, 12.0, muted)
+        ];
+        let content = content.spacing(1.5 * GRID).align_y(Alignment::Center);
+        left = left.push(ui::pill(
+            content,
+            PillTone::Normal,
+            Some(Msg::DismissMessage),
+            theme,
+        ));
     }
-    container(items)
-        .padding([2, 10])
-        .width(Length::Fill)
-        .clip(true)
-        .style(move |_| container::background(color(ui.window)).color(color(ui.muted)))
-        .into()
+
+    let place = format!("Riga {}, Col {}", info.line, info.column);
+    let place = ui::pill(ui::small(place), PillTone::Normal, None, theme);
+    let indent = match info.indent {
+        Indent::Tabs => "Tabulazioni".to_owned(),
+        Indent::Spaces(1) => "1 spazio".to_owned(),
+        Indent::Spaces(n) => format!("{n} spazi"),
+    };
+    let ending = match info.line_ending {
+        LineEnding::Lf => "LF",
+        LineEnding::CrLf => "CRLF",
+    };
+    let language = info.language.map(|language| {
+        let pill = ui::pill(ui::small(language), PillTone::Accent, None, theme);
+        if info.huge {
+            tip(pill, "File enorme: senza colori né server")
+        } else {
+            pill
+        }
+    });
+    let right = row![
+        place,
+        words(indent),
+        words(format!("UTF-8 · {ending}")),
+        language,
+    ]
+    .spacing(1.5 * GRID)
+    .align_y(Alignment::Center);
+    container(
+        row![
+            container(left).width(Length::Fill).clip(true),
+            space().width(GRID),
+            right
+        ]
+        .align_y(Alignment::Center),
+    )
+    .height(HEIGHT)
+    .padding([0.0, 3.0 * GRID])
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
 }
 
 #[cfg(test)]

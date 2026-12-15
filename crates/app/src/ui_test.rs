@@ -418,4 +418,13 @@ fn look() {
     });
     ui.frame();
     ui.shot("hover");
+
+    ui.app.popup = None;
+    ui.app.settings.config.terminal.shell = Some("/bin/sh".into());
+    ui.chord("`", iced::keyboard::Modifiers::CTRL);
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ui.frame();
+    }
+    ui.shot("terminal");
 }

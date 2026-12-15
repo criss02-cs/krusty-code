@@ -648,6 +648,7 @@ impl App {
             Message::Status(status_bar::Msg::Restart(id)) => {
                 self.lsp_message(lsp::Msg::Restart(id))
             }
+            Message::Status(status_bar::Msg::Run(cmd)) => self.run(cmd),
             Message::Status(status_bar::Msg::DismissMessage) => {
                 self.notice = None;
                 Task::none()
@@ -1657,7 +1658,6 @@ impl App {
             column += 1;
         }
         status_bar::Info {
-            branch: self.git.branch(),
             language: doc
                 .buffer()
                 .path()
@@ -1666,6 +1666,8 @@ impl App {
             huge: self.huge.contains(self.ws.active_id()),
             line: line + 1,
             column,
+            indent: doc.settings().indent,
+            line_ending: doc.buffer().line_ending(),
             server: self.lsp.status(self.ws.active_id()),
             counts: self.diagnostics.counts(),
             message: self.notice.as_deref(),

@@ -67,8 +67,17 @@ impl Progress {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Ready,
+    /// Starting, indexing...
+    Busy,
+    Down,
+}
+
 /// What the status bar shows about the active document's server.
 pub struct ServerStatus {
+    pub state: State,
     pub text: String,
     /// The server stopped on its own: the bar offers to restart it.
     pub restart: Option<ServerId>,
@@ -131,6 +140,14 @@ impl Lsp {
     pub fn status(&self, doc: DocId) -> Option<ServerStatus> {
         let server = self.manager.as_ref()?.server_of(doc)?;
         let name = &server.config.name;
+        let state = match &server.status {
+            Status::Starting => State::Busy,
+            Status::Running if self.progress.get(&server.id).is_some_and(|p| !p.is_empty()) => {
+                State::Busy
+            }
+            Status::Running => State::Ready,
+            _ => State::Down,
+        };
         let (text, restart) = match &server.status {
             Status::Starting => (format!("{name}: avvio…"), None),
             Status::Running => match self.progress.get(&server.id).and_then(|p| p.last()) {
@@ -144,7 +161,11 @@ impl Lsp {
             Status::Failed(why) => (format!("{name} si è fermato: {why}"), Some(server.id)),
             Status::Stopped => (format!("{name}: fermo"), Some(server.id)),
         };
-        Some(ServerStatus { text, restart })
+        Some(ServerStatus {
+            text,
+            state,
+            restart,
+        })
     }
 
     fn progress(&mut self, server: ServerId, params: &Value) {
