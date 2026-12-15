@@ -14,13 +14,12 @@ use editor_core::ropey::Rope;
 use editor_core::{Command, DocId, Document, PaneId, Range};
 use editor_git::{Against, CommitFiles, Head, Hunk, Oid, Snapshot, Status};
 use editor_syntax::{Syntax, language};
-use iced::widget::{
-    Column, button, column, container, mouse_area, opaque, row, rule, scrollable, space, text,
-};
-use iced::{Alignment, Color, Element, Length, Task, Theme, mouse};
+use iced::widget::{Column, button, column, container, opaque, row, scrollable, space, text};
+use iced::{Alignment, Color, Element, Length, Padding, Task};
 use past::{Past, PastDiff};
 
 use crate::theme::{AppTheme, color};
+use crate::ui::{self, GRID, Icon, Kind, RowState};
 use crate::widget::diff::{DiffEvent, DiffView, Side};
 use crate::widget::fold::Fold;
 use crate::{App, Message, widget};
@@ -196,13 +195,14 @@ impl Git {
         })
     }
 
-    /// The color of a file or folder, if it is not the usual one.
-    pub fn color(&self, path: &Path, theme: &AppTheme) -> Option<Color> {
-        let snapshot = self.snapshot.as_ref()?;
-        match snapshot.status(path) {
-            Some(status) => Some(status_color(status, theme)),
-            None => snapshot.is_ignored(path).then(|| color(theme.ui.muted)),
-        }
+    /// The letter of a changed file.
+    pub fn letter(&self, path: &Path, theme: &AppTheme) -> Option<(&'static str, Color)> {
+        let status = self.snapshot.as_ref()?.status(path)?;
+        Some((status_letter(status), status_color(status, theme)))
+    }
+
+    pub fn change_count(&self) -> usize {
+        self.files().len()
     }
 
     /// The files that differ from the last commit.
@@ -219,17 +219,24 @@ impl Git {
         theme: &AppTheme,
     ) -> Element<'a, Msg> {
         let files = self.files_view(root, active, theme);
-        let all = |content: Element<'a, Msg>| {
-            scrollable(content).height(Length::Fill).width(Length::Fill)
+        let inset = Padding::from([0.0, 1.5 * GRID]);
+        let list = |content: Element<'a, Msg>| {
+            scrollable(container(content).padding(inset))
+                .style(ui::scroll_style(theme.ui))
+                .width(Length::Fill)
         };
+        let all = |content: Element<'a, Msg>| list(content).height(Length::Fill);
         if self.history.is_empty() {
             return all(files).into();
         }
         let past = self.compare.as_ref().and_then(|c| c.past.as_ref());
         let commits = self.history.view(root, past.map(Past::key), theme);
         Fold::new(
-            scrollable(files).width(Length::Fill),
-            column![rule::horizontal(1), self.history.title(theme)],
+            list(files),
+            column![
+                ui::divider(theme),
+                container(self.history.title(theme)).padding([GRID, 1.5 * GRID])
+            ],
             all(commits),
             !self.history.collapsed,
             FILES_HEIGHT,
@@ -243,9 +250,9 @@ impl Git {
         active: Option<&Path>,
         theme: &AppTheme,
     ) -> Element<'a, Msg> {
-        let ui = theme.ui;
-        let muted = color(ui.muted);
-        let note = |s: String| container(text(s).size(SIZE).color(muted)).padding([8, 10]);
+        let muted = color(theme.ui.muted);
+        let note =
+            |s: String| container(text(s).size(ui::TEXT).color(muted)).padding([GRID, 2.0 * GRID]);
         let files = self.files();
         if files.is_empty() {
             let label = match &self.snapshot {
@@ -255,19 +262,15 @@ impl Git {
             };
             return note(label.to_owned()).into();
         }
-        let mut rows = Column::new().push(title("MODIFICHE", theme));
+        let mut rows = Column::new().push(title("Modifiche", theme));
         for (path, status) in files.iter().take(MAX_FILES) {
-            let cell = file_cell(
+            rows = rows.push(file_row(
                 (path, *status, None),
                 root,
                 active == Some(path.as_path()),
+                Msg::Open(path.clone()),
                 theme,
-            );
-            rows = rows.push(
-                mouse_area(cell)
-                    .on_press(Msg::Open(path.clone()))
-                    .interaction(mouse::Interaction::Pointer),
-            );
+            ));
         }
         if files.len() > MAX_FILES {
             rows = rows.push(note(format!("… altri {} file", files.len() - MAX_FILES)));
@@ -324,28 +327,36 @@ fn status_color(status: Status, theme: &AppTheme) -> Color {
     let git = &theme.git;
     color(match status {
         Status::New => git.added,
+        Status::Untracked => theme.ui.muted,
         Status::Modified => git.modified,
         Status::Deleted => git.removed,
         Status::Conflict => git.conflict,
     })
 }
 
+fn status_letter(status: Status) -> &'static str {
+    match status {
+        Status::New => "A",
+        Status::Untracked => "?",
+        Status::Modified => "M",
+        Status::Deleted => "D",
+        Status::Conflict => "!",
+    }
+}
+
 /// A changed file: name, folder and the letter of its status; with its old
 /// path, if it was renamed.
-fn file_cell<'a>(
+fn file_row<'a>(
     (path, status, from): (&Path, Status, Option<&Path>),
     root: &Path,
     selected: bool,
+    message: Msg,
     theme: &AppTheme,
 ) -> Element<'a, Msg> {
-    let muted = color(theme.ui.muted);
-    let tint = status_color(status, theme);
-    let letter = match status {
-        _ if from.is_some() => "R",
-        Status::New => "N",
-        Status::Modified => "M",
-        Status::Deleted => "E",
-        Status::Conflict => "!",
+    let letter = if from.is_some() {
+        "R"
+    } else {
+        status_letter(status)
     };
     let shown = |p: &Path| {
         let p = p.strip_prefix(root).unwrap_or(p);
@@ -354,41 +365,38 @@ fn file_cell<'a>(
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut folder = shown(path.parent().unwrap_or(path));
     if let Some(from) = from {
-        folder = format!("{folder} ← {}", shown(from));
+        folder = format!("{folder} (era {})", shown(from));
     }
-    let one_line = |s: String| text(s).size(SIZE).wrapping(text::Wrapping::None);
     let label = row![
-        one_line(name.into_owned()).color(tint),
-        one_line(folder).size(SIZE - 1).color(muted),
+        ui::label(name.into_owned()),
+        ui::small(folder).color(color(theme.ui.muted)),
     ]
-    .spacing(8)
+    .spacing(2.0 * GRID)
     .align_y(Alignment::Center);
-    let bg = selected.then(|| color(theme.ui.current_line).into());
-    container(
-        row![
-            container(label).width(Length::Fill).clip(true),
-            one_line(letter.to_owned()).color(tint),
-        ]
-        .spacing(8),
-    )
-    .padding([3, 10])
-    .style(move |_| container::Style {
-        background: bg,
-        ..container::Style::default()
-    })
-    .into()
+    let state = if selected {
+        RowState::Active
+    } else {
+        RowState::Normal
+    };
+    let content = row![
+        ui::file_mark(path, theme),
+        container(label).width(Length::Fill).clip(true),
+        ui::letter(letter, status_color(status, theme)),
+    ]
+    .spacing(2.0 * GRID)
+    .align_y(Alignment::Center);
+    ui::list_row(content, state, theme).on_press(message).into()
 }
 
-fn title<'a>(label: &'a str, theme: &AppTheme) -> Element<'a, Msg> {
-    container(text(label).size(11).color(color(theme.ui.muted)))
-        .padding([6, 10])
+fn title<'a>(label: &str, theme: &AppTheme) -> Element<'a, Msg> {
+    container(ui::caption(label, theme))
+        .padding([1.5 * GRID, 2.0 * GRID])
         .into()
 }
 
-fn tool<'a>(label: &'a str, msg: Msg) -> button::Button<'a, Message> {
-    button(text(label).size(SIZE - 1).wrapping(text::Wrapping::None))
-        .padding([2, 8])
-        .style(button::text)
+fn tool<'a>(label: &'a str, msg: Msg, theme: &AppTheme) -> button::Button<'a, Message> {
+    ui::action(label, Kind::Secondary, theme)
+        .padding([0.5 * GRID, 2.0 * GRID])
         .on_press(Message::Git(msg))
 }
 
@@ -401,13 +409,11 @@ fn compare_frame<'a>(
     theme: &AppTheme,
 ) -> Element<'a, Message> {
     let ui = theme.ui;
-    let title = text(title).size(SIZE - 1).wrapping(text::Wrapping::None);
-    let steps = (count > 1).then(|| {
-        row![
-            tool("↑", Msg::Step { forward: false }),
-            tool("↓", Msg::Step { forward: true })
-        ]
-    });
+    let title = ui::small(title);
+    let step = |icon, forward| {
+        ui::small_icon_button(icon, false, theme).on_press(Message::Git(Msg::Step { forward }))
+    };
+    let steps = (count > 1).then(|| row![step(Icon::ArrowUp, false), step(Icon::ArrowDown, true)]);
     let header = row![
         container(title.color(color(ui.muted)))
             .width(Length::Fill)
@@ -415,10 +421,10 @@ fn compare_frame<'a>(
         steps,
         tools,
     ]
-    .spacing(4)
+    .spacing(GRID)
     .align_y(Alignment::Center);
     let header = container(header)
-        .padding([2, 10])
+        .padding([GRID, 3.0 * GRID])
         .width(Length::Fill)
         .style(move |_| container::background(color(ui.panel)));
     let view = container(column![header, body])
@@ -621,7 +627,10 @@ impl App {
             self.nav.push(from);
         }
         let snapshot = self.git.snapshot.as_ref();
-        if snapshot.and_then(|s| s.status(path)) != Some(Status::New) {
+        if !matches!(
+            snapshot.and_then(|s| s.status(path)),
+            Some(Status::New | Status::Untracked)
+        ) {
             self.git.centered += 1;
             self.git.compare = Some(Compare {
                 pane: self.ws.pane(),
@@ -796,7 +805,7 @@ impl App {
             }
             _ => space().height(Length::Fill).into(),
         };
-        let leave = tool("Apri nell'editor", Msg::Leave);
+        let leave = tool("Apri nell'editor", Msg::Leave, &self.theme);
         compare_frame(title, count, leave.into(), body, &self.theme)
     }
 
@@ -907,41 +916,25 @@ impl Popup {
             (n, 0) => format!("Righe rimosse: {n}"),
             (old, new) => format!("Righe modificate: {old} → {new}"),
         };
-        let small = |label| text(label).size(SIZE - 1);
         let header = row![
-            small(title).color(color(theme.ui.muted)),
-            space().width(Length::Fixed(24.0)),
-            button(small("Ripristina".to_owned()))
-                .padding([2, 8])
+            ui::small(title).color(color(theme.ui.muted)),
+            space().width(6.0 * GRID),
+            ui::action("Ripristina", Kind::Secondary, theme)
+                .padding([0.5 * GRID, 2.0 * GRID])
                 .on_press(Msg::Revert),
-            button(small("×".to_owned()))
-                .padding([2, 6])
-                .style(button::text)
-                .on_press(Msg::Close),
+            ui::small_icon_button(Icon::Close, false, theme).on_press(Msg::Close),
         ]
-        .spacing(6)
+        .spacing(1.5 * GRID)
         .align_y(Alignment::Center);
         let bar = scrollable::Scrollbar::new().width(6).scroller_width(6);
         let diff = scrollable(lines).direction(scrollable::Direction::Both {
             vertical: bar,
             horizontal: bar,
         });
-        container(column![header, container(diff).max_height(280)].spacing(6))
-            .padding(8)
+        let diff = container(diff.style(ui::scroll_style(theme.ui))).max_height(FILES_HEIGHT);
+        ui::popover(column![header, diff].spacing(2.0 * GRID), theme)
+            .padding(2.5 * GRID)
             .clip(true)
-            .style(|theme: &Theme| {
-                let palette = theme.extended_palette();
-                container::Style {
-                    background: Some(palette.background.weak.color.into()),
-                    text_color: Some(palette.background.weak.text),
-                    border: iced::Border {
-                        color: palette.background.strong.color,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..container::Style::default()
-                }
-            })
             .into()
     }
 }
@@ -1176,21 +1169,15 @@ mod tests {
         let b = dir.0.join("sub/b.txt");
         let new = dir.write("nuovo.txt", "x\n");
         let log = dir.write("x.log", "x\n");
-        ui.app.ws.open(&log).unwrap();
         ui.app.ws.open(&a).unwrap();
         let created = [&new, &log].map(|p| FsEvent::Created(p.clone()));
         ui.send(Message::Fs(created.to_vec()));
         ui.send(Message::Fs(vec![FsEvent::Changed(a.clone())]));
-        let colors = |app: &App| [&a, &b, &new, &log].map(|p| app.git.color(p, &app.theme));
-        let theme = ui.app.theme.clone();
-        let some = |c| Some(color(c));
-        let expected = [
-            some(theme.git.modified),
-            None,
-            some(theme.git.added),
-            some(theme.ui.muted),
-        ];
-        ui.wait("colori", |app| colors(app) == expected);
+        let letters =
+            |app: &App| [&a, &b, &new, &log].map(|p| app.git.letter(p, &app.theme).map(|l| l.0));
+        ui.wait("lettere", |app| {
+            letters(app) == [Some("M"), None, Some("?"), None]
+        });
         ui.shot("git-colors");
 
         // Staged: the gutter compares with the index, the files with HEAD.
@@ -1200,12 +1187,12 @@ mod tests {
         ui.wait("indice", |app| {
             app.current_diff(Against::Index).is_some() && kinds(app).is_empty()
         });
-        assert_eq!(colors(&ui.app), expected);
+        assert_eq!(letters(&ui.app), [Some("M"), None, Some("A"), None]);
 
         git(&dir, &["commit", "-q", "-m", "y"]);
         git(&dir, &["switch", "-q", "-c", "altro"]);
         ui.send(Message::Fs(vec![FsEvent::Git]));
         ui.wait("branch", |app| app.git.branch().as_deref() == Some("altro"));
-        assert_eq!(colors(&ui.app), [None, None, None, some(theme.ui.muted)]);
+        assert_eq!(letters(&ui.app), [None; 4]);
     }
 }

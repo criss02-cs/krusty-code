@@ -1,82 +1,112 @@
-//! Barra delle tab di un pannello: una per documento, con `●` per le modifiche non salvate.
+//! Barra delle tab di un pannello: una pill per documento. Il punto delle
+//! modifiche non salvate lascia il posto alla × sotto il mouse.
 
 use editor_core::{DocId, Document, PaneId, Workspace};
-use iced::widget::{button, container, mouse_area, row, scrollable, text};
-use iced::{Element, Length};
+use iced::widget::{container, hover, mouse_area, row, scrollable, space};
+use iced::{Alignment, Element, Length, Padding, mouse};
 
-use crate::git::Git;
 use crate::theme::{AppTheme, color};
+use crate::ui::{self, GRID, Icon};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Msg {
     Activate(DocId),
     Close(DocId),
-    /// The "File" button: opens or closes the menu.
+    /// What can be done with the pane.
     Menu,
 }
 
-/// The tabs of `pane`. With several panes only the `focused` one has its
-/// active tab in full color; only the first has the `menu`.
+pub const HEIGHT: f32 = 44.0;
+
+/// The tabs of `pane`. With several panes only the `focused` one has the
+/// rust line under its active tab.
 pub fn view<'a>(
     ws: &'a Workspace,
     pane: PaneId,
     focused: bool,
-    menu: bool,
-    git: &Git,
+    theme: &AppTheme,
+) -> Element<'a, Msg> {
+    let active = ws.active_in(pane);
+    let tabs = ws.labels(pane).into_iter().map(|(id, label)| {
+        let doc = ws.get(id);
+        tab(
+            id,
+            &label,
+            Some(id) == active,
+            focused,
+            doc.is_some_and(Document::is_modified),
+            // Deleted on disk (file watcher): still open, marked.
+            doc.is_some_and(Document::is_deleted),
+            theme,
+        )
+    });
+    let bar = scrollable(
+        row(tabs)
+            .spacing(GRID)
+            .height(HEIGHT)
+            .align_y(Alignment::Center),
+    )
+    .direction(scrollable::Direction::Horizontal(
+        scrollable::Scrollbar::new().width(2).scroller_width(2),
+    ))
+    .style(ui::scroll_style(theme.ui))
+    .width(Length::Fill);
+    row![
+        bar,
+        ui::small_icon_button(Icon::More, false, theme).on_press(Msg::Menu),
+    ]
+    .spacing(2.0 * GRID)
+    .padding([0.0, 2.0 * GRID])
+    .height(HEIGHT)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn tab<'a>(
+    id: DocId,
+    label: &str,
+    active: bool,
+    focused: bool,
+    modified: bool,
+    deleted: bool,
     theme: &AppTheme,
 ) -> Element<'a, Msg> {
     let ui = theme.ui;
-    let active = ws.active_in(pane);
-    let tabs = ws.labels(pane).into_iter().map(|(id, label)| {
-        let modified = ws.get(id).is_some_and(|d| d.is_modified());
-        // Deleted on disk (file watcher): still open, marked.
-        let deleted = ws.get(id).is_some_and(Document::is_deleted);
-        let is_active = Some(id) == active;
-        let label = match (deleted, modified) {
-            (true, _) => format!("{label} (eliminato){}", if modified { " ●" } else { "" }),
-            (false, true) => format!("{label} ●"),
-            (false, false) => label,
-        };
-        let path = ws.get(id).and_then(|d| d.buffer().path());
-        let fg = if deleted {
-            Some(color(theme.diagnostics.error))
-        } else {
-            path.and_then(|p| git.color(p, theme))
-        };
-        let label = text(label).size(13).color_maybe(fg);
-        let close = button(text("×").size(13))
-            .padding([0, 4])
-            .style(button::text)
-            .on_press(Msg::Close(id));
-        let content = row![label, close]
-            .spacing(6)
-            .align_y(iced::Alignment::Center);
-        let tab = container(content).padding([4, 10]).style(move |_| {
-            let (bg, fg) = match (is_active, focused) {
-                (true, true) => (ui.tab_active, ui.foreground),
-                (true, false) => (ui.tab_active, ui.muted),
-                (false, _) => (ui.panel, ui.muted),
-            };
-            container::background(color(bg)).color(color(fg))
-        });
-        mouse_area(tab)
-            .on_press(Msg::Activate(id))
-            .on_middle_press(Msg::Close(id))
-            .into()
-    });
-    let bar = scrollable(row(tabs).spacing(1))
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::new().width(2).scroller_width(2),
-        ))
-        .width(Length::Fill);
-    let menu = menu.then(|| {
-        button(text("File").size(13))
-            .padding([4, 10])
-            .style(button::text)
-            .on_press(Msg::Menu)
-    });
-    container(row![menu, bar].align_y(iced::Alignment::Center))
+    // Two files with the same name: the folder after it.
+    let (dir, name) = label.rsplit_once('/').unwrap_or(("", label));
+    let name = ui::label(name.to_owned()).font(ui::MEDIUM);
+    let name = if deleted {
+        name.color(color(theme.diagnostics.error))
+    } else {
+        name
+    };
+    let mark: Element<'a, Msg> = if modified {
+        ui::dot(7.0, color(ui.accent_bright))
+    } else {
+        space().into()
+    };
+    let content = row![
+        name,
+        (!dir.is_empty()).then(|| ui::label(dir.to_owned()).color(color(ui.muted))),
+        deleted.then(|| ui::small("(eliminato)").color(color(theme.diagnostics.error))),
+        container(mark).center(if modified { 16.0 } else { 2.0 * GRID }),
+    ]
+    .spacing(1.5 * GRID)
+    .align_y(Alignment::Center);
+    // The × covers the dot: same place, same background.
+    let cover = if active { ui.tab_active } else { ui.panel };
+    let close =
+        container(ui::small_icon_button(Icon::Close, false, theme).on_press(Msg::Close(id)))
+            .style(move |_| container::background(color(cover)));
+    let close = container(close)
         .width(Length::Fill)
-        .style(move |_| container::background(color(ui.panel)).color(color(ui.foreground)))
+        .height(Length::Fill)
+        .padding(Padding::ZERO.right(2.0 * GRID))
+        .align_x(Alignment::End)
+        .align_y(Alignment::Center);
+    mouse_area(hover(ui::tab(content, active, focused, theme), close))
+        .on_press(Msg::Activate(id))
+        .on_middle_press(Msg::Close(id))
+        .interaction(mouse::Interaction::Pointer)
         .into()
 }

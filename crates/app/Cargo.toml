@@ -3,7 +3,7 @@ name = "editor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "KrustyCode, un editor di codice"
+description = "Krusty Code, un editor di codice"
 
 [[bin]]
 name = "krustycode"
@@ -39,7 +39,7 @@ iced_runtime = "0.14"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "block2", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow", "block2", "objc2-core-foundation"] }
 
 # Icon and version info of the .exe (rc.exe of the Windows SDK).
 [target.'cfg(windows)'.build-dependencies]
@@ -49,7 +49,7 @@ winresource = "0.1"
 workspace = true
 
 [package.metadata.bundle]
-name = "KrustyCode"
+name = "Krusty Code"
 identifier = "it.cristianoaloigi.krustycode.editor"
 icon = ["crates/app/assets/icon.png"]
 category = "public.app-category.developer-tools"

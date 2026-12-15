@@ -26,9 +26,38 @@ pub fn last_folder() -> Option<PathBuf> {
     read(&file()?)
 }
 
-/// Remembers `folder` for the next start.
+/// Remembers `folder` for the next start and among the recent ones.
 pub fn save_last_folder(folder: &Path) -> io::Result<()> {
-    file().map_or(Ok(()), |f| write(&f, folder))
+    let Some(file) = file() else {
+        return Ok(());
+    };
+    write(&file, folder)?;
+    remember(&file.with_file_name("recent_folders"), folder)
+}
+
+const MAX_RECENT: usize = 10;
+
+/// The folders opened, the latest first; those that no longer exist are
+/// left out.
+pub fn recent_folders() -> Vec<PathBuf> {
+    let mut folders = file().map_or_else(Vec::new, |f| recent(&f.with_file_name("recent_folders")));
+    folders.retain(|f| f.is_dir());
+    folders
+}
+
+/// One per line.
+fn recent(file: &Path) -> Vec<PathBuf> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    text.lines().map(PathBuf::from).collect()
+}
+
+fn remember(file: &Path, folder: &Path) -> io::Result<()> {
+    let mut folders = recent(file);
+    folders.retain(|f| f != folder);
+    folders.insert(0, folder.to_path_buf());
+    folders.truncate(MAX_RECENT);
+    let lines: Vec<_> = folders.iter().filter_map(|f| f.to_str()).collect();
+    std::fs::write(file, lines.join("\n"))
 }
 
 fn read(file: &Path) -> Option<PathBuf> {
@@ -59,6 +88,11 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         write(&file, &folder).unwrap();
         assert_eq!(read(&file), Some(folder.clone()));
+        let list = dir.join("data/recent_folders");
+        for name in ["a", "b", "a"] {
+            remember(&list, Path::new(name)).unwrap();
+        }
+        assert_eq!(recent(&list), [Path::new("a"), Path::new("b")]);
         std::fs::remove_dir(&folder).unwrap();
         assert_eq!(read(&file), None);
         std::fs::remove_dir_all(&dir).unwrap();

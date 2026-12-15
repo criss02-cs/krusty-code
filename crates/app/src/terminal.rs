@@ -7,16 +7,16 @@ use std::path::Path;
 
 use editor_terminal::{Frame, Mouse, Notice, Options, Palette, Rgb, Size, Terminal};
 use iced::futures::channel::mpsc::unbounded;
-use iced::widget::{button, column, container, mouse_area, opaque, operation, row, space, text};
-use iced::{Element, Length, Task, mouse};
+use iced::widget::{column, container, hover, mouse_area, opaque, operation, row, space};
+use iced::{Alignment, Element, Length, Task, mouse};
 
 use crate::commands::{Cmd, by_id};
 use crate::modal::Modal;
 use crate::theme::{AppTheme, color};
+use crate::ui::{self, GRID, Icon};
 use crate::widget::terminal::{TERMINAL_ID, TermEvent, TerminalView};
 use crate::{App, Message, file_tree, widget};
 
-const SPLITTER: f32 = 3.0;
 const MIN_HEIGHT: f32 = 80.0;
 /// Left to the editors while dragging the separator.
 const MIN_ABOVE: f32 = 120.0;
@@ -44,6 +44,8 @@ struct Tab {
     title: Option<String>,
     /// What is drawn.
     frame: Frame,
+    /// A program is running, not just the shell.
+    busy: bool,
     /// The pressed button selects text: the program does not want it.
     selecting: bool,
 }
@@ -51,6 +53,7 @@ struct Tab {
 impl Tab {
     fn refresh(&mut self) {
         self.frame = self.terminal.frame();
+        self.busy = self.terminal.busy();
     }
 }
 
@@ -58,7 +61,7 @@ pub struct Terminals {
     tabs: Vec<Tab>,
     /// Index in `tabs`.
     active: usize,
-    visible: bool,
+    pub visible: bool,
     /// The widget has the keyboard.
     focused: bool,
     /// The picker was opened from the terminal: closing it goes back there.
@@ -271,6 +274,7 @@ impl App {
             frame: terminal.frame(),
             terminal,
             title: None,
+            busy: false,
             selecting: false,
         });
         t.active = t.tabs.len() - 1;
@@ -313,7 +317,7 @@ impl App {
             // A hidden one is not asked for its frame: no more redraws come
             // from it until it is shown again.
             Notice::Redraw if on_screen => tab.refresh(),
-            Notice::Redraw => {}
+            Notice::Redraw => tab.busy = tab.terminal.busy(),
             Notice::Title(title) => tab.title = title,
             Notice::Copy(text) => self.copy_text(text),
             Notice::Failed => return self.terminals.close(id),
@@ -462,57 +466,51 @@ impl App {
         if !t.visible {
             return [space().height(0).into(), space().height(0).into()];
         }
-        let ui = self.theme.ui;
-        let splitter = mouse_area(
-            container(space())
-                .width(Length::Fill)
-                .height(SPLITTER)
-                .style(move |_| container::background(color(ui.border))),
-        )
-        .on_press(Message::Term(Msg::StartResize))
-        .interaction(mouse::Interaction::ResizingVertically);
-
-        let small = |label: &'static str, msg: Msg| {
-            button(text(label).size(13))
-                .padding([3, 8])
-                .style(button::text)
-                .on_press(Message::Term(msg))
-        };
+        let theme = &self.theme;
+        let splitter = mouse_area(space().width(Length::Fill).height(ui::GAP))
+            .on_press(Message::Term(Msg::StartResize))
+            .interaction(mouse::Interaction::ResizingVertically);
         let tabs = t.tabs.iter().enumerate().map(|(i, tab)| {
-            let (bg, fg) = if i == t.active {
-                (self.theme.terminal.background, ui.foreground)
+            let active = i == t.active;
+            let cover = if active {
+                theme.ui.tab_active
             } else {
-                (ui.panel, ui.muted)
+                theme.ui.panel
             };
             let label = row![
-                text(self.terminal_title(tab.id)).size(12),
-                button(text("×").size(13))
-                    .padding([0, 4])
-                    .style(button::text)
-                    .on_press(Message::Term(Msg::Close(tab.id)))
+                tab.busy
+                    .then(|| ui::dot(7.0, color(theme.diagnostics.success))),
+                ui::label(self.terminal_title(tab.id)).font(ui::MEDIUM),
             ]
-            .spacing(6)
-            .align_y(iced::Alignment::Center);
-            mouse_area(
-                container(label)
-                    .padding([3, 10])
-                    .style(move |_| container::background(color(bg)).color(color(fg))),
-            )
-            .on_press(Message::Term(Msg::Activate(tab.id)))
-            .on_middle_press(Message::Term(Msg::Close(tab.id)))
-            .into()
+            .spacing(1.5 * GRID)
+            .align_y(Alignment::Center);
+            let close = ui::small_icon_button(Icon::Close, false, theme)
+                .on_press(Message::Term(Msg::Close(tab.id)));
+            let close = container(close).style(move |_| container::background(color(cover)));
+            let close = container(close)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(iced::Padding::ZERO.right(GRID))
+                .align_x(Alignment::End)
+                .align_y(Alignment::Center);
+            mouse_area(hover(ui::tab(label, active, false, theme), close))
+                .on_press(Message::Term(Msg::Activate(tab.id)))
+                .on_middle_press(Message::Term(Msg::Close(tab.id)))
+                .interaction(mouse::Interaction::Pointer)
+                .into()
         });
-        let bar = container(
-            row![
-                row(tabs).spacing(1),
-                small("+", Msg::New),
-                space().width(Length::Fill),
-                small("Nascondi", Msg::Hide)
-            ]
-            .align_y(iced::Alignment::Center),
-        )
-        .width(Length::Fill)
-        .style(move |_| container::background(color(ui.panel)).color(color(ui.muted)));
+        let button =
+            |icon, msg| ui::small_icon_button(icon, false, theme).on_press(Message::Term(msg));
+        let bar = row![
+            row(tabs).spacing(GRID),
+            button(Icon::Plus, Msg::New),
+            space().width(Length::Fill),
+            button(Icon::ChevronDown, Msg::Hide)
+        ]
+        .spacing(GRID)
+        .padding([0.0, 2.0 * GRID])
+        .height(10.0 * GRID)
+        .align_y(Alignment::Center);
         let view = TerminalView {
             frame: t.tabs.get(t.active).map(|tab| &tab.frame),
             size: t.size,
@@ -522,7 +520,9 @@ impl App {
             app_keys: &t.app_keys,
             on_event: |event| Message::Term(Msg::Event(event)),
         };
-        let panel = container(column![bar, Element::from(view)]).height(t.height);
+        let view = container(Element::from(view))
+            .padding(iced::Padding::from([0.0, 2.0 * GRID]).bottom(ui::GAP));
+        let panel = ui::pane(column![bar, view], theme).height(t.height);
         [splitter.into(), panel.into()]
     }
 

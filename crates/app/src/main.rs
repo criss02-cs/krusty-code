@@ -24,6 +24,8 @@ mod logs;
 mod lsp;
 #[cfg(target_os = "macos")]
 mod mac_menu;
+#[cfg(target_os = "macos")]
+mod mac_window;
 mod markdown;
 mod menu;
 mod modal;
@@ -45,6 +47,7 @@ mod swipe;
 mod tabs;
 mod terminal;
 mod theme;
+mod titlebar;
 #[allow(dead_code, unused_imports)] // le viste lo adottano un passo alla volta
 mod ui;
 #[cfg(test)]
@@ -115,8 +118,8 @@ struct App {
     /// The first key of a two-key shortcut: the next key completes it.
     chord: Option<Chord>,
     keymap: Keymap,
-    /// The "File" menu is open.
-    menu: bool,
+    menu: Option<menu::Menu>,
+    window: titlebar::State,
     lsp: lsp::Lsp,
     diagnostics: diagnostics::Diagnostics,
     /// Diagnostics (and hover) at the mouse or the cursor.
@@ -236,6 +239,9 @@ enum Message {
     /// A click outside the picker.
     ClosePicker,
     Menu(menu::Msg),
+    /// Opens a menu under the mouse.
+    OpenMenu(menu::Which),
+    Window(titlebar::Msg),
     Tab(PaneId, tabs::Msg),
     /// The splits and the tabs dragged between panes.
     Pane(panes::Msg),
@@ -301,7 +307,8 @@ impl App {
             modals: VecDeque::new(),
             chord: None,
             keymap: Keymap::default(),
-            menu: false,
+            menu: None,
+            window: titlebar::State::default(),
             lsp: lsp::Lsp::new(),
             diagnostics: diagnostics::Diagnostics::default(),
             popup: None,
@@ -353,6 +360,7 @@ impl App {
             | Message::Pointer(..)
             | Message::ClosePicker
             | Message::Menu(_)
+            | Message::OpenMenu(_)
             | Message::Tab(..)
             | Message::Global(..)
             | Message::Key(..)
@@ -368,6 +376,7 @@ impl App {
                 terminal::Msg::Notice(..) | terminal::Msg::EndResize => false,
                 _ => true,
             },
+            Message::Window(_) => false,
             // A drag must end even under a dialog.
             Message::Pane(_)
             | Message::OpenPicked(_)
@@ -542,19 +551,33 @@ impl App {
                 operation::focus(widget::EDITOR_ID)
             }
             Message::Tab(pane, tabs::Msg::Close(id)) => self.request_close(vec![(pane, id)], false),
+            Message::Tab(pane, tabs::Msg::Menu) => {
+                self.focus_pane(pane);
+                return self.update(Message::OpenMenu(menu::Which::Pane));
+            }
             Message::Pane(msg) => self.pane_message(msg),
-            Message::Tab(_, tabs::Msg::Menu) => {
-                self.menu = !self.menu;
+            Message::OpenMenu(which) => {
+                let mut folders = Vec::new();
+                if which == menu::Which::Project {
+                    folders = editor_config::recent_folders();
+                    folders.retain(|f| self.ws.root() != Some(f));
+                }
+                self.menu = Some(menu::Menu::new(which, file_tree::cursor(), folders));
                 Task::none()
             }
             Message::Menu(menu::Msg::Close) => {
-                self.menu = false;
+                self.menu = None;
                 Task::none()
             }
             Message::Menu(menu::Msg::Pick(cmd)) => {
-                self.menu = false;
+                self.menu = None;
                 self.run(cmd)
             }
+            Message::Menu(menu::Msg::Folder(path)) => {
+                self.menu = None;
+                return self.update(Message::FolderPicked(Some(path)));
+            }
+            Message::Window(msg) => self.window_message(msg),
             Message::Global(key, status) => self.global(key, status),
             Message::Palette(msg) => self.palette_message(msg),
             Message::Tree(msg) => self.tree_message(msg),
@@ -571,7 +594,10 @@ impl App {
             }
             Message::Started => {
                 #[cfg(target_os = "macos")]
-                mac_menu::remove_quit();
+                {
+                    mac_menu::remove_quit();
+                    mac_window::hide_buttons();
+                }
                 Task::none()
             }
             Message::CloseWindow => self.request_quit(),
@@ -773,7 +799,7 @@ impl App {
             Resolved::Run(cmd) => Some(Global::Run(cmd)),
             Resolved::Pending(first) => {
                 self.chord = Some(first);
-                self.menu = false;
+                self.menu = None;
                 None
             }
             Resolved::None => keymap::fixed(&press.key, press.modifiers),
@@ -782,7 +808,7 @@ impl App {
 
     fn global(&mut self, key: Global, status: event::Status) -> Task<Message> {
         // Any key closes the menu; Esc does nothing else.
-        if std::mem::take(&mut self.menu) && key == Global::Escape {
+        if self.menu.take().is_some() && key == Global::Escape {
             return Task::none();
         }
         if key == Global::Escape {
@@ -969,6 +995,7 @@ impl App {
             Cmd::TabClose => self.request_close(vec![(self.ws.pane(), self.ws.active_id())], false),
             Cmd::SplitRight => self.split(Axis::Vertical),
             Cmd::SplitDown => self.split(Axis::Horizontal),
+            Cmd::ToggleSplit => self.toggle_split(),
             Cmd::FocusPane1 => self.focus_nth(0),
             Cmd::FocusPane2 => self.focus_nth(1),
             Cmd::FocusPane3 => self.focus_nth(2),
@@ -1524,7 +1551,7 @@ impl App {
     fn view(&self) -> Element<'_, Message> {
         let status = status_bar::view(self.status_info(), &self.theme).map(Message::Status);
         let [term_splitter, terminal] = self.terminal_panel();
-        let main = column![self.panes_view(), term_splitter, terminal, status];
+        let main = column![self.panes_view(), term_splitter, terminal];
         // Always the same children: the editor keeps its state when the
         // panel is shown or hidden.
         let (side, splitter): (Element<'_, Message>, Element<'_, Message>) = if self.sidebar.visible
@@ -1546,13 +1573,16 @@ impl App {
             };
             (
                 self.sidebar
-                    .frame(content, self.git.files().len(), &self.theme),
-                self.sidebar.splitter(&self.theme).map(Message::Tree),
+                    .frame(content, self.git.change_count(), &self.theme),
+                file_tree::Sidebar::splitter().map(Message::Tree),
             )
         } else {
             (space().width(0).into(), space().width(0).into())
         };
-        let main = iced::widget::row![side, splitter, main];
+        let panes = container(iced::widget::row![side, splitter, main])
+            .padding([0.0, ui::GAP])
+            .height(iced::Length::Fill);
+        let main = column![self.title_bar(), panes, status];
         let side_layer: Element<'_, Message> = if self.sidebar.resizing {
             file_tree::Sidebar::resize_layer().map(Message::Tree)
         } else if let Some(layer) = self.terminal_resize_layer() {
@@ -1580,20 +1610,22 @@ impl App {
             None => space().into(),
         };
         let modal: Element<'_, Message> = match &self.modal {
-            Some(modal) => modal.view().map(Message::Modal),
+            Some(modal) => modal.view(&self.theme).map(Message::Modal),
             None => space().into(),
         };
-        let menu: Element<'_, Message> = if self.menu {
-            menu::view(&self.keymap, self.sidebar.offset()).map(Message::Menu)
-        } else {
-            space().into()
+        let menu: Element<'_, Message> = match &self.menu {
+            Some(menu) => menu
+                .view(&self.keymap, self.window.size(), &self.theme)
+                .map(Message::Menu),
+            None => space().into(),
         };
         let times = if self.frame_times.shown {
             self.frame_times.overlay()
         } else {
             space().into()
         };
-        stack![main, side_layer, overlay, menu, modal, times].into()
+        let edges = self.resize_edges();
+        stack![main, side_layer, overlay, menu, modal, times, edges].into()
     }
 
     fn status_info(&self) -> status_bar::Info<'_> {
@@ -1640,7 +1672,7 @@ impl App {
     fn title(&self) -> String {
         let doc = self.doc();
         let dirty = if doc.is_modified() { " ●" } else { "" };
-        // The workspace folder, like other editors ("main.rs — progetto — KrustyCode").
+        // The workspace folder, like other editors ("main.rs — progetto — Krusty Code").
         match self.ws.root().and_then(Path::file_name) {
             Some(root) => format!(
                 "{}{dirty} — {} — {APP_TITLE}",
@@ -1652,9 +1684,12 @@ impl App {
     }
 }
 
-fn global_event(event: Event, status: event::Status, _window: window::Id) -> Option<Message> {
+fn global_event(event: Event, status: event::Status, window: window::Id) -> Option<Message> {
     match event {
         Event::Window(window::Event::CloseRequested) => Some(Message::CloseWindow),
+        Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => {
+            Some(Message::Window(titlebar::Msg::Resized(window, size)))
+        }
         // Also when a widget used it: it may end a drag started elsewhere.
         Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
             Some(Message::Pane(panes::Msg::Released))
@@ -1705,7 +1740,7 @@ fn side_buttons() -> Task<Message> {
 }
 
 /// The application's name, in the window title.
-const APP_TITLE: &str = "KrustyCode";
+const APP_TITLE: &str = "Krusty Code";
 
 /// The window icon: 64×64 RGBA, made from `assets/icon.png`.
 fn window_icon() -> Option<window::Icon> {
@@ -1786,11 +1821,14 @@ fn main() -> ExitCode {
         ..iced::Settings::default()
     })
     .window(window::Settings {
-        size: iced::Size::new(1000.0, 720.0),
         icon: window_icon(),
         // The close button asks about unsaved changes first.
         exit_on_close_request: false,
-        ..window::Settings::default()
+        ..titlebar::settings()
+    })
+    .style(|app: &App, _| iced::theme::Style {
+        background_color: theme::color(app.theme.ui.window),
+        text_color: theme::color(app.theme.ui.foreground),
     })
     .run();
 

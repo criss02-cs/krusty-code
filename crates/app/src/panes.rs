@@ -11,12 +11,11 @@ use iced::{Color, Element, Length, Task, mouse};
 
 use crate::search_bar::SearchBar;
 use crate::theme::color;
+use crate::ui::{self, GAP};
 use crate::{App, Message, tabs, widget};
 
-/// The separator between two panes, and how far from it the mouse can be to
-/// drag it.
-const GAP: f32 = 3.0;
-const LEEWAY: f32 = 3.0;
+/// How far from the space between two panes the mouse can be to drag it.
+const LEEWAY: f32 = 2.0;
 const MIN_SIZE: f32 = 120.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -122,6 +121,10 @@ impl Panes {
         });
     }
 
+    pub fn many(&self) -> bool {
+        self.grid.len() > 1
+    }
+
     pub fn cancel_drag(&mut self) {
         self.drag = None;
     }
@@ -149,6 +152,23 @@ impl App {
         let new = self.ws.split();
         self.panes.split(from, new, axis);
         // The new view has no scroll yet: it shows the cursor.
+        self.center += 1;
+        operation::focus(widget::EDITOR_ID)
+    }
+
+    /// One pane becomes two; several become the active one, with the tabs of
+    /// all.
+    pub(crate) fn toggle_split(&mut self) -> Task<Message> {
+        if !self.panes.many() {
+            return self.split(Axis::Vertical);
+        }
+        let (to, active) = (self.ws.pane(), self.ws.active_id());
+        for pane in self.panes.order() {
+            for id in self.ws.tabs(pane).to_vec() {
+                self.ws.move_tab(pane, id, to);
+            }
+        }
+        self.ws.activate(active);
         self.center += 1;
         operation::focus(widget::EDITOR_ID)
     }
@@ -220,30 +240,26 @@ impl App {
 
     pub(crate) fn panes_view(&self) -> Element<'_, Message> {
         let order = self.panes.order();
-        let first = order.first().copied();
-        let border = color(self.theme.ui.border);
         let grid = pane_grid::PaneGrid::new(&self.panes.grid, |_, pane, _| {
-            self.pane_view(*pane, Some(*pane) == first, order.len() > 1)
-                .into()
+            self.pane_view(*pane, order.len() > 1).into()
         })
         .spacing(GAP)
         .min_size(MIN_SIZE)
         .on_resize(LEEWAY, |e| Message::Pane(Msg::Resize(e)));
-        // The separators are what shows between the panes.
-        container(grid)
-            .style(move |_| container::background(border))
-            .into()
+        grid.into()
     }
 
     /// Always the same children, whatever is open: the editor keeps its
     /// state (scroll, focus).
-    fn pane_view(&self, pane: PaneId, first: bool, many: bool) -> Element<'_, Message> {
+    fn pane_view(&self, pane: PaneId, many: bool) -> Element<'_, Message> {
         let focused = pane == self.ws.pane();
-        let tabs = tabs::view(&self.ws, pane, focused, first, &self.git, &self.theme)
+        let tabs = tabs::view(&self.ws, pane, focused, &self.theme)
             .map(move |msg| Message::Tab(pane, msg));
         // The bar works on the active view, and is shown over it.
         let bar: Element<'_, Message> = match &self.search {
-            Some(bar) if focused => bar.view(self.doc(), self.primary()).map(Message::Search),
+            Some(bar) if focused => bar
+                .view(self.doc(), self.primary(), &self.theme)
+                .map(Message::Search),
             _ => space().height(0).into(),
         };
         let layer: Element<'_, Message> = match &self.panes.drag {
@@ -266,15 +282,14 @@ impl App {
             }
             _ => space().into(),
         };
-        stack![
-            column![
-                tabs,
-                bar,
-                stack![self.editor(pane, focused), self.compare_view(pane)]
-            ],
-            layer
-        ]
-        .into()
+        let content = column![
+            tabs,
+            bar,
+            // The rounded corners stay free.
+            container(stack![self.editor(pane, focused), self.compare_view(pane)])
+                .padding(iced::Padding::ZERO.bottom(GAP)),
+        ];
+        stack![ui::pane(content, &self.theme), layer].into()
     }
 
     fn editor(&self, pane: PaneId, focused: bool) -> Element<'_, Message> {
@@ -366,6 +381,17 @@ mod tests {
         // A click moves the focus.
         ui.click(900.0, 300.0);
         assert_eq!(ui.app.ws.pane(), right);
+        // All the tabs in one pane, and split again.
+        let toggle = || Message::Menu(crate::menu::Msg::Pick(crate::Cmd::ToggleSplit));
+        let (ids, active) = (ui.app.ws.ids().count(), ui.app.ws.active_id());
+        ui.send(toggle());
+        assert_eq!(ui.app.panes.order(), [right]);
+        assert_eq!(ui.app.ws.tabs(right).len(), ids);
+        assert_eq!(ui.app.ws.active_id(), active);
+        ui.send(toggle());
+        ui.chord("k", MOD);
+        ui.chord("\\", MOD);
+        assert_eq!(ui.app.panes.order().len(), 3);
         // Ctrl+W on the only tab closes the pane, without questions: the
         // document is still open elsewhere.
         ui.chord("w", MOD);
@@ -493,9 +519,9 @@ mod tests {
             .scrolls
             .get(ui.app.ws.pane(), ui.app.ws.active_id());
         assert!(scrolled.unwrap().1 > 300_000.0);
-        ui.click(x + 300.0, y + lh * 1.5);
+        ui.click(x + 303.0, y + lh * 1.5);
         let a = ui.app.primary().head;
-        ui.click(x + 300.0, y + lh * 2.5);
+        ui.click(x + 303.0, y + lh * 2.5);
         let b = ui.app.primary().head;
         let line_start = |n| ui.app.doc().rope().line_to_char(n);
         assert!(a < head && a > head - 200, "{a} {head}");

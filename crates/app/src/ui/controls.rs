@@ -245,7 +245,7 @@ pub fn segmented<'a, M: Clone + 'a>(
 }
 
 /// The body of a tab: raised if active, with a rust line at the bottom that
-/// follows the corners (`underline`: the editor's, not the terminal's).
+/// follows the corners (`underline`: the pane with the keyboard).
 pub fn tab<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
     active: bool,
@@ -267,7 +267,7 @@ pub fn tab<'a, M: 'a>(
     // The line is what shows of a rust shape under the body.
     let line = active && underline;
     container(body)
-        .height(if underline { 30 } else { 26 })
+        .height(30)
         .padding(iced::Padding::ZERO.bottom(if line { 2.0 } else { 0.0 }))
         .style(move |_| container::Style {
             background: line.then(|| {

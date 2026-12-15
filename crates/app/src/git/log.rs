@@ -8,19 +8,20 @@ use editor_git::{Commit, CommitFiles, Graph, Log, Oid, RefKind};
 use iced::advanced::layout::{Layout, Limits, Node};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
 use iced::advanced::widget::{Tree, Widget};
-use iced::widget::{Column, button, column, container, mouse_area, row, text, tooltip};
+use iced::widget::{Column, column, container, row, text, tooltip};
 use iced::{
     Alignment, Border, Color, Element, Length, Rectangle, Renderer, Size, Task, Theme, mouse,
 };
 
-use super::{MAX_FILES, Msg, SIZE, background, file_cell};
+use super::{MAX_FILES, Msg, background, file_row};
 use crate::file_tree::Mode;
 use crate::theme::{AppTheme, color};
+use crate::ui::{self, GRID, Icon, RowState};
 use crate::{App, Message};
 
 /// Commits read at first, and added by "Mostra altri".
 const PAGE: usize = 200;
-const ROW: f32 = 24.0;
+const ROW: f32 = ui::ROW;
 /// Width of a column of the graph.
 const LANE: f32 = 11.0;
 /// Columns drawn, at most: the others are on the last one.
@@ -88,21 +89,19 @@ impl History {
 
     /// The title of the list: a click hides it or shows it.
     pub fn title<'a>(&self, theme: &AppTheme) -> Element<'a, Msg> {
-        let arrow = if self.collapsed { "▸" } else { "▾" };
-        let muted = color(theme.ui.muted);
+        let arrow = if self.collapsed {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        };
         let words = row![
-            text(arrow).size(18).line_height(iced::Pixels(14.0)),
-            text("COMMIT").size(11)
+            ui::icon(arrow, 12.0, color(theme.ui.muted)),
+            ui::caption("Commit", theme)
         ]
-        .spacing(5)
+        .spacing(1.5 * GRID)
         .align_y(Alignment::Center);
-        let title = container(words)
-            .width(Length::Fill)
-            .padding([6, 10])
-            .style(move |_| container::Style::default().color(muted));
-        mouse_area(title)
+        ui::list_row(words, RowState::Normal, theme)
             .on_press(Msg::ToggleCommits)
-            .interaction(mouse::Interaction::Pointer)
             .into()
     }
 
@@ -118,8 +117,12 @@ impl History {
             let open = self.open.get(&commit.oid);
             rows = rows.push(commit_row(commit, open.is_some(), theme));
             let note = |s: String| {
-                let words = text(s).size(SIZE).color(color(theme.ui.muted));
-                below(commit, container(words).padding([0, 10]).into(), theme)
+                let words = ui::label(s).color(color(theme.ui.muted));
+                below(
+                    commit,
+                    container(words).padding([0.0, 2.0 * GRID]).into(),
+                    theme,
+                )
             };
             let files = match open {
                 None => continue,
@@ -139,10 +142,9 @@ impl History {
             for (i, file) in files.iter().enumerate().take(MAX_FILES) {
                 let info = (file.path.as_path(), file.status, file.from.as_deref());
                 let selected = shown == Some((commit.oid, i));
-                let cell = mouse_area(file_cell(info, root, selected, theme))
-                    .on_press(Msg::OpenPast(commit.oid, i))
-                    .interaction(mouse::Interaction::Pointer);
-                rows = rows.push(below(commit, cell.into(), theme));
+                let open = Msg::OpenPast(commit.oid, i);
+                let cell = file_row(info, root, selected, open, theme);
+                rows = rows.push(below(commit, cell, theme));
             }
             if files.len() > MAX_FILES {
                 let others = files.len() - MAX_FILES;
@@ -150,18 +152,14 @@ impl History {
             }
         }
         if self.log.more {
-            let accent = color(theme.ui.accent);
             let label = if self.running {
                 "Lettura…"
             } else {
                 "Mostra altri"
             };
-            rows = rows.push(
-                button(text(label).size(SIZE).color(accent))
-                    .padding([5, 10])
-                    .style(|_: &Theme, _| button::Style::default())
-                    .on_press(Msg::MoreCommits),
-            );
+            let label = ui::label(label).color(color(theme.ui.accent_bright));
+            rows =
+                rows.push(ui::list_row(label, RowState::Normal, theme).on_press(Msg::MoreCommits));
         }
         rows.into()
     }
@@ -254,14 +252,12 @@ fn below<'a>(commit: &'a Commit, content: Element<'a, Msg>, theme: &AppTheme) ->
 }
 
 fn commit_row<'a>(commit: &'a Commit, open: bool, theme: &AppTheme) -> Element<'a, Msg> {
-    let ui = theme.ui;
-    let muted = color(ui.muted);
-    let one_line = |s: &'a str| text(s).size(SIZE).wrapping(text::Wrapping::None);
+    let muted = color(theme.ui.muted);
     let is_head = commit.refs.iter().any(|(k, _)| *k == RefKind::Current);
     let dot = if is_head { Dot::Head } else { Dot::Commit };
     let label = row![
-        one_line(&commit.summary),
-        one_line(&commit.author).size(SIZE - 1).color(muted)
+        ui::label(&commit.summary),
+        ui::small(&commit.author).color(muted)
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -272,29 +268,23 @@ fn commit_row<'a>(commit: &'a Commit, open: bool, theme: &AppTheme) -> Element<'
     .spacing(6)
     .align_y(Alignment::Center);
     if let Some((kind, name)) = commit.refs.first() {
-        cells = cells.push(badge(*kind, one_line(name), theme));
+        cells = cells.push(badge(*kind, ui::small(name), theme));
     }
     if commit.refs.len() > 1 {
-        let others = text(format!("+{}", commit.refs.len() - 1)).size(SIZE - 2);
+        let others = ui::small(format!("+{}", commit.refs.len() - 1));
         cells = cells.push(others.color(muted));
     }
     if commit.local_only {
-        cells = cells.push(text("↑").size(SIZE).color(color(ui.accent)));
+        cells = cells.push(ui::icon(Icon::ArrowUp, 12.0, color(theme.ui.accent_bright)));
     }
-    let cells = container(cells)
-        .height(ROW)
-        .padding(iced::Padding::default().right(10))
-        .align_y(Alignment::Center)
-        .style({
-            let bg = open.then(|| color(ui.current_line).into());
-            move |_| container::Style {
-                background: bg,
-                ..container::Style::default()
-            }
-        });
-    let cells = mouse_area(cells)
-        .on_press(Msg::ToggleCommit(commit.oid))
-        .interaction(mouse::Interaction::Pointer);
+    let state = if open {
+        RowState::Selected
+    } else {
+        RowState::Normal
+    };
+    let cells = ui::list_row(cells, state, theme)
+        .padding(iced::Padding::ZERO.right(2.0 * GRID))
+        .on_press(Msg::ToggleCommit(commit.oid));
     tooltip(cells, details(commit, theme), tooltip::Position::Right)
         .gap(4)
         .into()
@@ -302,20 +292,20 @@ fn commit_row<'a>(commit: &'a Commit, open: bool, theme: &AppTheme) -> Element<'
 
 fn badge<'a>(kind: RefKind, name: text::Text<'a>, theme: &AppTheme) -> Element<'a, Msg> {
     let tint = color(match kind {
-        RefKind::Current => theme.ui.accent,
+        RefKind::Current => theme.ui.accent_bright,
         RefKind::Branch => theme.git.added,
         RefKind::Remote => theme.terminal.magenta,
         RefKind::Tag => theme.git.modified,
     });
-    container(name.size(SIZE - 2).color(tint))
-        .padding([1, 5])
+    container(name.size(ui::CAPTION).color(tint))
+        .padding([0.0, 1.5 * GRID])
         .max_width(110)
         .clip(true)
         .style(move |_| container::Style {
             border: Border {
                 color: tint,
                 width: 1.0,
-                radius: 4.0.into(),
+                radius: ui::PILL.into(),
             },
             ..container::Style::default()
         })
@@ -330,34 +320,28 @@ fn details<'a>(commit: &'a Commit, theme: &AppTheme) -> Element<'a, Msg> {
     }
     let who = format!("{}, {}", commit.author, commit.date);
     let mut content = column![
-        text(who).size(SIZE).color(muted),
-        text(message.join("\n")).size(SIZE),
+        text(who).size(ui::SMALL).color(muted),
+        text(message.join("\n")).size(ui::TEXT),
     ]
     .spacing(8);
     if !commit.refs.is_empty() {
         let names = commit.refs.iter().map(|(_, name)| name.as_str());
         let names = names.collect::<Vec<_>>().join(", ");
-        content = content.push(text(names).size(SIZE).color(color(theme.ui.accent)));
+        content = content.push(
+            text(names)
+                .size(ui::SMALL)
+                .color(color(theme.ui.accent_bright)),
+        );
     }
     let id = if commit.local_only {
         format!("{} · non ancora inviato", commit.oid.short())
     } else {
         commit.oid.short()
     };
-    let content = content.push(text(id).size(SIZE - 1).color(muted));
-    let (popup, border, fg) = (theme.ui.popup, theme.ui.border, theme.ui.foreground);
-    container(content)
-        .padding(10)
+    let content = content.push(text(id).size(ui::SMALL).color(muted));
+    ui::popover(content, theme)
+        .padding(3.0 * GRID)
         .max_width(460)
-        .style(move |_| {
-            container::background(color(popup))
-                .color(color(fg))
-                .border(Border {
-                    color: color(border),
-                    width: 1.0,
-                    radius: 4.0.into(),
-                })
-        })
         .into()
 }
 

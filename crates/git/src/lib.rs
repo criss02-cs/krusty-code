@@ -40,6 +40,8 @@ impl Oid {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     New,
+    /// New, and git does not know it yet.
+    Untracked,
     Modified,
     /// Only of files: their folders are modified.
     Deleted,
@@ -106,7 +108,8 @@ impl Snapshot {
                 Item::IndexWorktree(item) => match item.summary() {
                     None => continue,
                     Some(Summary::Conflict) => Status::Conflict,
-                    Some(Summary::Added | Summary::IntentToAdd) => Status::New,
+                    Some(Summary::Added) => Status::Untracked,
+                    Some(Summary::IntentToAdd) => Status::New,
                     Some(Summary::Removed) => Status::Deleted,
                     Some(_) => Status::Modified,
                 },
@@ -114,7 +117,7 @@ impl Snapshot {
             let Some(path) = names.path(item.location()) else {
                 continue;
             };
-            if status == Status::New && path.is_dir() {
+            if status == Status::Untracked && path.is_dir() {
                 self.new_folders.insert(path.clone());
             }
             self.add(path, status);
@@ -130,15 +133,20 @@ impl Snapshot {
     /// A file may come twice: what is staged and what is on disk, in any
     /// order.
     fn add(&mut self, path: PathBuf, status: Status) {
-        use Status::{Conflict, Deleted, Modified, New};
+        use Status::{Conflict, Deleted, Modified, New, Untracked};
         let both = match (self.files.get(&path), status) {
             (None, s) => s,
             (Some(Conflict), _) | (_, Conflict) => Conflict,
             // Removed from the index and still there, or staged and gone.
-            (Some(New), Deleted) | (Some(Deleted), New) if path.exists() => Modified,
+            (Some(New | Untracked), Deleted) | (Some(Deleted), New | Untracked)
+                if path.exists() =>
+            {
+                Modified
+            }
             (Some(Deleted), _) | (_, Deleted) => Deleted,
             (Some(New), _) | (_, New) => New,
-            (Some(Modified), Modified) => Modified,
+            (Some(Modified), _) | (_, Modified) => Modified,
+            (Some(Untracked), Untracked) => Untracked,
         };
         self.files.insert(path, both);
     }
@@ -147,9 +155,10 @@ impl Snapshot {
     /// file is modified, even if it also has new ones.
     fn add_folders(&mut self, top: &Path) {
         let rank = |s| match s {
-            Status::New => 0,
-            Status::Modified | Status::Deleted => 1,
-            Status::Conflict => 2,
+            Status::Untracked => 0,
+            Status::New => 1,
+            Status::Modified | Status::Deleted => 2,
+            Status::Conflict => 3,
         };
         for (path, status) in &self.changes {
             let status = match status {
@@ -178,7 +187,7 @@ impl Snapshot {
         found.copied().or_else(|| {
             path.ancestors()
                 .any(|p| self.new_folders.contains(p))
-                .then_some(Status::New)
+                .then_some(Status::Untracked)
         })
     }
 
@@ -438,15 +447,15 @@ mod tests {
         assert_eq!(status(&repo.0.join("src")), Some(Status::Modified));
         assert_eq!(status(&repo.0.join("old")), Some(Status::Modified));
         assert_eq!(status(&repo.0), None);
-        assert_eq!(status(&untracked), Some(Status::New));
-        assert_eq!(status(untracked.parent().unwrap()), Some(Status::New));
+        assert_eq!(status(&untracked), Some(Status::Untracked));
+        assert_eq!(status(untracked.parent().unwrap()), Some(Status::Untracked));
         assert_eq!(status(&staged), Some(Status::New));
         assert_eq!(status(&log), None);
         let changes = s.changes().iter().map(|(p, s)| (p.as_path(), *s));
         assert_eq!(
             changes.collect::<Vec<_>>(),
             [
-                (untracked.as_path(), Status::New),
+                (untracked.as_path(), Status::Untracked),
                 (&removed, Status::Deleted),
                 (&modified, Status::Modified),
                 (&staged, Status::New),

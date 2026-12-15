@@ -49,6 +49,7 @@ pub enum Cmd {
     ShowChanges,
     SplitRight,
     SplitDown,
+    ToggleSplit,
     FocusPane1,
     FocusPane2,
     FocusPane3,
@@ -251,6 +252,12 @@ pub static COMMANDS: &[Info] = &[
         "pane.split_down",
         "Vista: dividi in basso",
         &["mod+k mod+\\"],
+    ),
+    app(
+        Cmd::ToggleSplit,
+        "pane.toggle_split",
+        "Vista: dividi o unisci i pannelli",
+        &[],
     ),
     app(
         Cmd::FocusPane1,

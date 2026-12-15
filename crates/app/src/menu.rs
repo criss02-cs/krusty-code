@@ -1,100 +1,134 @@
-//! Menu "File" disegnato dall'app (iced non ha menu nativi): si apre dal
-//! pulsante a sinistra della barra delle tab.
+//! I menu disegnati dall'app (iced non ne ha): quello generale dal logo, i
+//! progetti recenti dalla pill del progetto, i comandi di un pannello. Si
+//! aprono sotto il mouse. Le voci sono i comandi del registro.
 
-use iced::widget::{button, column, container, mouse_area, opaque, row, rule, space, text};
-use iced::{Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
+use std::path::PathBuf;
+
+use iced::widget::{Column, container, mouse_area, opaque, row, space};
+use iced::{Alignment, Element, Length, Padding, Point};
 
 use crate::commands::Cmd;
 use crate::keymap::Keymap;
+use crate::theme::{AppTheme, color};
+use crate::ui::{self, GRID, RowState};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Msg {
     Pick(Cmd),
+    /// A recent project.
+    Folder(PathBuf),
     /// A click outside the menu.
     Close,
 }
 
-/// Height of the tab bar: the menu opens just below it, at `left` (the
-/// start of the tab bar, after the side panel).
-const TOP: f32 = 25.0;
-
-pub fn view(keymap: &Keymap, left: f32) -> Element<'static, Msg> {
-    let entry = |label, cmd| entry(label, keymap.shortcut_text(cmd), cmd);
-    let entries = column![
-        entry("Nuovo file", Cmd::FileNew),
-        entry("Apri file…", Cmd::FileOpen),
-        entry("Apri cartella…", Cmd::FolderOpen),
-        separator(),
-        entry("Salva", Cmd::FileSave),
-        entry("Chiudi tab", Cmd::TabClose),
-        separator(),
-        entry("Tutti i comandi…", Cmd::Palette),
-        entry("Impostazioni", Cmd::Settings),
-        entry("Impostazioni del progetto", Cmd::ProjectSettings),
-        entry("Tema…", Cmd::ThemeSelect),
-        separator(),
-        entry("Esci", Cmd::Quit),
-    ]
-    .padding(4);
-    let card = container(entries).width(260).style(card_style);
-    let placed = container(opaque(card))
-        .padding(Padding::ZERO.top(TOP).left(left + 2.0))
-        .width(Length::Fill)
-        .height(Length::Fill);
-    // Clicks outside the menu close it and never reach what is behind.
-    opaque(mouse_area(placed).on_press(Msg::Close))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    App,
+    Project,
+    Pane,
 }
 
-fn entry(label: &'static str, shortcut: String, cmd: Cmd) -> Element<'static, Msg> {
-    let content = row![
-        text(label).size(13),
-        space::horizontal(),
-        text(shortcut).size(12).style(|theme: &Theme| text::Style {
-            color: Some(
-                theme
-                    .extended_palette()
-                    .background
-                    .base
-                    .text
-                    .scale_alpha(0.55)
-            ),
-        }),
-    ];
-    button(content)
-        .width(Length::Fill)
-        .padding([4, 10])
-        .style(|theme: &Theme, status| {
-            let palette = theme.extended_palette();
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: hovered.then(|| palette.primary.weak.color.into()),
-                text_color: palette.background.base.text,
-                border: Border::default().rounded(4),
-                ..button::Style::default()
+/// An open menu.
+pub struct Menu {
+    which: Which,
+    /// Where the click was.
+    at: Point,
+    folders: Vec<PathBuf>,
+}
+
+const WIDTH: f32 = 280.0;
+
+impl Menu {
+    /// `folders`: the recent ones, for the project's menu.
+    pub fn new(which: Which, at: Point, folders: Vec<PathBuf>) -> Self {
+        Self { which, at, folders }
+    }
+
+    pub fn view<'a>(
+        &'a self,
+        keymap: &Keymap,
+        window: iced::Size,
+        theme: &AppTheme,
+    ) -> Element<'a, Msg> {
+        let entry = |label: &'a str, cmd| entry(label, keymap.shortcut_text(cmd), cmd, theme);
+        let entries: Vec<Element<'a, Msg>> = match self.which {
+            Which::App => vec![
+                entry("Nuovo file", Cmd::FileNew),
+                entry("Apri file…", Cmd::FileOpen),
+                entry("Apri cartella…", Cmd::FolderOpen),
+                separator(theme),
+                entry("Salva", Cmd::FileSave),
+                entry("Chiudi tab", Cmd::TabClose),
+                separator(theme),
+                entry("Tutti i comandi…", Cmd::Palette),
+                entry("Impostazioni", Cmd::Settings),
+                entry("Impostazioni del progetto", Cmd::ProjectSettings),
+                entry("Tema…", Cmd::ThemeSelect),
+                separator(theme),
+                entry("Esci", Cmd::Quit),
+            ],
+            Which::Project => {
+                let mut entries: Vec<Element<'a, Msg>> = Vec::new();
+                if !self.folders.is_empty() {
+                    let title = container(ui::caption("Progetti recenti", theme));
+                    entries.push(title.padding([1.5 * GRID, 2.0 * GRID]).into());
+                    entries.extend(self.folders.iter().map(|f| folder(f, theme)));
+                    entries.push(separator(theme));
+                }
+                entries.push(entry("Apri cartella…", Cmd::FolderOpen));
+                entries
             }
-        })
+            Which::Pane => vec![
+                entry("Dividi a destra", Cmd::SplitRight),
+                entry("Dividi in basso", Cmd::SplitDown),
+                entry("Unisci i pannelli", Cmd::ToggleSplit),
+                separator(theme),
+                entry("Cerca nel file", Cmd::Find),
+                entry("Formatta", Cmd::Format),
+                separator(theme),
+                entry("Chiudi tab", Cmd::TabClose),
+            ],
+        };
+        let card = ui::popover(Column::with_children(entries).padding(GRID), theme).width(WIDTH);
+        // Below the bar the click was in, inside the window.
+        let left = (self.at.x - 4.0 * GRID)
+            .min(window.width - WIDTH - 2.0 * GRID)
+            .max(2.0 * GRID);
+        let placed = container(opaque(card))
+            .padding(Padding::ZERO.top(self.at.y + 4.0 * GRID).left(left))
+            .width(Length::Fill)
+            .height(Length::Fill);
+        // Clicks outside the menu close it and never reach what is behind.
+        opaque(mouse_area(placed).on_press(Msg::Close))
+    }
+}
+
+fn entry<'a>(label: &'a str, keys: String, cmd: Cmd, theme: &AppTheme) -> Element<'a, Msg> {
+    let content = row![
+        ui::label(label),
+        space::horizontal(),
+        ui::small(keys).color(color(theme.ui.muted)),
+    ]
+    .align_y(Alignment::Center);
+    ui::list_row(content, RowState::Normal, theme)
         .on_press(Msg::Pick(cmd))
         .into()
 }
 
-fn separator() -> Element<'static, Msg> {
-    container(rule::horizontal(1)).padding([4, 6]).into()
+fn folder<'a>(path: &'a std::path::Path, theme: &AppTheme) -> Element<'a, Msg> {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let parent = path.parent().map(|p| p.display().to_string());
+    let content = row![
+        ui::label(name.to_string_lossy()),
+        ui::small(parent.unwrap_or_default()).color(color(theme.ui.muted)),
+    ]
+    .spacing(2.0 * GRID)
+    .align_y(Alignment::Center);
+    ui::list_row(content, RowState::Normal, theme)
+        .on_press(Msg::Folder(path.to_path_buf()))
+        .into()
 }
 
-fn card_style(theme: &Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.weak.color.into()),
-        border: Border {
-            color: palette.background.strong.color,
-            width: 1.0,
-            radius: 6.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::BLACK.scale_alpha(0.4),
-            offset: Vector::new(0.0, 4.0),
-            blur_radius: 16.0,
-        },
-        ..container::Style::default()
-    }
+fn separator<'a>(theme: &AppTheme) -> Element<'a, Msg> {
+    container(ui::divider(theme)).padding([GRID, 0.0]).into()
 }

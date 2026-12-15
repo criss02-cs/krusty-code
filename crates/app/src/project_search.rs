@@ -19,19 +19,18 @@ use iced::futures::channel::mpsc::unbounded;
 use iced::task::Handle;
 use iced::widget::text::Span;
 use iced::widget::{
-    Column, Id, button, column, container, mouse_area, operation, rich_text, row, scrollable,
-    space, text, text_input, tooltip,
+    Column, Id, column, container, operation, rich_text, row, scrollable, text, tooltip,
 };
-use iced::{Alignment, Element, Font, Length, Padding, Task, Theme, mouse};
+use iced::{Alignment, Element, Font, Length, Padding, Task};
 
 use crate::modal::Modal;
 use crate::theme::{AppTheme, color};
+use crate::ui::{self, GRID, Icon, Kind, RowState};
 use crate::{App, Message, background, widget};
 
 pub const QUERY_ID: Id = Id::new("project-search");
 /// Lines shown at most (the search itself stops at `MAX_MATCHES`).
 const MAX_ROWS: usize = 1000;
-const SIZE: u32 = 13;
 
 #[derive(Debug, Clone)]
 pub enum Item {
@@ -179,52 +178,44 @@ impl ProjectSearch {
     pub fn view<'a>(&'a self, root: &'a Path, theme: &AppTheme) -> Element<'a, Msg> {
         let ui = theme.ui;
         let input = |placeholder: &'a str, value: &'a str, on: fn(String) -> Msg| {
-            text_input(placeholder, value)
-                .on_input(on)
-                .size(SIZE)
-                .padding([3, 6])
+            ui::field(placeholder, value, theme).on_input(on)
         };
-        let query_row = row![
-            input("Cerca", &self.query.text, Msg::Query).id(QUERY_ID),
-            toggle(
-                "Aa",
+        let q = &self.query;
+        let options = [
+            (
+                Icon::Case,
                 "Maiuscole/minuscole",
-                self.query.case_sensitive,
-                Msg::ToggleCase
+                q.case_sensitive,
+                Msg::ToggleCase,
             ),
-            toggle(
-                "ab",
-                "Parola intera",
-                self.query.whole_word,
-                Msg::ToggleWord
-            ),
-            toggle(
-                ".*",
+            (Icon::Word, "Parola intera", q.whole_word, Msg::ToggleWord),
+            (
+                Icon::Regex,
                 "Espressione regolare",
-                self.query.regex,
-                Msg::ToggleRegex
+                q.regex,
+                Msg::ToggleRegex,
             ),
-        ]
-        .spacing(2)
-        .align_y(Alignment::Center);
-        let replace_all = button(text("Tutto").size(SIZE))
-            .padding([3, 8])
-            .style(button::secondary)
-            .on_press_maybe(
-                (!self.results.is_empty() && self.state != State::Running)
-                    .then_some(Msg::ReplaceAll),
-            );
+        ];
+        let mut query_row = row![input("Cerca", &q.text, Msg::Query).id(QUERY_ID)]
+            .spacing(0.5 * GRID)
+            .align_y(Alignment::Center);
+        for (icon, words, on, msg) in options {
+            let button = ui::small_icon_button(icon, on, theme).on_press(msg);
+            query_row = query_row.push(ui::tip(button, words, tooltip::Position::Bottom, theme));
+        }
+        let replace_all = ui::action("Tutto", Kind::Secondary, theme).on_press_maybe(
+            (!self.results.is_empty() && self.state != State::Running).then_some(Msg::ReplaceAll),
+        );
         let replace_row = row![
             input("Sostituisci", &self.replace, Msg::Replace),
-            tooltip(
+            ui::tip(
                 replace_all,
-                container(text("Sostituisci in tutti i file").size(12))
-                    .padding(4)
-                    .style(container::rounded_box),
+                "Sostituisci in tutti i file",
                 tooltip::Position::Bottom,
+                theme
             ),
         ]
-        .spacing(4)
+        .spacing(GRID)
         .align_y(Alignment::Center);
         let muted = color(ui.muted);
         let form = column![
@@ -236,12 +227,12 @@ impl ProjectSearch {
                 Msg::Include
             ),
             input("File da escludere", &self.exclude, Msg::Exclude),
-            text(self.status()).size(12).color(muted),
+            text(self.status()).size(ui::SMALL).color(muted),
         ]
-        .spacing(5)
-        .padding(Padding::from([6, 8]));
+        .spacing(1.5 * GRID)
+        .padding(Padding::from([0.0, 2.5 * GRID]).bottom(1.5 * GRID));
 
-        let accent = color(ui.accent);
+        let accent = color(ui.accent_bright);
         let removed = color(theme.diagnostics.error);
         let searcher = (!self.replace.is_empty())
             .then(|| Searcher::new(self.query.clone()).ok())
@@ -251,8 +242,8 @@ impl ProjectSearch {
         for file in &self.results {
             if rows >= MAX_ROWS {
                 list = list.push(
-                    container(text("Altri risultati non mostrati").size(12).color(muted))
-                        .padding([4, 8]),
+                    container(ui::small("Altri risultati non mostrati").color(muted))
+                        .padding([GRID, 2.0 * GRID]),
                 );
                 break;
             }
@@ -265,22 +256,28 @@ impl ProjectSearch {
                 .parent()
                 .map(|d| d.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
-            let header = row![
-                text(if collapsed { "▸" } else { "▾" })
-                    .size(SIZE)
-                    .width(12)
-                    .color(muted),
-                text(name).size(SIZE),
-                text(dir).size(11).color(muted),
-                space::horizontal(),
-                text(file.count().to_string()).size(11).color(muted),
+            let chevron = if collapsed {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            };
+            let names = row![
+                ui::label(name).color(color(ui.foreground)),
+                ui::small(dir).color(muted)
             ]
-            .spacing(6)
+            .spacing(1.5 * GRID)
+            .align_y(Alignment::Center);
+            let header = row![
+                ui::icon(chevron, 12.0, muted),
+                ui::file_mark(&file.path, theme),
+                container(names).width(Length::Fill).clip(true),
+                ui::small(file.count().to_string()).color(muted),
+            ]
+            .spacing(1.5 * GRID)
             .align_y(Alignment::Center);
             list = list.push(
-                mouse_area(container(header).padding([3, 8]).width(Length::Fill))
-                    .on_press(Msg::ToggleFile(file.path.clone()))
-                    .interaction(mouse::Interaction::Pointer),
+                ui::list_row(header, RowState::Normal, theme)
+                    .on_press(Msg::ToggleFile(file.path.clone())),
             );
             rows += 1;
             if collapsed {
@@ -294,37 +291,32 @@ impl ProjectSearch {
                 let spans = preview(line, searcher.as_ref(), &self.replace, accent, removed);
                 let (from, to) = line.ranges.first().copied().unwrap_or((0, 0));
                 let content = row![
-                    text(format!("{}", line.line + 1))
-                        .size(11)
+                    ui::small((line.line + 1).to_string())
+                        .font(ui::MONO)
                         .color(muted)
-                        .width(34),
-                    rich_text(spans).size(SIZE).wrapping(text::Wrapping::None),
+                        .width(9.0 * GRID)
+                        .align_x(Alignment::End),
+                    rich_text(spans)
+                        .size(ui::SMALL)
+                        .font(ui::MONO)
+                        .wrapping(text::Wrapping::None),
                 ]
-                .spacing(4)
+                .spacing(2.0 * GRID)
                 .align_y(Alignment::Center);
-                list = list.push(
-                    button(container(content).clip(true))
-                        .padding(Padding::from([2, 8]).left(20))
-                        .width(Length::Fill)
-                        .style(|theme: &Theme, status| {
-                            let palette = theme.extended_palette();
-                            button::Style {
-                                background: matches!(status, button::Status::Hovered)
-                                    .then(|| palette.background.strong.color.into()),
-                                text_color: palette.background.base.text,
-                                ..button::Style::default()
-                            }
-                        })
-                        .on_press(Msg::Open {
-                            path: file.path.clone(),
-                            line: line.line,
-                            from,
-                            to,
-                        }),
-                );
+                list = list.push(ui::list_row(content, RowState::Normal, theme).on_press(
+                    Msg::Open {
+                        path: file.path.clone(),
+                        line: line.line,
+                        from,
+                        to,
+                    },
+                ));
             }
         }
-        column![form, scrollable(list).height(Length::Fill)].into()
+        let list = scrollable(container(list).padding([0.0, 1.5 * GRID]))
+            .style(ui::scroll_style(ui))
+            .height(Length::Fill);
+        column![form, list].into()
     }
 }
 
@@ -387,25 +379,6 @@ fn preview(
     }
     spans.push(Span::new(text_of(at, chars.len())));
     spans
-}
-
-fn toggle<'a>(label: &'a str, tip: &'a str, active: bool, msg: Msg) -> Element<'a, Msg> {
-    let style: fn(&Theme, button::Status) -> button::Style = if active {
-        button::primary
-    } else {
-        button::text
-    };
-    tooltip(
-        button(text(label).size(12))
-            .padding([3, 5])
-            .on_press(msg)
-            .style(style),
-        container(text(tip).size(12))
-            .padding(4)
-            .style(container::rounded_box),
-        tooltip::Position::Bottom,
-    )
-    .into()
 }
 
 impl App {

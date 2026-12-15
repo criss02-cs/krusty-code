@@ -9,25 +9,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use editor_project::tree::Tree;
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{
-    Column, Id, button, column, container, mouse_area, opaque, operation, row, rule, scrollable,
-    space, text, text_input,
+    Column, Id, column, container, mouse_area, opaque, operation, row, scrollable, space,
 };
-use iced::{Border, Color, Element, Length, Padding, Point, Shadow, Task, Theme, Vector, mouse};
+use iced::{Alignment, Element, Length, Padding, Point, Task, mouse};
 
 use crate::git::Git;
 use crate::modal::Modal;
 use crate::theme::{AppTheme, color};
+use crate::ui::{self, GRID, Icon, Kind, RowState};
 use crate::{App, Message, widget};
 
 /// The field of a new name (new file, rename).
 pub const INPUT_ID: Id = Id::new("tree-input");
 const SCROLL_ID: Id = Id::new("tree-scroll");
-const MIN_WIDTH: f32 = 150.0;
+const MIN_WIDTH: f32 = 200.0;
 const MAX_WIDTH: f32 = 600.0;
-const ROW_HEIGHT: f32 = 22.0;
 const INDENT: f32 = 12.0;
-const SIZE: u32 = 13;
-const SPLITTER: f32 = 3.0;
 
 /// The last cursor position the subscription saw (x and y as `f32` bits):
 /// the context menu opens there. A message per mouse move would rebuild
@@ -115,6 +112,7 @@ pub enum Msg {
     RightClick(Option<PathBuf>),
     Menu(MenuAction),
     CloseMenu,
+    Fold,
     Input(String),
     Submit,
     StartResize,
@@ -136,6 +134,8 @@ pub struct Sidebar {
     pub mode: Mode,
     pub menu: Option<ContextMenu>,
     pub editing: Option<Editing>,
+    /// The folder's title hides its content.
+    folded: bool,
     /// The list's scroll and height, to keep the selection in view.
     scroll: (f32, f32),
 }
@@ -144,23 +144,15 @@ impl Sidebar {
     pub fn new(root: Option<&Path>) -> Self {
         Self {
             visible: true,
-            width: 240.0,
+            width: 264.0,
             tree: root.map_or_else(Tree::empty, Tree::new),
             focused: false,
             resizing: false,
             mode: Mode::Files,
             menu: None,
             editing: None,
+            folded: false,
             scroll: (0.0, 0.0),
-        }
-    }
-
-    /// Where the editor column starts: the panel and its splitter.
-    pub fn offset(&self) -> f32 {
-        if self.visible {
-            self.width + SPLITTER
-        } else {
-            0.0
         }
     }
 
@@ -175,12 +167,12 @@ impl Sidebar {
         else {
             return Task::none();
         };
-        let y = i as f32 * ROW_HEIGHT;
+        let y = i as f32 * ui::ROW;
         let (offset, height) = self.scroll;
         let target = if y < offset {
             y
-        } else if y + ROW_HEIGHT > offset + height && height > 0.0 {
-            y + ROW_HEIGHT - height
+        } else if y + ui::ROW > offset + height && height > 0.0 {
+            y + ui::ROW - height
         } else {
             return Task::none();
         };
@@ -202,20 +194,40 @@ impl Sidebar {
     ) -> Element<'a, Msg> {
         let ui = theme.ui;
         let mut rows = Column::new();
+        let indent = |depth: usize| space().width(depth as f32 * INDENT);
         let input_row = |depth: usize| -> Element<'a, Msg> {
             let value = self.editing.as_ref().map_or("", |e| e.value.as_str());
-            container(
-                text_input("", value)
-                    .id(INPUT_ID)
-                    .on_input(Msg::Input)
-                    .on_submit(Msg::Submit)
-                    .size(SIZE)
-                    .padding([1, 4]),
-            )
-            .padding(Padding::ZERO.left(depth as f32 * INDENT + 18.0).right(4))
-            .height(ROW_HEIGHT)
-            .into()
+            let field = ui::field("", value, theme)
+                .id(INPUT_ID)
+                .on_input(Msg::Input)
+                .on_submit(Msg::Submit)
+                .padding([0.5 * GRID, 1.5 * GRID]);
+            row![indent(depth + 1), field]
+                .padding([0.0, 2.0 * GRID])
+                .height(ui::ROW)
+                .align_y(Alignment::Center)
+                .into()
         };
+        let chevron = |open: bool| {
+            let which = if open {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            };
+            container(ui::icon(which, 12.0, color(ui.muted))).center(16)
+        };
+        let title = self.tree.root().file_name().map_or_else(
+            || self.tree.root().display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let title = row![
+            chevron(!self.folded),
+            ui::label(title)
+                .font(ui::SEMIBOLD)
+                .color(color(ui.foreground)),
+        ]
+        .spacing(GRID)
+        .align_y(Alignment::Center);
         let new_in = match self.editing.as_ref().map(|e| &e.kind) {
             Some(EditKind::NewFile { dir } | EditKind::NewFolder { dir }) => Some(dir.as_path()),
             _ => None,
@@ -223,7 +235,12 @@ impl Sidebar {
         if new_in == Some(self.tree.root()) {
             rows = rows.push(input_row(0));
         }
-        for r in self.tree.rows() {
+        let shown = if self.folded {
+            Vec::new()
+        } else {
+            self.tree.rows()
+        };
+        for r in shown {
             let path = &r.entry.path;
             let renaming = matches!(
                 self.editing.as_ref().map(|e| &e.kind),
@@ -233,141 +250,121 @@ impl Sidebar {
                 rows = rows.push(input_row(r.depth));
                 continue;
             }
-            let icon = match (r.entry.is_dir, r.expanded) {
-                (true, true) => "▾",
-                (true, false) => "▸",
-                (false, _) => "",
-            };
-            let fg = if r.entry.ignored {
-                color(ui.muted)
-            } else {
-                git.color(path, theme)
-                    .unwrap_or_else(|| color(ui.foreground))
-            };
             let is_active = active == Some(path.as_path());
             let is_selected = self.tree.selected.as_deref() == Some(path.as_path());
-            let bg = if is_selected && self.focused {
-                Some(Color {
-                    a: 0.35,
-                    ..color(ui.accent)
-                })
-            } else if is_active || is_selected {
-                Some(color(ui.current_line))
-            } else {
-                None
+            let state = match (is_active, is_selected) {
+                (_, true) if self.focused => RowState::Focused,
+                (true, _) => RowState::Active,
+                (false, true) => RowState::Selected,
+                (false, false) => RowState::Normal,
             };
+            let mark: Element<'a, Msg> = if r.entry.is_dir {
+                chevron(r.expanded).into()
+            } else {
+                container(ui::file_mark(path, theme)).center(16).into()
+            };
+            let name = ui::label(r.entry.name.as_str());
+            let name = if r.entry.ignored && state == RowState::Normal {
+                name.color(color(ui.muted))
+            } else {
+                name
+            };
+            let status = (!r.entry.ignored)
+                .then(|| git.letter(path, theme))
+                .flatten()
+                .filter(|_| !r.entry.is_dir);
             let content = row![
-                text(icon).size(SIZE).width(14).color(color(ui.muted)),
-                text(r.entry.name.as_str()).size(SIZE).color(fg),
+                indent(r.depth + 1),
+                mark,
+                container(name).width(Length::Fill).clip(true),
+                status.map(|(letter, tint)| ui::letter(letter, tint)),
             ]
-            .spacing(4);
-            let cell = container(content)
-                .padding(Padding::ZERO.left(r.depth as f32 * INDENT + 4.0).top(3))
-                .width(Length::Fill)
-                .height(ROW_HEIGHT)
-                .clip(true)
-                .style(move |_| container::Style {
-                    background: bg.map(Into::into),
-                    ..container::Style::default()
-                });
+            .spacing(GRID)
+            .align_y(Alignment::Center);
             rows = rows.push(
-                mouse_area(cell)
-                    .on_press(Msg::Click(path.clone()))
-                    .on_right_press(Msg::RightClick(Some(path.clone())))
-                    .interaction(mouse::Interaction::Pointer),
+                mouse_area(ui::list_row(content, state, theme).on_press(Msg::Click(path.clone())))
+                    .on_right_press(Msg::RightClick(Some(path.clone()))),
             );
             if r.expanded && new_in == Some(path.as_path()) {
                 rows = rows.push(input_row(r.depth + 1));
             }
         }
-        let title = self.tree.root().file_name().map_or_else(
-            || self.tree.root().display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-        let header =
-            container(text(title.to_uppercase()).size(11).color(color(ui.muted))).padding([6, 10]);
         let list = scrollable(rows)
             .id(SCROLL_ID)
+            .style(ui::scroll_style(ui))
             .on_scroll(|v| Msg::Scrolled {
                 offset: v.absolute_offset().y,
                 height: v.bounds().height,
             })
             .height(Length::Fill);
-        mouse_area(container(column![header, list]).height(Length::Fill))
-            .on_right_press(Msg::RightClick(None))
-            .into()
+        let title = ui::list_row(title, RowState::Normal, theme).on_press(Msg::Fold);
+        mouse_area(
+            container(column![title, list])
+                .padding([0.0, 1.5 * GRID])
+                .height(Length::Fill),
+        )
+        .on_right_press(Msg::RightClick(None))
+        .into()
     }
 
     /// Both views when no folder is open.
     pub fn no_folder<'a>(theme: &AppTheme) -> Element<'a, Message> {
         let open = crate::menu::Msg::Pick(crate::commands::Cmd::FolderOpen);
         column![
-            text("Nessuna cartella aperta")
-                .size(SIZE)
-                .color(color(theme.ui.muted)),
-            button(
-                text("Apri cartella")
-                    .size(SIZE)
-                    .center()
-                    .width(Length::Fill)
-            )
-            .width(Length::Fill)
-            .on_press(Message::Menu(open)),
+            ui::label("Nessuna cartella aperta").color(color(theme.ui.muted)),
+            ui::action("Apri cartella", Kind::Primary, theme).on_press(Message::Menu(open)),
         ]
-        .spacing(10)
-        .padding(10)
+        .spacing(3.0 * GRID)
+        .padding(4.0 * GRID)
         .height(Length::Fill)
         .into()
     }
 
-    /// The panel: the views' tabs (git's with the number of changed files)
-    /// and the current view.
+    /// The panel: the views (git's with the number of changed files) and the
+    /// current one.
     pub fn frame<'a>(
         &self,
         content: Element<'a, Message>,
         changes: usize,
         theme: &AppTheme,
     ) -> Element<'a, Message> {
-        let ui = theme.ui;
-        let tab = |label: String, mode: Mode| -> Element<'a, Message> {
-            let active = self.mode == mode;
-            let fg = color(if active { ui.foreground } else { ui.muted });
-            button(text(label).size(11).color(fg))
-                .padding([6, 10])
-                .style(|_: &Theme, _| button::Style::default())
-                .on_press(Message::Tree(Msg::Mode(mode)))
-                .into()
+        let segment = |label, mode: Mode, count: usize| {
+            let content = row![
+                ui::label(label).font(ui::MEDIUM),
+                (count > 0).then(|| ui::badge(count, theme.diagnostics.warning, theme)),
+            ]
+            .spacing(1.5 * GRID)
+            .align_y(Alignment::Center);
+            (
+                content.into(),
+                self.mode == mode,
+                Message::Tree(Msg::Mode(mode)),
+            )
         };
-        let tabs = row![
-            tab("ESPLORA".to_owned(), Mode::Files),
-            tab("CERCA".to_owned(), Mode::Search),
-            tab(
-                match changes {
-                    0 => "GIT".to_owned(),
-                    n => format!("GIT ({n})"),
-                },
-                Mode::Git
-            ),
-        ];
-        container(column![tabs, rule::horizontal(1), content])
-            .width(self.width)
-            .height(Length::Fill)
-            .style(move |_| container::background(color(ui.panel)).color(color(ui.foreground)))
-            .into()
+        let views = ui::segmented(
+            [
+                segment("File", Mode::Files, 0),
+                segment("Cerca", Mode::Search, 0),
+                segment("Git", Mode::Git, changes),
+            ],
+            theme,
+        );
+        let content = container(content).padding(Padding::ZERO.bottom(1.5 * GRID));
+        ui::pane(
+            column![container(views).padding(2.5 * GRID), content],
+            theme,
+        )
+        .width(self.width)
+        .height(Length::Fill)
+        .into()
     }
 
-    /// The handle between the panel and the editor.
-    pub fn splitter<'a>(&self, theme: &AppTheme) -> Element<'a, Msg> {
-        let border = color(theme.ui.border);
-        mouse_area(
-            container(space())
-                .width(SPLITTER)
-                .height(Length::Fill)
-                .style(move |_| container::background(border)),
-        )
-        .on_press(Msg::StartResize)
-        .interaction(mouse::Interaction::ResizingHorizontally)
-        .into()
+    /// The space between the panel and the editor resizes them.
+    pub fn splitter<'a>() -> Element<'a, Msg> {
+        mouse_area(space().width(ui::GAP).height(Length::Fill))
+            .on_press(Msg::StartResize)
+            .interaction(mouse::Interaction::ResizingHorizontally)
+            .into()
     }
 
     /// While resizing: a layer over the window that follows the mouse.
@@ -384,56 +381,28 @@ impl Sidebar {
     pub fn menu_layer<'a>(&self, theme: &AppTheme) -> Option<Element<'a, Msg>> {
         let menu = self.menu.as_ref()?;
         let is_root = menu.path == self.tree.root();
-        let entry = |label: &'static str, action| -> Element<'a, Msg> {
-            button(text(label).size(SIZE))
-                .width(Length::Fill)
-                .padding([4, 10])
-                .style(|theme: &Theme, status| {
-                    let palette = theme.extended_palette();
-                    button::Style {
-                        background: matches!(status, button::Status::Hovered)
-                            .then(|| palette.primary.weak.color.into()),
-                        text_color: palette.background.base.text,
-                        ..button::Style::default()
-                    }
-                })
-                .on_press(Msg::Menu(action))
-                .into()
+        let entry = |label: &'static str, action| {
+            ui::list_row(ui::label(label), RowState::Normal, theme).on_press(Msg::Menu(action))
         };
+        let separator = || container(ui::divider(theme)).padding([GRID, 0.0]);
         let mut items = column![
             entry("Nuovo file", MenuAction::NewFile),
             entry("Nuova cartella", MenuAction::NewFolder),
         ];
         if !is_root {
             items = items
-                .push(rule::horizontal(1))
+                .push(separator())
                 .push(entry("Rinomina", MenuAction::Rename))
                 .push(entry("Elimina", MenuAction::Delete));
         }
         items = items
-            .push(rule::horizontal(1))
+            .push(separator())
             .push(entry("Copia percorso", MenuAction::CopyPath))
             .push(entry(
                 "Copia percorso relativo",
                 MenuAction::CopyRelativePath,
             ));
-        let border = color(theme.ui.border);
-        let card = container(items.padding(4))
-            .width(220)
-            .style(move |theme: &Theme| container::Style {
-                background: Some(theme.extended_palette().background.weak.color.into()),
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: 6.0.into(),
-                },
-                shadow: Shadow {
-                    color: Color::BLACK.scale_alpha(0.4),
-                    offset: Vector::new(0.0, 3.0),
-                    blur_radius: 10.0,
-                },
-                ..container::Style::default()
-            });
+        let card = ui::popover(items.padding(GRID), theme).width(230);
         let placed = container(opaque(card))
             .padding(Padding::ZERO.top(menu.at.y).left(menu.at.x))
             .width(Length::Fill)
@@ -492,6 +461,10 @@ impl App {
                 sidebar.menu = Some(ContextMenu { path, at: cursor() });
                 Task::none()
             }
+            Msg::Fold => {
+                sidebar.folded = !sidebar.folded;
+                Task::none()
+            }
             Msg::CloseMenu => {
                 sidebar.menu = None;
                 Task::none()
@@ -515,7 +488,7 @@ impl App {
             }
             Msg::Resize(x) => {
                 if sidebar.resizing {
-                    sidebar.width = clamp_width(x);
+                    sidebar.width = clamp_width(x - 1.5 * ui::GAP);
                 }
                 Task::none()
             }
@@ -540,6 +513,7 @@ impl App {
         };
         match action {
             MenuAction::NewFile | MenuAction::NewFolder => {
+                sidebar.folded = false;
                 if dir != sidebar.tree.root() {
                     sidebar.tree.expand(&dir);
                 }

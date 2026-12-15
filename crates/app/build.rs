@@ -6,8 +6,8 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/krustycode.ico")
-            .set("ProductName", "KrustyCode")
-            .set("FileDescription", "KrustyCode")
+            .set("ProductName", "Krusty Code")
+            .set("FileDescription", "Krusty Code")
             .set("InternalName", "krustycode");
         if let Err(e) = res.compile() {
             // Without the SDK the program still builds, only without the icon.

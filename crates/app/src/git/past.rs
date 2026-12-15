@@ -170,10 +170,14 @@ impl App {
             }
             State::Reading | State::Nothing => space().height(Length::Fill).into(),
         };
-        let open = tool("Apri il file", Msg::OpenFile(past.path.clone()));
+        let open = tool(
+            "Apri il file",
+            Msg::OpenFile(past.path.clone()),
+            &self.theme,
+        );
         // Not if it is gone since.
         let open = past.path.is_file().then_some(open);
-        let tools = row![open, tool("Chiudi", Msg::Leave)];
+        let tools = row![open, tool("Chiudi", Msg::Leave, &self.theme)].spacing(crate::ui::GRID);
         let title = format!("{name}    {commits}    {state}");
         compare_frame(title, count, tools.into(), body, &self.theme)
     }

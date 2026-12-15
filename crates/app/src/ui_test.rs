@@ -26,6 +26,7 @@ const SIZE: Size = Size::new(1000.0, 700.0);
 
 pub struct Ui {
     pub app: App,
+    size: Size,
     cache: Option<Cache>,
     renderer: iced::Renderer,
     cursor: mouse::Cursor,
@@ -61,6 +62,10 @@ impl Drop for TempDir {
 
 impl Ui {
     pub fn new(ws: Workspace) -> Self {
+        Self::sized(ws, SIZE)
+    }
+
+    pub fn sized(ws: Workspace, size: Size) -> Self {
         crate::ui::load_fonts();
         let mut app = App::new(ws);
         app.clipboard = None;
@@ -72,12 +77,17 @@ impl Ui {
         .unwrap();
         let mut ui = Self {
             app,
+            size,
             cache: Some(Cache::new()),
             renderer,
             cursor: mouse::Cursor::Unavailable,
             modifiers: Modifiers::empty(),
             actions: channel(),
         };
+        ui.send(Message::Window(crate::titlebar::Msg::Resized(
+            window::Id::unique(),
+            size,
+        )));
         let task = ui.app.sync_docs();
         ui.spawn(task);
         ui.settle();
@@ -116,7 +126,8 @@ impl Ui {
         ) -> T,
     ) -> T {
         let cache = self.cache.take().unwrap_or_default();
-        let mut ui = UserInterface::build(self.app.timed_view(), SIZE, cache, &mut self.renderer);
+        let mut ui =
+            UserInterface::build(self.app.timed_view(), self.size, cache, &mut self.renderer);
         let out = f(&mut ui, &mut self.renderer, self.cursor);
         self.cache = Some(ui.into_cache());
         out
@@ -306,10 +317,10 @@ impl Ui {
             ui.draw(renderer, &theme, &Style { text_color }, cursor);
         });
         // Twice as large: readable when looked at.
-        let size = Size::new(SIZE.width as u32 * 2, SIZE.height as u32 * 2);
-        let pixels = self
-            .renderer
-            .screenshot(size, 2.0, theme.palette().background);
+        let size = Size::new(self.size.width as u32 * 2, self.size.height as u32 * 2);
+        let pixels =
+            self.renderer
+                .screenshot(size, 2.0, crate::theme::color(self.app.theme.ui.window));
         if let Some(dir) = std::env::var_os("KRUSTY_SHOTS") {
             let file = format!("{name}.{}x{}.rgba", size.width, size.height);
             std::fs::write(PathBuf::from(dir).join(file), &pixels).unwrap();
@@ -348,3 +359,30 @@ impl Operation for Texts {
 
 /// Ctrl, or Cmd on macOS.
 pub const MOD: Modifiers = Modifiers::COMMAND;
+
+/// To compare with `docs/design/` (`KRUSTY_SHOTS`): this repository, as in
+/// the main picture.
+#[test]
+#[ignore = "da guardare"]
+fn look() {
+    use editor_core::Command;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root.canonicalize().unwrap();
+    let mut ws = Workspace::new(&root);
+    for file in [
+        "Cargo.toml",
+        "crates/core/src/buffer.rs",
+        "crates/core/src/transaction.rs",
+    ] {
+        ws.open(root.join(file)).unwrap();
+    }
+    let mut ui = Ui::sized(ws, Size::new(1440.0, 900.0));
+    ui.wait("branch", |app| app.git.branch().is_some());
+    let pos = ui.app.doc().rope().line_to_char(60) + 8;
+    ui.app.execute(Command::SetCursor { pos, extend: false });
+    ui.app.execute(Command::InsertText("x".into()));
+    ui.app.center += 1;
+    ui.send(Message::Fs(Vec::new()));
+    ui.frame();
+    ui.shot("main");
+}

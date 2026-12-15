@@ -6,10 +6,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use editor_core::search::Match;
 use editor_core::{Command, Document, Range, SearchQuery, Searcher, Selection};
-use iced::widget::{Id, button, column, container, row, text, text_input, tooltip};
-use iced::{Alignment, Element, Length, Task, Theme};
+use iced::widget::{Id, column, container, row, tooltip};
+use iced::{Alignment, Element, Length, Task};
 
 use crate::background;
+use crate::theme::{AppTheme, color};
+use crate::ui::{self, GRID, Icon, Kind};
 
 pub const QUERY_ID: Id = Id::new("search-query");
 pub const REPLACE_ID: Id = Id::new("search-replace");
@@ -271,103 +273,68 @@ impl SearchBar {
         }
     }
 
-    pub fn view<'a>(&'a self, doc: &Document, primary: Range) -> Element<'a, Msg> {
-        let query = text_input("Cerca", &self.query.text)
-            .id(QUERY_ID)
-            .on_input(Msg::Query)
-            .padding([3, 6])
-            .width(320);
+    pub fn view<'a>(
+        &'a self,
+        doc: &Document,
+        primary: Range,
+        theme: &AppTheme,
+    ) -> Element<'a, Msg> {
+        let button = |icon, on, words: &'a str, msg| {
+            let button = ui::small_icon_button(icon, on, theme).on_press(msg);
+            ui::tip(button, words, tooltip::Position::Bottom, theme)
+        };
+        let q = &self.query;
         let find_row = row![
-            query,
-            text(self.counter(doc, primary)).width(160),
-            icon_button("↑", "Precedente (Maiusc+Invio)", Msg::Prev),
-            icon_button("↓", "Successiva (Invio)", Msg::Next),
-            toggle(
-                "Aa",
+            ui::field("Cerca", &q.text, theme)
+                .id(QUERY_ID)
+                .on_input(Msg::Query)
+                .width(FIELD),
+            button(
+                Icon::Case,
+                q.case_sensitive,
                 "Maiuscole/minuscole",
-                self.query.case_sensitive,
                 Msg::ToggleCase
             ),
-            toggle(
-                "ab",
-                "Parola intera",
-                self.query.whole_word,
-                Msg::ToggleWord
-            ),
-            toggle(
-                ".*",
+            button(Icon::Word, q.whole_word, "Parola intera", Msg::ToggleWord),
+            button(
+                Icon::Regex,
+                q.regex,
                 "Espressione regolare",
-                self.query.regex,
                 Msg::ToggleRegex
             ),
-            icon_button("×", "Chiudi (Esc)", Msg::Close),
+            ui::small(self.counter(doc, primary))
+                .color(color(theme.ui.muted))
+                .width(Length::Fill),
+            button(Icon::ArrowUp, false, "Precedente (Maiusc+Invio)", Msg::Prev),
+            button(Icon::ArrowDown, false, "Successiva (Invio)", Msg::Next),
+            button(Icon::Close, false, "Chiudi (Esc)", Msg::Close),
         ]
-        .spacing(4)
+        .spacing(GRID)
         .align_y(Alignment::Center);
-
-        let mut content = column![find_row].spacing(4);
-        if self.show_replace {
-            let replace = text_input("Sostituisci", &self.replacement)
-                .id(REPLACE_ID)
-                .on_input(Msg::Replacement)
-                .on_submit(Msg::ReplaceOne)
-                .padding([3, 6])
-                .width(320);
-            content = content.push(
-                row![
-                    replace,
-                    button(text("Sostituisci").size(13))
-                        .on_press(Msg::ReplaceOne)
-                        .style(button::secondary),
-                    button(text("Sostituisci tutto").size(13))
-                        .on_press(Msg::ReplaceAll)
-                        .style(button::secondary),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center),
-            );
-        }
-        container(content)
-            .padding([4, 8])
-            .width(Length::Fill)
-            .style(|theme: &Theme| container::Style {
-                background: Some(theme.extended_palette().background.weak.color.into()),
-                ..container::Style::default()
-            })
-            .into()
+        let replace_row = self.show_replace.then(|| {
+            row![
+                ui::field("Sostituisci", &self.replacement, theme)
+                    .id(REPLACE_ID)
+                    .on_input(Msg::Replacement)
+                    .on_submit(Msg::ReplaceOne)
+                    .width(FIELD),
+                ui::action("Sostituisci", Kind::Secondary, theme).on_press(Msg::ReplaceOne),
+                ui::action("Sostituisci tutto", Kind::Secondary, theme).on_press(Msg::ReplaceAll),
+            ]
+            .spacing(GRID)
+            .align_y(Alignment::Center)
+        });
+        let bar = container(column![find_row, replace_row].spacing(1.5 * GRID))
+            .padding([1.5 * GRID, 2.5 * GRID])
+            .width(Length::Fill);
+        column![bar, ui::divider(theme)].into()
     }
 }
+
+/// Width of the fields.
+const FIELD: f32 = 300.0;
 
 /// Selects a match (Enter, incremental search): the view scrolls to it.
 fn select((from, to): Match) -> Command {
     Command::SetSelection(Selection::single(Range::new(from, to)))
-}
-
-fn icon_button<'a>(label: &'a str, tip: &'a str, msg: Msg) -> Element<'a, Msg> {
-    tooltip(
-        button(text(label).size(13))
-            .on_press(msg)
-            .style(button::text),
-        container(text(tip).size(12))
-            .padding(4)
-            .style(container::rounded_box),
-        tooltip::Position::Bottom,
-    )
-    .into()
-}
-
-fn toggle<'a>(label: &'a str, tip: &'a str, active: bool, msg: Msg) -> Element<'a, Msg> {
-    let style: fn(&Theme, button::Status) -> button::Style = if active {
-        button::primary
-    } else {
-        button::text
-    };
-    tooltip(
-        button(text(label).size(13)).on_press(msg).style(style),
-        container(text(tip).size(12))
-            .padding(4)
-            .style(container::rounded_box),
-        tooltip::Position::Bottom,
-    )
-    .into()
 }

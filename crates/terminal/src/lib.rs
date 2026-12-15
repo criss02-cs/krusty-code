@@ -156,6 +156,8 @@ pub struct Terminal {
     term: Arc<FairMutex<Term<Proxy>>>,
     master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    shell: Option<u32>,
     input: Sender<Vec<u8>>,
     shared: Arc<Mutex<Shared>>,
     /// A `Redraw` is on its way to the UI.
@@ -180,6 +182,7 @@ impl Terminal {
         // Otherwise the end of the shell would not be the end of the output.
         drop(pair.slave);
         let killer = child.clone_killer();
+        let shell = child.process_id();
         let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
         let mut writer = pair.master.take_writer().map_err(io::Error::other)?;
 
@@ -233,6 +236,7 @@ impl Terminal {
             term,
             master: pair.master,
             killer,
+            shell,
             input,
             shared,
             pending,
@@ -265,6 +269,15 @@ impl Terminal {
         self.term.lock().resize(size);
         // Fails only if the shell is gone.
         let _ = self.master.resize(size.pty());
+    }
+
+    /// A program started from the shell is running; unknown on Windows.
+    pub fn busy(&self) -> bool {
+        #[cfg(unix)]
+        if let (Some(group), Some(shell)) = (self.master.process_group_leader(), self.shell) {
+            return u32::try_from(group).is_ok_and(|group| group != shell);
+        }
+        false
     }
 
     pub fn mode(&self) -> TermMode {

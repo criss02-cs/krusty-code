@@ -2,8 +2,11 @@
 //! stesso tema dell'editor. I dialoghi di file restano quelli di sistema.
 
 use editor_core::DocId;
-use iced::widget::{button, column, container, mouse_area, opaque, row, space, text};
-use iced::{Border, Color, Element, Length, Shadow, Theme, Vector};
+use iced::widget::{column, container, opaque, row, space, text};
+use iced::{Element, Length};
+
+use crate::theme::{AppTheme, color};
+use crate::ui::{self, GRID, Kind};
 
 /// A question or a report waiting for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +84,8 @@ impl Modal {
         }
     }
 
-    pub fn view(&self) -> Element<'_, Choice> {
+    pub fn view(&self, theme: &AppTheme) -> Element<'_, Choice> {
+        let action = |label, choice, kind| ui::action(label, kind, theme).on_press(choice);
         let (title, details, buttons): (&str, String, Element<'_, Choice>) = match self {
             Self::ConfirmClose { name, deleted, .. } => (
                 if *deleted {
@@ -95,12 +99,12 @@ impl Modal {
                     format!("Salvare le modifiche a {name} prima di chiudere?")
                 },
                 row![
-                    action("Non salvare", Choice::Discard, secondary),
+                    action("Non salvare", Choice::Discard, Kind::Secondary),
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, secondary),
-                    action("Salva", Choice::Save, button::primary),
+                    action("Annulla", Choice::Dismiss, Kind::Secondary),
+                    action("Salva", Choice::Save, Kind::Primary),
                 ]
-                .spacing(8)
+                .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::DiskConflict { name, .. } => (
@@ -111,10 +115,10 @@ impl Modal {
                 ),
                 row![
                     space::horizontal(),
-                    action("Mantieni la mia", Choice::Dismiss, secondary),
-                    action("Ricarica", Choice::Save, button::primary),
+                    action("Mantieni la mia", Choice::Dismiss, Kind::Secondary),
+                    action("Ricarica", Choice::Save, Kind::Primary),
                 ]
-                .spacing(8)
+                .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::SaveConflict { name, .. } => (
@@ -124,12 +128,12 @@ impl Modal {
                      modifiche. Ricarica prende il testo del disco (si può annullare)."
                 ),
                 row![
-                    action("Sovrascrivi", Choice::Save, button::danger),
+                    action("Sovrascrivi", Choice::Save, Kind::Danger),
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, secondary),
-                    action("Ricarica", Choice::Discard, button::primary),
+                    action("Annulla", Choice::Dismiss, Kind::Secondary),
+                    action("Ricarica", Choice::Discard, Kind::Primary),
                 ]
-                .spacing(8)
+                .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::ConfirmReplace {
@@ -144,14 +148,14 @@ impl Modal {
                 ),
                 row![
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, secondary),
-                    action("Sostituisci", Choice::Save, button::primary),
+                    action("Annulla", Choice::Dismiss, Kind::Secondary),
+                    action("Sostituisci", Choice::Save, Kind::Primary),
                 ]
-                .spacing(8)
+                .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::Restore { unsaved, report } => (
-                "KrustyCode non si è chiuso bene",
+                "Krusty Code non si è chiuso bene",
                 {
                     let mut text = match unsaved {
                         0 => "Riaprire la sessione di prima?".to_owned(),
@@ -167,11 +171,11 @@ impl Modal {
                     text
                 },
                 row![
-                    action("Mettila da parte", Choice::Discard, secondary),
+                    action("Mettila da parte", Choice::Discard, Kind::Secondary),
                     space::horizontal(),
-                    action("Riapri", Choice::Save, button::primary),
+                    action("Riapri", Choice::Save, Kind::Primary),
                 ]
-                .spacing(8)
+                .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::ConfirmDelete { name, .. } => (
@@ -179,10 +183,10 @@ impl Modal {
                 format!("Spostare {name} nel cestino?"),
                 row![
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, secondary),
-                    action("Sposta nel cestino", Choice::Save, button::danger),
+                    action("Annulla", Choice::Dismiss, Kind::Secondary),
+                    action("Sposta nel cestino", Choice::Save, Kind::Danger),
                 ]
-                .spacing(8)
+                .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::Error { title, details } | Self::Info { title, details } => (
@@ -190,85 +194,22 @@ impl Modal {
                 details.clone(),
                 row![
                     space::horizontal(),
-                    action("OK", Choice::Dismiss, button::primary)
+                    action("OK", Choice::Dismiss, Kind::Primary)
                 ]
                 .into(),
             ),
         };
-        let card = container(
-            column![
-                text(title).size(16),
-                text(details).size(14).style(|theme: &Theme| text::Style {
-                    color: Some(
-                        theme
-                            .extended_palette()
-                            .background
-                            .base
-                            .text
-                            .scale_alpha(0.75)
-                    ),
-                }),
-                buttons,
-            ]
-            .spacing(14),
-        )
-        .width(420)
-        .padding(20)
-        .style(card_style);
-        let centered = container(opaque(card))
-            .center(Length::Fill)
-            .style(|_: &Theme| container::background(Color::BLACK.scale_alpha(0.45)));
-        // The backdrop swallows clicks: nothing behind it reacts.
-        opaque(mouse_area(centered))
-    }
-}
-
-fn action(
-    label: &str,
-    choice: Choice,
-    style: fn(&Theme, button::Status) -> button::Style,
-) -> Element<'_, Choice> {
-    button(text(label).size(14))
-        .padding([6, 14])
-        .style(move |theme, status| {
-            let s = style(theme, status);
-            button::Style {
-                border: s.border.rounded(5),
-                ..s
-            }
-        })
-        .on_press(choice)
-        .into()
-}
-
-/// Like `button::secondary`, darker: the dark theme's one is light grey.
-fn secondary(theme: &Theme, status: button::Status) -> button::Style {
-    let palette = theme.extended_palette();
-    let background = match status {
-        button::Status::Hovered | button::Status::Pressed => palette.background.strongest.color,
-        _ => palette.background.strong.color,
-    };
-    button::Style {
-        background: Some(background.into()),
-        text_color: palette.background.base.text,
-        ..button::secondary(theme, status)
-    }
-}
-
-fn card_style(theme: &Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.weak.color.into()),
-        border: Border {
-            color: palette.background.strong.color,
-            width: 1.0,
-            radius: 8.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::BLACK.scale_alpha(0.5),
-            offset: Vector::new(0.0, 6.0),
-            blur_radius: 24.0,
-        },
-        ..container::Style::default()
+        let content = column![
+            text(title)
+                .size(ui::TITLE)
+                .font(ui::SEMIBOLD)
+                .color(color(theme.ui.foreground)),
+            text(details).size(ui::TEXT),
+            buttons,
+        ]
+        .spacing(4.0 * GRID);
+        let card = ui::popover(content, theme).width(440).padding(5.0 * GRID);
+        // The veil swallows clicks: nothing behind it reacts.
+        ui::scrim(container(opaque(card)).center(Length::Fill), None, theme)
     }
 }
