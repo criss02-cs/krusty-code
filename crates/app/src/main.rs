@@ -12,6 +12,7 @@ mod file_tree;
 #[cfg(test)]
 mod files_test;
 mod format;
+mod frame_times;
 mod git;
 mod goto;
 mod hover;
@@ -150,6 +151,7 @@ struct App {
     terminals: terminal::Terminals,
     git: git::Git,
     session: session::Session,
+    frame_times: frame_times::FrameTimes,
     /// Everything is saved and the servers are stopping: no more input.
     quitting: bool,
 }
@@ -317,6 +319,7 @@ impl App {
             terminals: terminal::Terminals::default(),
             git: git::Git::default(),
             session: session::Session::default(),
+            frame_times: frame_times::FrameTimes::default(),
             quitting: false,
         }
     }
@@ -403,6 +406,20 @@ impl App {
     /// The primary range of the active view.
     fn primary(&self) -> Range {
         self.ws.selection().primary()
+    }
+
+    fn timed_update(&mut self, message: Message) -> Task<Message> {
+        let start = Instant::now();
+        let task = self.update(message);
+        self.frame_times.updated(start);
+        task
+    }
+
+    fn timed_view(&self) -> Element<'_, Message> {
+        let start = Instant::now();
+        let view = self.view();
+        self.frame_times.viewed(start);
+        view
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -886,6 +903,10 @@ impl App {
             }
             Cmd::TerminalPaste => {
                 self.terminal_paste();
+                Task::none()
+            }
+            Cmd::ToggleFrameTimes => {
+                self.frame_times.shown = !self.frame_times.shown;
                 Task::none()
             }
             Cmd::ToggleSidebar => self.toggle_sidebar(),
@@ -1543,7 +1564,12 @@ impl App {
         } else {
             space().into()
         };
-        stack![main, side_layer, overlay, menu, modal].into()
+        let times = if self.frame_times.shown {
+            self.frame_times.overlay()
+        } else {
+            space().into()
+        };
+        stack![main, side_layer, overlay, menu, modal, times].into()
     }
 
     fn status_info(&self) -> status_bar::Info<'_> {
@@ -1716,8 +1742,8 @@ fn main() -> ExitCode {
             ]);
             (app, task)
         },
-        App::update,
-        App::view,
+        App::timed_update,
+        App::timed_view,
     )
     .title(App::title)
     .subscription(App::subscription)

@@ -41,6 +41,7 @@ pub enum Cmd {
     CursorAbove,
     CursorBelow,
     ToggleSidebar,
+    ToggleFrameTimes,
     ShowExplorer,
     ProjectSearch,
     ShowChanges,
@@ -210,6 +211,12 @@ pub static COMMANDS: &[Info] = &[
         "view.toggle_sidebar",
         "Vista: mostra/nascondi la barra laterale",
         &["mod+b"],
+    ),
+    app(
+        Cmd::ToggleFrameTimes,
+        "view.frame_times",
+        "Vista: mostra/nascondi i tempi di disegno",
+        &[],
     ),
     app(
         Cmd::ShowExplorer,

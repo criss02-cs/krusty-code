@@ -28,6 +28,7 @@ use iced::{
 };
 
 use crate::diagnostics::{Diagnostic, Severity};
+use crate::frame_times::FrameTimes;
 use crate::keymap::{self, Action, Keymap};
 use crate::session::Scrolls;
 use crate::theme::{AppTheme, LINK, color};
@@ -141,6 +142,7 @@ pub struct EditorView<'a, Message> {
     link: Option<(usize, usize)>,
     /// Every match of the search, sorted, marked on the scrollbar.
     search_marks: &'a [(usize, usize)],
+    times: Option<&'a FrameTimes>,
     /// Where the scroll is kept for the session.
     scrolls: Option<&'a Scrolls>,
 }
@@ -184,6 +186,12 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn popups(mut self, popups: Vec<Popup<'a, Message>>) -> Self {
         self.popups = popups;
+        self
+    }
+
+    /// Who wants to know how long drawing takes.
+    pub fn times(mut self, times: &'a FrameTimes) -> Self {
+        self.times = Some(times);
         self
     }
 
@@ -241,6 +249,7 @@ pub fn editor_view<'a, Message>(
         link: None,
         search_marks: &[],
         scrolls: None,
+        times: None,
     }
 }
 
@@ -1213,6 +1222,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
+        let start = Instant::now();
         let state = tree.state.downcast_ref::<State>();
         let Some(style) = state.style() else { return };
         let bounds = layout.bounds();
@@ -1488,6 +1498,9 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     thumb,
                 );
             });
+        }
+        if let Some(times) = self.times {
+            times.editor_drawn(start);
         }
     }
 }

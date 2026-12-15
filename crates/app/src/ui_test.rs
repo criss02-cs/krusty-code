@@ -101,7 +101,7 @@ impl Ui {
     }
 
     pub fn send(&mut self, message: Message) {
-        let task = self.app.update(message);
+        let task = self.app.timed_update(message);
         self.spawn(task);
     }
 
@@ -115,7 +115,7 @@ impl Ui {
         ) -> T,
     ) -> T {
         let cache = self.cache.take().unwrap_or_default();
-        let mut ui = UserInterface::build(self.app.view(), SIZE, cache, &mut self.renderer);
+        let mut ui = UserInterface::build(self.app.timed_view(), SIZE, cache, &mut self.renderer);
         let out = f(&mut ui, &mut self.renderer, self.cursor);
         self.cache = Some(ui.into_cache());
         out

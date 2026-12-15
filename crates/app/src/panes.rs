@@ -299,6 +299,7 @@ impl App {
             })
             .center(self.center)
             .scrolls(&self.session.scrolls)
+            .times(&self.frame_times)
             .search(search.and_then(SearchBar::searcher))
             .search_marks(search.map_or(&[][..], |bar| bar.matches(doc)))
             .diagnostics(self.diagnostics.of(id))
@@ -447,5 +448,18 @@ mod tests {
             let bar = app.search.as_ref();
             bar.is_some_and(|bar| bar.matches(app.doc()).len() == 11)
         });
+    }
+
+    #[test]
+    fn frame_times_are_shown_without_getting_in_the_way() {
+        let (_dir, mut ui) = two_files("frame-times");
+        let before = ui.shot("frame-times-off");
+        let run = |cmd| Message::Global(crate::Global::Run(cmd), iced::event::Status::Ignored);
+        ui.send(run(crate::Cmd::ToggleFrameTimes));
+        ui.type_text("x");
+        assert!(ui.shot("frame-times") != before);
+        // Clicks under it reach the editor.
+        ui.click(900.0, 600.0);
+        assert!(ui.app.primary().head > 1);
     }
 }
