@@ -178,6 +178,24 @@ pub fn pill<'a, M: Clone + 'a>(
         .into()
 }
 
+/// A step of a path: only its words change under the mouse.
+pub fn crumb<'a, M: Clone + 'a>(
+    words: String,
+    tint: Color,
+    on_press: Option<M>,
+    theme: &AppTheme,
+) -> Element<'a, M> {
+    let bright = color(theme.ui.foreground);
+    button(small(words))
+        .padding(0)
+        .style(move |_, status| button::Style {
+            text_color: if hot(status) { bright } else { tint },
+            ..button::Style::default()
+        })
+        .on_press_maybe(on_press)
+        .into()
+}
+
 /// A colored dot: a state, unsaved changes.
 pub fn dot<'a, M: 'a>(size: f32, tint: Color) -> Element<'a, M> {
     container(iced::widget::space().width(size).height(size))

@@ -5,6 +5,7 @@
 
 pub mod highlight;
 pub mod language;
+pub mod outline;
 pub mod syntax;
 
 #[cfg(test)]
@@ -12,4 +13,5 @@ mod tests;
 
 pub use highlight::{Highlight, NAMES, Span};
 pub use language::{LANGUAGES, LanguageConfig};
+pub use outline::{OutlineJob, Symbol, SymbolKind};
 pub use syntax::{ParseJob, Parsed, Syntax};

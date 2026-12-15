@@ -93,6 +93,15 @@ impl Syntax {
         self.lang.name
     }
 
+    /// The tree is not the one of the current text.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty || self.in_flight
+    }
+
+    pub(crate) fn language(&self) -> &'static Loaded {
+        self.lang
+    }
+
     pub fn tree(&self) -> Option<&Tree> {
         self.tree.as_ref()
     }
@@ -342,7 +351,7 @@ fn runs(paint: &[Option<Highlight>]) -> Vec<Span> {
 
 /// Text of a node for the query predicates (`#match?`, `#eq?`), read from
 /// the rope's chunks.
-struct RopeText<'a>(&'a Rope);
+pub(crate) struct RopeText<'a>(pub(crate) &'a Rope);
 
 impl<'a> TextProvider<&'a [u8]> for RopeText<'a> {
     type I = std::iter::Map<Chunks<'a>, fn(&'a str) -> &'a [u8]>;

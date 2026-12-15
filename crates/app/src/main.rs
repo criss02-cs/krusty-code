@@ -30,6 +30,7 @@ mod markdown;
 mod menu;
 mod modal;
 mod nav;
+mod outline;
 mod palette;
 mod panes;
 mod picker;
@@ -153,6 +154,7 @@ struct App {
     settings: settings::Settings,
     sidebar: file_tree::Sidebar,
     link: link::Link,
+    outline: outline::Outline,
     watch: watch::Watch,
     project_search: project_search::ProjectSearch,
     terminals: terminal::Terminals,
@@ -242,6 +244,7 @@ enum Message {
     /// Opens a menu under the mouse.
     OpenMenu(menu::Which),
     Window(titlebar::Msg),
+    Outline(outline::Msg),
     Tab(PaneId, tabs::Msg),
     /// The splits and the tabs dragged between panes.
     Pane(panes::Msg),
@@ -327,6 +330,7 @@ impl App {
             settings: settings::Settings::default(),
             sidebar,
             link: link::Link::default(),
+            outline: outline::Outline::default(),
             watch: watch::Watch::default(),
             project_search: project_search::ProjectSearch::default(),
             terminals: terminal::Terminals::default(),
@@ -377,6 +381,9 @@ impl App {
                 _ => true,
             },
             Message::Window(_) => false,
+            Message::Outline(msg) => {
+                matches!(msg, outline::Msg::Jump(_) | outline::Msg::Reveal(..))
+            }
             // A drag must end even under a dialog.
             Message::Pane(_)
             | Message::OpenPicked(_)
@@ -578,6 +585,7 @@ impl App {
                 return self.update(Message::FolderPicked(Some(path)));
             }
             Message::Window(msg) => self.window_message(msg),
+            Message::Outline(msg) => self.outline_message(msg),
             Message::Global(key, status) => self.global(key, status),
             Message::Palette(msg) => self.palette_message(msg),
             Message::Tree(msg) => self.tree_message(msg),
@@ -711,13 +719,15 @@ impl App {
             }
             self.diagnostics.map(id, &changes);
             self.nav.map(id, &changes);
+            self.outline.map(id, &changes);
             self.completion_map(id, &changes);
             self.signature_map(id, &changes);
             self.lsp_changed(id, &changes);
             self.huge_changed(id, &changes);
         }
         let lsp = self.sync_lsp();
-        Task::batch([lsp, self.sync_syntax(), self.sync_git()])
+        let (syntax, git) = (self.sync_syntax(), self.sync_git());
+        Task::batch([lsp, syntax, git, self.sync_outline()])
     }
 
     fn sync_syntax(&mut self) -> Task<Message> {
@@ -770,7 +780,9 @@ impl App {
             Some(root) => tracing::info!("cartella: {}", root.display()),
             None => tracing::info!("nessuna cartella"),
         }
-        if let Some(root) = self.ws.root()
+        // Tests must not touch the user's data.
+        if !cfg!(test)
+            && let Some(root) = self.ws.root()
             && let Err(e) = editor_config::save_last_folder(root)
         {
             tracing::warn!("ultima cartella non salvata: {e}");
@@ -1559,10 +1571,10 @@ impl App {
             let active = self.doc().buffer().path();
             let content = match (self.ws.root(), self.sidebar.mode) {
                 (None, _) => file_tree::Sidebar::no_folder(&self.theme),
-                (Some(_), file_tree::Mode::Files) => self
-                    .sidebar
-                    .view(active, &self.git, &self.theme)
-                    .map(Message::Tree),
+                (Some(_), file_tree::Mode::Files) => {
+                    let tree = self.sidebar.view(active, &self.git, &self.theme);
+                    column![tree.map(Message::Tree), self.outline_view()].into()
+                }
                 (Some(root), file_tree::Mode::Search) => self
                     .project_search
                     .view(root, &self.theme)

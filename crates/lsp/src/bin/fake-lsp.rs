@@ -15,6 +15,7 @@
 //!   parametri dentro una parentesi aperta sulla riga, altrimenti `null`;
 //! - `textDocument/formatting`: toglie gli spazi a fine riga e trasforma le
 //!   tabulazioni iniziali in 4 spazi;
+//! - `documentSymbol`, `workspace/symbol`: le righe che iniziano con `fn `;
 //! - `textDocument/references`, `prepareRename`, `rename`: le occorrenze
 //!   della parola (intera) nei documenti aperti e, per il rename, anche nei
 //!   file `.rs` della radice non aperti (`documentChanges` con le versioni;
@@ -177,6 +178,8 @@ impl Server {
                         },
                         "documentFormattingProvider": true,
                         "referencesProvider": true,
+                        "documentSymbolProvider": true,
+                        "workspaceSymbolProvider": true,
                         "renameProvider": { "prepareProvider": true }
                     }
                 })
@@ -238,6 +241,31 @@ impl Server {
                 for uri in uris {
                     for r in occurrences(&self.docs[uri].text, &word, utf8) {
                         out.push(json!({ "uri": uri, "range": r }));
+                    }
+                }
+                Value::Array(out)
+            }
+            "textDocument/documentSymbol" => {
+                let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                let Some(doc) = self.docs.get(uri) else {
+                    return Value::Null;
+                };
+                let symbols = functions(&doc.text, utf8).into_iter().map(|(name, range)| {
+                    json!({ "name": name, "kind": 12, "range": range, "selectionRange": range })
+                });
+                Value::Array(symbols.collect())
+            }
+            "workspace/symbol" => {
+                let query = params["query"].as_str().unwrap_or_default();
+                let mut out = Vec::new();
+                for (uri, doc) in &self.docs {
+                    for (name, range) in functions(&doc.text, utf8) {
+                        if name.contains(query) {
+                            out.push(json!({
+                                "name": name, "kind": 12, "containerName": "finto",
+                                "location": { "uri": uri, "range": range }
+                            }));
+                        }
                     }
                 }
                 Value::Array(out)
@@ -425,6 +453,24 @@ fn signature_help(text: &str, at: usize) -> Value {
 }
 
 /// Trailing whitespace removed, leading tabs turned into 4 spaces.
+/// The lines that start with `fn `: name and range.
+fn functions(text: &str, utf8: bool) -> Vec<(String, Value)> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for line in text.split_inclusive('\n') {
+        if let Some(rest) = line.strip_prefix("fn ") {
+            let name: String = rest.chars().take_while(|c| *c != '(').collect();
+            let end = at + line.trim_end().len();
+            let range = json!({
+                "start": position(text, at, utf8), "end": position(text, end, utf8)
+            });
+            out.push((name, range));
+        }
+        at += line.len();
+    }
+    out
+}
+
 fn formatting(text: &str, utf8: bool) -> Value {
     let mut edits = Vec::new();
     let mut line_start = 0;

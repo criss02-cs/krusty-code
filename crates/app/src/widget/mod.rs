@@ -34,6 +34,7 @@ use crate::frame_times::FrameTimes;
 use crate::keymap::{self, Action, Keymap};
 use crate::session::Scrolls;
 use crate::theme::{AppTheme, LINK, color};
+use crate::ui::{self, Icon};
 pub use layout::Font;
 pub use layout::lock_fonts;
 use layout::{LineCache, TextStyle};
@@ -136,6 +137,8 @@ pub struct EditorView<'a, Message> {
     theme: &'a AppTheme,
     /// Diagnostics of the document, sorted by start.
     diagnostics: &'a [Diagnostic],
+    /// The messages at the end of their lines.
+    inline_messages: bool,
     /// Lines changed since the last commit, in order.
     changes: Vec<Change>,
     font: Option<&'a Font>,
@@ -176,6 +179,11 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn diagnostics(mut self, diagnostics: &'a [Diagnostic]) -> Self {
         self.diagnostics = diagnostics;
+        self
+    }
+
+    pub fn inline_messages(mut self, on: bool) -> Self {
+        self.inline_messages = on;
         self
     }
 
@@ -247,6 +255,7 @@ pub fn editor_view<'a, Message>(
         search: None,
         syntax: None,
         diagnostics: &[],
+        inline_messages: false,
         changes: Vec::new(),
         font: None,
         keymap: None,
@@ -469,7 +478,7 @@ struct Geometry {
 impl Geometry {
     fn new(bounds: Rectangle, style: &TextStyle, line_count: usize) -> Self {
         let digits = line_count.max(1).ilog10() as f32 + 1.0;
-        let gutter_width = (digits.max(3.0) + 3.0) * style.char_width;
+        let gutter_width = (digits.max(3.0) + 4.5) * style.char_width;
         let gutter = Rectangle {
             width: gutter_width.min(bounds.width),
             ..bounds
@@ -1367,7 +1376,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 quad(Rectangle {
                     y: line_y(line),
                     height: style.line_height,
-                    ..geo.text
+                    ..bounds
                 }),
                 color(ui.current_line),
             );
@@ -1487,7 +1496,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             }
         }
 
-        self.draw_diagnostics(renderer, state, &geo, visible.clone(), &line_y);
+        let severities = self.draw_diagnostics(renderer, state, &geo, visible.clone(), &line_y);
         self.draw_changes(renderer, style, &geo, &visible, &line_y);
 
         if state.cursor_visible() {
@@ -1498,13 +1507,12 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 }
                 let x = state.caret_x(self.doc, r.head, geo.origin_x).round();
                 if x >= geo.text.x && x < geo.text.x + geo.text.width {
-                    renderer.fill_quad(
-                        quad(Rectangle::new(
-                            Point::new(x, line_y(line)),
-                            Size::new(CURSOR_WIDTH, style.line_height),
-                        )),
-                        color(ui.cursor),
-                    );
+                    let mut cursor = quad(Rectangle::new(
+                        Point::new(x, line_y(line) + 1.0),
+                        Size::new(CURSOR_WIDTH, style.line_height - 2.0),
+                    ));
+                    cursor.border = iced::border::rounded(1.0);
+                    renderer.fill_quad(cursor, color(ui.cursor));
                 }
             }
         }
@@ -1524,17 +1532,17 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         let mut fonts = lock_fonts();
         let mut cache = state.cache.borrow_mut();
         renderer.with_layer(geo.gutter, |renderer| {
-            for line in visible {
+            for line in visible.clone() {
                 let number = cache.get(fonts.raw(), style, &(line + 1).to_string());
-                let x = (geo.gutter.x + geo.gutter.width - 1.5 * style.char_width - number.width)
+                let x = (geo.gutter.x + geo.gutter.width - 3.0 * style.char_width - number.width)
                     .round();
                 renderer.fill_raw(Raw {
                     buffer: Arc::downgrade(&number.buffer),
                     position: Point::new(x, line_y(line)),
-                    color: if cursor_lines.contains(&line) {
-                        color(ui.line_number_active)
-                    } else {
-                        color(ui.line_number)
+                    color: match severities.iter().find(|s| s.0 == line) {
+                        Some((_, severity)) => self.theme.severity(*severity),
+                        None if cursor_lines.contains(&line) => color(ui.line_number_active),
+                        None => color(ui.line_number),
                     },
                     clip_bounds: geo.gutter,
                 });
@@ -1542,6 +1550,13 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         });
         cache.end_frame();
         drop((fonts, cache));
+        if self.inline_messages {
+            let ends = visible.zip(&layouts).map(|(line, text)| {
+                let end = (!is_long(rope, line)).then(|| left(text) + text.end());
+                (line, line_y(line), end)
+            });
+            self.draw_messages(renderer, &geo, style, ends);
+        }
 
         // The scrollbars, above the text; the vertical one marks the
         // diagnostics and the search matches of the whole document.
@@ -1656,16 +1671,12 @@ impl<Message> EditorView<'_, Message> {
         }
     }
 
-    /// Wavy underlines under the diagnostics of the visible lines (hints
-    /// only in the tooltip) and, in the gutter, a dot for the most severe
-    /// diagnostic starting on each line.
-    #[allow(clippy::too_many_arguments)]
     /// The change whose mark is under `point`: the strip at the right edge
     /// of the gutter, wider than the marks.
     fn change_at(&self, state: &State, bounds: Rectangle, point: Point) -> Option<Pointer> {
         let style = state.style()?;
         let geo = Geometry::new(bounds, style, self.doc.rope().len_lines());
-        if !(geo.text.x - 1.2 * style.char_width..geo.text.x).contains(&point.x) {
+        if !(geo.text.x - 2.0 * style.char_width..geo.text.x).contains(&point.x) {
             return None;
         }
         let at = (point.y - bounds.y + state.scroll.y) / style.line_height;
@@ -1689,10 +1700,11 @@ impl<Message> EditorView<'_, Message> {
         visible: &std::ops::Range<usize>,
         line_y: &dyn Fn(usize) -> f32,
     ) {
-        let x = geo.text.x - CHANGE_WIDTH - 2.0;
-        let mut fill = |bounds, c| {
+        let x = geo.text.x - CHANGE_WIDTH - 7.0;
+        let mut fill = |bounds, radius: f32, c| {
             let quad = Quad {
                 bounds,
+                border: iced::border::rounded(radius),
                 ..Quad::default()
             };
             renderer.fill_quad(quad, c);
@@ -1721,7 +1733,7 @@ impl<Message> EditorView<'_, Message> {
                         );
                         // Above the first line there is the tab bar.
                         if let Some(column) = column.intersection(&geo.gutter) {
-                            fill(column, color(git.removed));
+                            fill(column, 0.0, color(git.removed));
                         }
                     }
                     continue;
@@ -1732,11 +1744,85 @@ impl<Message> EditorView<'_, Message> {
                 let height = (to - from) as f32 * style.line_height;
                 let bar =
                     Rectangle::new(Point::new(x, line_y(from)), Size::new(CHANGE_WIDTH, height));
-                fill(bar, color(mark));
+                fill(bar, CHANGE_WIDTH / 2.0, color(mark));
             }
         }
     }
 
+    /// The most severe diagnostic of each line, after its text: the first
+    /// line of the message, as long as there is room.
+    fn draw_messages(
+        &self,
+        renderer: &mut Renderer,
+        geo: &Geometry,
+        style: &TextStyle,
+        lines: impl Iterator<Item = (usize, f32, Option<f32>)>,
+    ) {
+        use iced::advanced::svg::{self, Renderer as _};
+        use iced::advanced::text::{self, Renderer as _};
+        const ICON: f32 = 12.0;
+
+        if self.diagnostics.is_empty() {
+            return;
+        }
+        let rope = self.doc.rope();
+        renderer.with_layer(geo.text, |renderer| {
+            for (line, y, end) in lines {
+                let (start, stop) = (line_start(rope, line), line_end(rope, line));
+                let from = self.diagnostics.partition_point(|d| d.start < start);
+                let worst = self.diagnostics[from..]
+                    .iter()
+                    .take_while(|d| d.start <= stop)
+                    .filter(|d| d.severity != Severity::Hint)
+                    .min_by_key(|d| d.severity);
+                let (Some(d), Some(end)) = (worst, end) else {
+                    continue;
+                };
+                let mut tint = self.theme.severity(d.severity);
+                tint.a *= 0.85;
+                let x = (end + 3.0 * style.char_width).round();
+                let right = geo.text.x + geo.text.width - SCROLLBAR_WIDTH;
+                if x + 8.0 * ICON > right || x < geo.text.x {
+                    continue;
+                }
+                let which = match d.severity {
+                    Severity::Error => Icon::Error,
+                    _ => Icon::Warning,
+                };
+                let middle = y + style.line_height / 2.0;
+                let icon = Rectangle::new(
+                    Point::new(x, (middle - ICON / 2.0).round()),
+                    Size::new(ICON, ICON),
+                );
+                renderer.draw_svg(svg::Svg::new(which.handle()).color(tint), icon, geo.text);
+                let x = x + ICON + ui::GRID;
+                let message = d.message.lines().next().unwrap_or_default();
+                renderer.fill_text(
+                    text::Text {
+                        content: message.to_owned(),
+                        bounds: Size::new(right - x, style.line_height),
+                        size: ui::SMALL.into(),
+                        line_height: text::LineHeight::default(),
+                        font: ui::SANS,
+                        align_x: text::Alignment::Left,
+                        align_y: iced::alignment::Vertical::Center,
+                        shaping: text::Shaping::Auto,
+                        wrapping: text::Wrapping::None,
+                    },
+                    Point::new(x, middle),
+                    tint,
+                    Rectangle {
+                        width: right - geo.text.x,
+                        ..geo.text
+                    },
+                );
+            }
+        });
+    }
+
+    /// Wavy underlines under the diagnostics of the visible lines (hints
+    /// only in the tooltip); returns the most severe one starting on each
+    /// line, for the colors of the numbers.
     fn draw_diagnostics(
         &self,
         renderer: &mut Renderer,
@@ -1744,9 +1830,9 @@ impl<Message> EditorView<'_, Message> {
         geo: &Geometry,
         visible: std::ops::Range<usize>,
         line_y: &dyn Fn(usize) -> f32,
-    ) {
+    ) -> Vec<(usize, Severity)> {
         let (Some(style), Some(last)) = (state.style(), visible.end.checked_sub(1)) else {
-            return;
+            return Vec::new();
         };
         let rope = self.doc.rope();
         let (first_char, last_char) = (line_start(rope, visible.start), line_end(rope, last));
@@ -1761,7 +1847,7 @@ impl<Message> EditorView<'_, Message> {
         for d in shown {
             let color = self.theme.severity(d.severity);
             let first_line = rope.char_to_line(d.start);
-            if visible.contains(&first_line) {
+            if visible.contains(&first_line) && d.severity != Severity::Hint {
                 match gutter.iter_mut().find(|(l, _)| *l == first_line) {
                     Some((_, s)) => *s = (*s).min(d.severity),
                     None => gutter.push((first_line, d.severity)),
@@ -1787,24 +1873,7 @@ impl<Message> EditorView<'_, Message> {
                 squiggle(renderer, left + x1, left + x2, y, color, geo.text);
             }
         }
-        for (line, severity) in gutter {
-            let size = (style.char_width * 0.8).round();
-            let y = line_y(line) + ((style.line_height - size) / 2.0).round();
-            renderer.fill_quad(
-                Quad {
-                    bounds: Rectangle::new(
-                        Point::new(geo.gutter.x + (style.char_width * 0.6).round(), y),
-                        Size::new(size, size),
-                    ),
-                    border: iced::Border {
-                        radius: (size / 2.0).into(),
-                        ..iced::Border::default()
-                    },
-                    ..Quad::default()
-                },
-                self.theme.severity(severity),
-            );
-        }
+        gutter
     }
 }
 

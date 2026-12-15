@@ -284,10 +284,11 @@ impl App {
         };
         let content = column![
             tabs,
+            self.ws.active_in(pane).map(|id| self.breadcrumb(pane, id)),
             bar,
             // The rounded corners stay free.
             container(stack![self.editor(pane, focused), self.compare_view(pane)])
-                .padding(iced::Padding::ZERO.bottom(GAP)),
+                .padding(iced::Padding::ZERO.top(ui::GRID).bottom(GAP)),
         ];
         stack![ui::pane(content, &self.theme), layer].into()
     }
@@ -318,6 +319,7 @@ impl App {
             .search(search.and_then(SearchBar::searcher))
             .search_marks(search.map_or(&[][..], |bar| bar.matches(doc)))
             .diagnostics(self.diagnostics.of(id))
+            .inline_messages(self.settings.config.editor.inline_diagnostics)
             .changes(self.git.changes(id, doc))
             .font(&self.settings.font)
             .keymap(&self.keymap, self.chord.is_some())

@@ -735,6 +735,7 @@ fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> Initia
                     "contextSupport": true
                 },
                 "formatting": { "dynamicRegistration": false },
+                "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                 "references": { "dynamicRegistration": false },
                 "rename": { "prepareSupport": true },
                 "signatureHelp": {
@@ -748,6 +749,7 @@ fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> Initia
             },
             "window": { "workDoneProgress": true, "showMessage": {} },
             "workspace": {
+                "symbol": { "dynamicRegistration": false },
                 "configuration": true,
                 "workspaceFolders": true,
                 // Text edits only: no file creation, renaming or deletion.

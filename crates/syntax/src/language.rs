@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use tree_sitter::{Language, Query};
 
 use crate::highlight::Highlight;
+use crate::outline;
 
 /// Un linguaggio noto, caricato (query compilata) solo al primo uso.
 pub struct LanguageConfig {
@@ -19,6 +20,8 @@ pub struct LanguageConfig {
     /// Query di highlighting, concatenate in quest'ordine (TypeScript usa
     /// le sue regole più quelle di JavaScript).
     highlights: &'static [&'static str],
+    /// The query of the symbols (see `outline.rs`).
+    outline: &'static [&'static str],
     loaded: OnceLock<Option<Loaded>>,
 }
 
@@ -29,6 +32,7 @@ pub struct Loaded {
     pub query: Query,
     /// Per ogni capture della query, l'highlight corrispondente.
     pub highlights: Vec<Option<Highlight>>,
+    pub outline: Option<Query>,
 }
 
 impl LanguageConfig {
@@ -38,6 +42,7 @@ impl LanguageConfig {
         file_names: &'static [&'static str],
         language: fn() -> Language,
         highlights: &'static [&'static str],
+        outline: &'static [&'static str],
     ) -> Self {
         Self {
             name,
@@ -45,6 +50,7 @@ impl LanguageConfig {
             file_names,
             language,
             highlights,
+            outline,
             loaded: OnceLock::new(),
         }
     }
@@ -63,11 +69,17 @@ impl LanguageConfig {
                             .iter()
                             .map(|name| Highlight::resolve(name))
                             .collect();
+                        let outline = Query::new(&language, &self.outline.concat())
+                            .inspect_err(|e| {
+                                tracing::error!("query dei simboli di {}: {e}", self.name);
+                            })
+                            .ok();
                         Some(Loaded {
                             name: self.name,
                             language,
                             query,
                             highlights,
+                            outline,
                         })
                     }
                     Err(e) => {
@@ -90,6 +102,7 @@ pub static LANGUAGES: [LanguageConfig; 8] = [
         &[],
         || tree_sitter_rust::LANGUAGE.into(),
         &[tree_sitter_rust::HIGHLIGHTS_QUERY],
+        &[outline::RUST],
     ),
     LanguageConfig::new(
         "TOML",
@@ -97,6 +110,7 @@ pub static LANGUAGES: [LanguageConfig; 8] = [
         &["Cargo.lock"],
         || tree_sitter_toml_ng::LANGUAGE.into(),
         &[tree_sitter_toml_ng::HIGHLIGHTS_QUERY],
+        &[outline::TOML],
     ),
     LanguageConfig::new(
         "JSON",
@@ -104,6 +118,7 @@ pub static LANGUAGES: [LanguageConfig; 8] = [
         &[],
         || tree_sitter_json::LANGUAGE.into(),
         &[tree_sitter_json::HIGHLIGHTS_QUERY],
+        &[outline::JSON],
     ),
     // Only the block grammar: inline elements (emphasis, code spans) need
     // the inline grammar injected into each paragraph.
@@ -113,6 +128,7 @@ pub static LANGUAGES: [LanguageConfig; 8] = [
         &[],
         || tree_sitter_md::LANGUAGE.into(),
         &[tree_sitter_md::HIGHLIGHT_QUERY_BLOCK],
+        &[outline::MARKDOWN],
     ),
     LanguageConfig::new(
         "Python",
@@ -120,6 +136,7 @@ pub static LANGUAGES: [LanguageConfig; 8] = [
         &[],
         || tree_sitter_python::LANGUAGE.into(),
         &[tree_sitter_python::HIGHLIGHTS_QUERY],
+        &[outline::PYTHON],
     ),
     LanguageConfig::new(
         "JavaScript",
@@ -131,6 +148,7 @@ pub static LANGUAGES: [LanguageConfig; 8] = [
             "\n",
             tree_sitter_javascript::HIGHLIGHT_QUERY,
         ],
+        &[outline::JAVASCRIPT],
     ),
     // TypeScript's own rules come first: earlier patterns win.
     LanguageConfig::new(
@@ -143,6 +161,7 @@ pub static LANGUAGES: [LanguageConfig; 8] = [
             "\n",
             tree_sitter_javascript::HIGHLIGHT_QUERY,
         ],
+        &[outline::JAVASCRIPT, outline::TYPESCRIPT],
     ),
     LanguageConfig::new(
         "TSX",
@@ -156,6 +175,7 @@ pub static LANGUAGES: [LanguageConfig; 8] = [
             "\n",
             tree_sitter_javascript::HIGHLIGHT_QUERY,
         ],
+        &[outline::JAVASCRIPT, outline::TYPESCRIPT],
     ),
 ];
 
@@ -189,6 +209,7 @@ mod tests {
             let mut parser = tree_sitter::Parser::new();
             parser.set_language(&loaded.language).unwrap();
             // Most captures map to a known highlight.
+            assert!(loaded.outline.is_some(), "{}", config.name);
             let known = loaded.highlights.iter().filter(|h| h.is_some()).count();
             assert!(known * 2 > loaded.highlights.len(), "{}", config.name);
         }

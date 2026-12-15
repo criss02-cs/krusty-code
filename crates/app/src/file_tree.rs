@@ -156,8 +156,18 @@ impl Sidebar {
         }
     }
 
+    /// Shows `path`, with the keyboard.
+    pub fn reveal(&mut self, path: &Path) {
+        self.visible = true;
+        self.mode = Mode::Files;
+        self.folded = false;
+        self.focused = true;
+        self.tree.reveal(path);
+        self.tree.selected = Some(path.to_path_buf());
+    }
+
     /// Scrolls so that the selected row is visible.
-    fn scroll_to_selected(&self) -> Task<Message> {
+    pub fn scroll_to_selected(&self) -> Task<Message> {
         let rows = self.tree.rows();
         let Some(i) = self
             .tree
