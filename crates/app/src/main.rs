@@ -124,8 +124,8 @@ struct App {
     /// A word char was typed: the completion opens after a pause
     /// (generation, document).
     completion_delay: Option<(u64, DocId)>,
-    /// The formatting request waiting for its answer.
-    formatting: Option<format::Pending>,
+    /// The formatting requests waiting for their answer.
+    formatting: format::Waiting,
     /// The rename field (F2), while open.
     rename: Option<rename::Field>,
     /// The `prepareRename` waiting for its answer.
@@ -288,7 +288,7 @@ impl App {
             nav: nav::History::default(),
             completion: None,
             completion_delay: None,
-            formatting: None,
+            formatting: format::Waiting::default(),
             rename: None,
             rename_prepare: None,
             rename_request: None,
