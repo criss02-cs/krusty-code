@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 use tokio::process::{Child, Command};
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::jsonrpc::{self, Incoming, METHOD_NOT_FOUND, ResponseError};
 use crate::log::Log;
@@ -35,14 +35,27 @@ use crate::transport::{FrameReader, write_frame};
 /// Identifies a server among the running ones (never reused).
 pub type ServerId = u64;
 
-/// Time given to the server to answer `shutdown` and to exit.
+/// Time given to the server to answer `shutdown`.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Time given to the process to end after `exit` (or after closing its
+/// stdout); then it is killed.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Time given to the server to answer `initialize`.
+const INIT_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(60)
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
     /// The connection is closed (the server exited or crashed).
     ServerGone,
     Response(ResponseError),
+    /// No answer in time (only for `initialize`).
+    Timeout,
     /// The result did not have the expected shape.
     Decode(String),
 }
@@ -51,6 +64,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ServerGone => f.write_str("il server non è in esecuzione"),
+            Self::Timeout => f.write_str("il server non risponde"),
             Self::Response(e) => write!(f, "errore del server: {e}"),
             Self::Decode(e) => write!(f, "risposta non valida: {e}"),
         }
@@ -76,6 +90,8 @@ pub enum Event {
 #[derive(Debug, Clone)]
 pub struct ServerEvent {
     pub server: ServerId,
+    /// Which process of the server (see [`Options::process`]).
+    pub process: u64,
     pub event: Event,
 }
 
@@ -93,6 +109,10 @@ struct Inner {
     pending: Mutex<Option<Pending>>,
     next_id: AtomicI64,
     shutting_down: AtomicBool,
+    /// Told after `exit`: stop reading, and kill the process if it stays.
+    stop: Notify,
+    /// Closed when the connection (and the process) is over.
+    gone: watch::Receiver<()>,
     log: Option<Log>,
     rt: Handle,
 }
@@ -107,6 +127,9 @@ pub struct Client {
 #[derive(Clone)]
 pub struct Options {
     pub id: ServerId,
+    /// Grows at every restart of the server: the events of an older process
+    /// may still arrive after the new one started.
+    pub process: u64,
     /// For the log and messages ("rust-analyzer").
     pub name: String,
     /// Answer to `workspace/workspaceFolders`.
@@ -143,8 +166,13 @@ impl Client {
             let (log, name) = (opts.log.clone(), opts.name.clone());
             let last_err = last_err.clone();
             opts.rt.spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
+                let mut stderr = BufReader::new(stderr);
+                let mut bytes = Vec::new();
+                // Bytes, not `lines`: that stops at the first line that is
+                // not UTF-8, and a closed pipe kills the server.
+                while let Ok(1..) = stderr.read_until(b'\n', &mut bytes).await {
+                    let line = String::from_utf8_lossy(&bytes).trim_end().to_owned();
+                    bytes.clear();
                     if let Some(log) = &log {
                         log.write(&name, "err", &line);
                     }
@@ -181,6 +209,7 @@ impl Client {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (out, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (alive, gone) = watch::channel(());
         let inner = Arc::new(Inner {
             id: opts.id,
             name: opts.name,
@@ -188,6 +217,8 @@ impl Client {
             pending: Mutex::new(Some(HashMap::new())),
             next_id: AtomicI64::new(1),
             shutting_down: AtomicBool::new(false),
+            stop: Notify::new(),
+            gone,
             log: opts.log,
             rt: opts.rt.clone(),
         });
@@ -209,11 +240,18 @@ impl Client {
         let weak = Arc::downgrade(&inner);
         let (events, folders) = (opts.events, opts.folders);
         let (id, name, log) = (inner.id, inner.name.clone(), inner.log.clone());
+        let process = opts.process;
         let out = inner.out.clone();
         opts.rt.spawn(async move {
+            // Dropped at the end of this task, however it ends.
+            let _alive = alive;
             let mut reader = FrameReader::new(reader);
             loop {
-                let body = match reader.read().await {
+                let read = tokio::select! {
+                    read = reader.read() => read,
+                    () = stopped(&weak) => break,
+                };
+                let body = match read {
                     Ok(Some(body)) => body,
                     Ok(None) => break,
                     Err(e) => {
@@ -254,6 +292,7 @@ impl Client {
                         if let Some(method) = forwarded {
                             let _ = events.send(ServerEvent {
                                 server: id,
+                                process,
                                 event: Event::Notification {
                                     method: method.to_owned(),
                                     params,
@@ -265,6 +304,7 @@ impl Client {
                     Ok(Incoming::Notification { method, params }) => {
                         let _ = events.send(ServerEvent {
                             server: id,
+                            process,
                             event: Event::Notification { method, params },
                         });
                     }
@@ -300,6 +340,7 @@ impl Client {
             }
             let _ = events.send(ServerEvent {
                 server: id,
+                process,
                 event: Event::Closed { expected, status },
             });
         });
@@ -384,14 +425,24 @@ impl Client {
     ) -> impl Future<Output = Result<InitializeResult, Error>> + Send + 'static + use<> {
         let (_, result) = self.request::<lsp_types::request::Initialize>(params);
         let this = self.clone();
+        // On our runtime: the timer needs it.
+        let result = self
+            .inner
+            .rt
+            .spawn(async move { tokio::time::timeout(INIT_TIMEOUT, result).await });
         async move {
-            let result = result.await?;
+            let result = match result.await {
+                Ok(Ok(result)) => result?,
+                Ok(Err(_)) => return Err(Error::Timeout),
+                Err(_) => return Err(Error::ServerGone),
+            };
             this.notify::<lsp_types::notification::Initialized>(InitializedParams {});
             Ok(result)
         }
     }
 
-    /// `shutdown` (with a timeout), then `exit`. Runs on the client's
+    /// `shutdown` (with a timeout), then `exit`, and waits for the end of
+    /// the process, which is killed if it does not come. Runs on the client's
     /// runtime, so it can be awaited from any executor.
     pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
@@ -400,6 +451,10 @@ impl Client {
             let (_, result) = this.request_raw("shutdown", Value::Null);
             let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, result).await;
             this.notify_raw("exit", Value::Null);
+            this.inner.stop.notify_one();
+            // An error: its sender is gone, the reader task is over.
+            let mut gone = this.inner.gone.clone();
+            while gone.changed().await.is_ok() {}
         });
         async move {
             let _ = task.await;
@@ -424,10 +479,18 @@ impl Inner {
     }
 }
 
+/// Completes when the client was told to stop; never without a client.
+async fn stopped(client: &std::sync::Weak<Inner>) {
+    match client.upgrade() {
+        Some(inner) => inner.stop.notified().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The exit status of a server whose stdout closed; killed if it does not
 /// exit on its own.
 async fn wait(mut child: Child) -> String {
-    let status = match tokio::time::timeout(SHUTDOWN_TIMEOUT, child.wait()).await {
+    let status = match tokio::time::timeout(EXIT_TIMEOUT, child.wait()).await {
         Ok(status) => status,
         Err(_) => {
             let _ = child.kill().await;
@@ -529,6 +592,7 @@ pub(crate) mod tests {
             w,
             Options {
                 id: 7,
+                process: 1,
                 name: "finto".into(),
                 folders: Vec::new(),
                 events,
@@ -659,6 +723,13 @@ pub(crate) mod tests {
         // Requests after the end fail at once.
         let (_, late) = client.request_raw("b", Value::Null);
         assert_eq!(late.await, Err(Error::ServerGone));
+    }
+
+    #[tokio::test]
+    async fn initialize_does_not_wait_forever() {
+        let (client, _server, _events) = pair();
+        let result = client.initialize(InitializeParams::default()).await;
+        assert_eq!(result.unwrap_err(), Error::Timeout);
     }
 
     #[tokio::test]

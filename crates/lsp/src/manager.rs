@@ -46,6 +46,7 @@ pub type InitFuture = Pin<Box<dyn Future<Output = Result<InitializeResult, Error
 /// [`Manager::initialized`] with its result.
 pub struct Start {
     pub server: ServerId,
+    pub process: u64,
     pub init: InitFuture,
 }
 
@@ -67,6 +68,9 @@ pub struct Server {
     pub config: Arc<ServerConfig>,
     pub root: PathBuf,
     pub status: Status,
+    /// Which process of this server is the current one (see
+    /// [`client::Options::process`]).
+    pub process: u64,
     client: Option<Client>,
     pub capabilities: Option<ServerCapabilities>,
     pub encoding: Encoding,
@@ -236,6 +240,7 @@ impl Manager {
                     config,
                     root,
                     status: Status::Stopped,
+                    process: 0,
                     client: None,
                     capabilities: None,
                     encoding: Encoding::default(),
@@ -271,6 +276,8 @@ impl Manager {
         let (events, log, path) = (self.events.clone(), self.log.clone(), self.path.clone());
         let server = self.server_mut(id)?;
         server.capabilities = None;
+        server.process += 1;
+        let process = server.process;
         let Some(program) = servers::find_program(&server.config.command, path.as_deref()) else {
             server.status = Status::NotFound;
             if let Some(log) = &log {
@@ -298,6 +305,7 @@ impl Manager {
             .collect();
         let opts = client::Options {
             id,
+            process,
             name: server.config.name.clone(),
             folders: folders.clone(),
             events,
@@ -320,17 +328,23 @@ impl Manager {
         server.status = Status::Starting;
         Some(Start {
             server: id,
+            process,
             init: Box::pin(init),
         })
     }
 
     /// The answer to `initialize` of server `id`: the documents attached
     /// meanwhile are opened.
-    pub fn initialized(&mut self, id: ServerId, result: Result<InitializeResult, Error>) {
+    pub fn initialized(
+        &mut self,
+        id: ServerId,
+        process: u64,
+        result: Result<InitializeResult, Error>,
+    ) {
         let Some(server) = self.server_mut(id) else {
             return;
         };
-        if server.status != Status::Starting {
+        if server.status != Status::Starting || server.process != process {
             return;
         }
         match result {
@@ -450,7 +464,6 @@ impl Manager {
         }
     }
 
-    /// Documents attached to some server.
     /// `client/registerCapability` from server `id` (watched files only).
     pub fn register_capability(&mut self, id: ServerId, params: serde_json::Value) {
         if let (Some(server), Ok(params)) = (self.server_mut(id), serde_json::from_value(params)) {
@@ -516,11 +529,34 @@ impl Manager {
         }
     }
 
+    /// Documents attached to some server.
     pub fn docs(&self) -> impl Iterator<Item = DocId> + '_ {
         self.docs.keys().copied()
     }
 
-    /// The connection of server `id` ended (an [`client::Event::Closed`]).
+    /// The event comes from a process of server `id` that another one has
+    /// already replaced: to be ignored.
+    pub fn is_stale(&self, id: ServerId, process: u64) -> bool {
+        self.server(id).is_some_and(|s| s.process != process)
+    }
+
+    /// Shuts down the servers of other folders than `root` that have no
+    /// documents left: nothing will use them again.
+    pub fn stop_unused(&mut self, root: &Path) {
+        let root = uri::normalize(root);
+        let docs = &self.docs;
+        self.servers.retain_mut(|s| {
+            let used = s.root == root || docs.values().any(|d| d.server == s.id);
+            if !used && let Some(client) = s.client.take() {
+                // The task is already spawned.
+                drop(client.shutdown());
+            }
+            used
+        });
+    }
+
+    /// The connection of server `id` ended (an [`client::Event::Closed`] of
+    /// its current process).
     pub fn closed(&mut self, id: ServerId, expected: bool, status: Option<String>) {
         let Some(server) = self.server_mut(id) else {
             return;
@@ -528,11 +564,13 @@ impl Manager {
         server.client = None;
         // A new process registers again.
         server.watchers = Watchers::default();
-        server.status = if expected {
-            Status::Stopped
-        } else {
-            Status::Failed(status.unwrap_or_else(|| "connessione chiusa".to_owned()))
-        };
+        if !expected {
+            server.status =
+                Status::Failed(status.unwrap_or_else(|| "connessione chiusa".to_owned()));
+        } else if !matches!(server.status, Status::Failed(_)) {
+            // After a failed `initialize` the reason stays.
+            server.status = Status::Stopped;
+        }
         for d in self.docs.values_mut().filter(|d| d.server == id) {
             d.versions = None;
         }

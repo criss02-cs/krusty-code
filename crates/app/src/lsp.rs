@@ -80,7 +80,11 @@ pub struct ServerStatus {
 pub enum Msg {
     Event(ServerEvent),
     /// Boxed: `InitializeResult` is large.
-    Started(ServerId, Box<Result<InitializeResult, editor_lsp::Error>>),
+    Started(
+        ServerId,
+        u64,
+        Box<Result<InitializeResult, editor_lsp::Error>>,
+    ),
     Restart(ServerId),
     /// The `PATH` of the login shell, if it could be read.
     ShellPath(Option<String>),
@@ -191,9 +195,9 @@ fn stream(events: &Events) -> impl Stream<Item = Message> + use<> {
 }
 
 fn started(start: Start) -> Task<Message> {
-    let server = start.server;
+    let (server, process) = (start.server, start.process);
     Task::perform(start.init, move |result| {
-        Message::Lsp(Msg::Started(server, Box::new(result)))
+        Message::Lsp(Msg::Started(server, process, Box::new(result)))
     })
 }
 
@@ -253,6 +257,9 @@ impl App {
                 _ => manager.close(id),
             }
         }
+        if let Some(root) = ws.root() {
+            manager.stop_unused(root);
+        }
         self.diagnostics
             .retain_docs(|id| ws.get(id).is_some() && manager.server_of(id).is_some());
         Task::batch(tasks)
@@ -277,13 +284,16 @@ impl App {
                     None => eprintln!("krustycode: PATH della shell non disponibile"),
                 }
             }
-            Msg::Started(server, result) => manager.initialized(server, *result),
+            Msg::Started(server, process, result) => {
+                manager.initialized(server, process, *result);
+            }
             Msg::Restart(server) => {
                 if let Some(start) = manager.restart(server) {
                     return started(start);
                 }
             }
-            Msg::Event(ServerEvent { server, event }) => match event {
+            Msg::Event(e) if manager.is_stale(e.server, e.process) => {}
+            Msg::Event(ServerEvent { server, event, .. }) => match event {
                 Event::Closed { expected, status } => {
                     manager.closed(server, expected, status);
                     self.lsp.progress.remove(&server);

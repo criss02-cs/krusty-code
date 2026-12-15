@@ -65,7 +65,7 @@ async fn start(manager: &mut Manager, doc: &Document) -> u64 {
         .open(doc_id(), &file(), "Rust", doc.rope(), &root)
         .expect("a server to start");
     let result = start.init.await;
-    manager.initialized(start.server, result);
+    manager.initialized(start.server, start.process, result);
     start.server
 }
 
@@ -132,7 +132,7 @@ async fn round_trip(args: &'static [&'static str]) {
     manager.changed(doc_id(), &doc.take_changes());
     let start = manager.restart(id).unwrap();
     let result = start.init.await;
-    manager.initialized(start.server, result);
+    manager.initialized(start.server, start.process, result);
     assert_eq!(published(&mut events).await, (doc.rope().to_string(), 0));
 
     // Quitting.
@@ -281,7 +281,7 @@ async fn m4b_requests(args: &'static [&'static str]) {
         .open(doc_id(), &path, "Rust", doc.rope(), &root)
         .unwrap();
     let result = start.init.await;
-    manager.initialized(start.server, result);
+    manager.initialized(start.server, start.process, result);
     published(&mut events).await;
     let caps = manager
         .server(start.server)
@@ -413,4 +413,146 @@ async fn m4b_requests_utf16() {
 #[tokio::test]
 async fn m4b_requests_utf8() {
     m4b_requests(&["--utf8"]).await;
+}
+
+/// A "server" that is a shell script.
+#[cfg(unix)]
+fn script(text: &str) -> Vec<ServerConfig> {
+    vec![ServerConfig::new(
+        "script",
+        "sh",
+        &["-c", text],
+        &[("Rust", "rust")],
+    )]
+}
+
+/// Whether `manager`'s server fails to start, and its answer is taken.
+#[cfg(unix)]
+async fn start_failing(manager: &mut Manager) -> u64 {
+    let id = start(manager, &Document::from_text("x")).await;
+    assert!(failed_with(manager, id, "guasto"));
+    id
+}
+
+#[cfg(unix)]
+fn failed_with(manager: &Manager, id: u64, reason: &str) -> bool {
+    matches!(&manager.server(id).unwrap().status, Status::Failed(e) if e.contains(reason))
+}
+
+#[cfg(unix)]
+const INIT_ERROR: &str = r#"
+b='{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"guasto"}}'
+printf 'Content-Length: %d\r\n\r\n%s' ${#b} "$b"
+"#;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_reason_of_a_failed_start_stays() {
+    let mut manager = Manager::with_registry(script(&format!("{INIT_ERROR} sleep 0.2"))).unwrap();
+    let mut events = manager.take_events().unwrap();
+    let id = start_failing(&mut manager).await;
+    let Event::Closed { expected, status } = next_closed(&mut events).await else {
+        unreachable!()
+    };
+    manager.closed(id, expected, status);
+    assert!(failed_with(&manager, id, "guasto"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_end_of_the_old_process_does_not_touch_the_new_one() {
+    let mut manager = Manager::with_registry(script(&format!("{INIT_ERROR} sleep 0.2"))).unwrap();
+    let mut events = manager.take_events().unwrap();
+    let id = start_failing(&mut manager).await;
+    // "Restart" before the old process has ended.
+    let second = manager.restart(id).unwrap();
+    let closed = loop {
+        let e = tokio::time::timeout(Duration::from_secs(10), events.recv());
+        let e = e.await.unwrap().unwrap();
+        // The two may end in any order.
+        if matches!(e.event, Event::Closed { .. }) && e.process != second.process {
+            break e;
+        }
+    };
+    assert!(manager.is_stale(id, closed.process));
+    assert!(!manager.is_stale(id, second.process));
+    // Nor does a late answer of the old one.
+    let gone = Err(editor_lsp::Error::ServerGone);
+    manager.initialized(id, closed.process, gone);
+    assert_eq!(manager.server(id).unwrap().status, Status::Starting);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_that_ignores_exit_is_killed() {
+    let dir = temp_root("hang");
+    let pid_file = dir.join("pid");
+    let text = format!("echo $$ > '{}'; exec sleep 47", pid_file.display());
+    let mut manager = Manager::with_registry(script(&text)).unwrap();
+    let mut events = manager.take_events().unwrap();
+    let doc = Document::from_text("x");
+    let root = std::env::current_dir().unwrap();
+    manager
+        .open(doc_id(), &file(), "Rust", doc.rope(), &root)
+        .unwrap();
+    // Written by the shell before it becomes `sleep`.
+    let pid = loop {
+        match std::fs::read_to_string(&pid_file) {
+            Ok(pid) if pid.ends_with('\n') => break pid.trim().to_owned(),
+            _ => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    };
+    let alive = || {
+        let ps = std::process::Command::new("ps").args(["-p", &pid]).output();
+        ps.unwrap().status.success()
+    };
+    assert!(alive());
+    // Once this is over, so is the process: the app can quit.
+    manager.shutdown_all().await;
+    assert!(!alive());
+    assert!(matches!(
+        next_closed(&mut events).await,
+        Event::Closed { expected: true, .. }
+    ));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stderr_that_is_not_utf8_does_not_stop_the_server() {
+    // A closed pipe would end the script at the second `echo`.
+    let text = "printf '\\377\\n' >&2; sleep 0.3; echo due >&2; sleep 0.3; echo tre >&2; exit 5";
+    let mut manager = Manager::with_registry(script(text)).unwrap();
+    let mut events = manager.take_events().unwrap();
+    let doc = Document::from_text("x");
+    let root = std::env::current_dir().unwrap();
+    manager
+        .open(doc_id(), &file(), "Rust", doc.rope(), &root)
+        .unwrap();
+    let Event::Closed { status, .. } = next_closed(&mut events).await else {
+        unreachable!()
+    };
+    let status = status.unwrap();
+    assert!(status.contains('5') && status.ends_with("tre"), "{status}");
+}
+
+#[tokio::test]
+async fn servers_of_another_folder_stop_with_their_last_document() {
+    let mut manager = Manager::with_registry(registry(&[])).unwrap();
+    let mut events = manager.take_events().unwrap();
+    let id = start(&mut manager, &Document::from_text("x")).await;
+    let here = std::env::current_dir().unwrap();
+    let other = temp_root("other");
+    manager.stop_unused(&other);
+    assert!(manager.server(id).is_some(), "a document still uses it");
+    manager.close(doc_id());
+    manager.stop_unused(&here);
+    assert!(manager.server(id).is_some(), "the folder is open");
+    manager.stop_unused(&other);
+    assert!(manager.server(id).is_none());
+    assert!(matches!(
+        next_closed(&mut events).await,
+        Event::Closed { expected: true, .. }
+    ));
+    std::fs::remove_dir_all(other).unwrap();
 }
