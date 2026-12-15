@@ -5,6 +5,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+mod commit;
 mod diff;
 mod log;
 
@@ -17,11 +18,23 @@ use gix::status::index_worktree::iter::Summary;
 use gix::status::tree_index::TrackRenames;
 use gix::status::{Item, UntrackedFiles};
 
+pub use commit::{CommitFile, CommitFiles};
 pub use diff::{Hunk, Kind, Revert, hunks, revert};
 pub use log::{Commit, Graph, Log, RefKind};
 
 /// Larger files have no reference text (and so no marks).
 const MAX_BASE: usize = 16 * 1024 * 1024;
+
+/// The id of an object of git: a commit or the content of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Oid(gix::ObjectId);
+
+impl Oid {
+    /// As it is usually shown.
+    pub fn short(&self) -> String {
+        self.0.to_hex_with_len(7).to_string()
+    }
+}
 
 /// How a file differs from the last commit, staged or not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,13 +77,8 @@ impl Snapshot {
         let Some(repo) = discover(folder) else {
             return Ok(None);
         };
-        let Some(workdir) = repo.workdir().map(canonical) else {
+        let Some(names) = Names::new(&repo, folder) else {
             return Ok(None);
-        };
-        let names = Names {
-            real: canonical(folder),
-            asked: folder.to_path_buf(),
-            workdir,
         };
         let mut out = Self {
             head: head(&repo),
@@ -189,6 +197,15 @@ struct Names {
 }
 
 impl Names {
+    /// None without a working tree.
+    fn new(repo: &gix::Repository, folder: &Path) -> Option<Self> {
+        Some(Self {
+            real: canonical(folder),
+            asked: folder.to_path_buf(),
+            workdir: repo.workdir().map(canonical)?,
+        })
+    }
+
     /// None: not a path for this system.
     fn path(&self, relative: &gix::bstr::BStr) -> Option<PathBuf> {
         let relative = relative.strip_suffix(b"/").unwrap_or(relative);
@@ -299,6 +316,11 @@ pub fn base(path: &Path, against: Against) -> Option<String> {
             entry.object_id()
         }
     };
+    text(&repo, id)
+}
+
+/// The content of a file, with `\n` line ends. None: not a text, or too long.
+fn text(repo: &gix::Repository, id: gix::ObjectId) -> Option<String> {
     if repo.find_header(id).ok()?.size() > MAX_BASE as u64 {
         return None;
     }
@@ -529,6 +551,72 @@ mod tests {
         assert_eq!(all.commits[0].date.len(), "15/12/2026 20:19".len());
         let some = log(2);
         assert!(some.more && some.commits.len() == 2);
+    }
+
+    #[test]
+    fn a_commit_tells_its_files() {
+        let repo = Repo::new("commit");
+        let long: String = (0..30).map(|i| format!("riga {i}\n")).collect();
+        repo.write("a.txt", "uno\r\n");
+        repo.write("sub/long.txt", &long);
+        repo.write("via.txt", "x\n");
+        repo.commit();
+        repo.write("a.txt", "due\n");
+        repo.write("sub/nuovo/c.bin", "\u{0}");
+        std::fs::write(repo.0.join("sub/nuovo/c.bin"), [0xff, 0xfe]).unwrap();
+        repo.git(&["mv", "sub/long.txt", "sub/lungo.txt"]);
+        std::fs::remove_file(repo.0.join("via.txt")).unwrap();
+        repo.commit();
+        let log = Log::read(&repo.0, 9).unwrap().unwrap();
+        let read = |i: usize| CommitFiles::read(&repo.0, log.commits[i].oid).unwrap();
+
+        let last = read(0);
+        assert_eq!(last.parent, Some(log.commits[1].oid));
+        let files: Vec<_> = last
+            .files
+            .iter()
+            .map(|f| (f.path.clone(), f.status))
+            .collect();
+        let path = |name: &str| repo.0.join(name);
+        assert_eq!(
+            files,
+            [
+                (path("a.txt"), Status::Modified),
+                (path("sub/lungo.txt"), Status::Modified),
+                (path("sub/nuovo/c.bin"), Status::New),
+                (path("via.txt"), Status::Deleted),
+            ]
+        );
+        assert_eq!(last.files[1].from, Some(path("sub/long.txt")));
+        let texts = |i: usize| last.files[i].texts(&repo.0);
+        assert_eq!(texts(0), Some(("uno\n".into(), "due\n".into())));
+        assert_eq!(texts(1), Some((long.clone(), long)));
+        assert_eq!(texts(2), None);
+        assert_eq!(texts(3), Some(("x\n".into(), String::new())));
+
+        // The first one, from a folder inside the repository.
+        let first = CommitFiles::read(&path("sub"), log.commits[1].oid).unwrap();
+        assert_eq!((first.parent, first.files.len()), (None, 3));
+        assert!(first.files.iter().all(|f| f.status == Status::New));
+        assert!(first.files.iter().any(|f| f.path == path("sub/long.txt")));
+    }
+
+    #[test]
+    fn a_merge_tells_what_it_brought() {
+        let repo = Repo::new("merge");
+        repo.write("a", "a\n");
+        repo.commit();
+        repo.git(&["switch", "-q", "-c", "ramo"]);
+        repo.write("ramo", "x\n");
+        repo.commit();
+        repo.git(&["switch", "-q", "main"]);
+        repo.write("main", "x\n");
+        repo.commit();
+        repo.git(&["merge", "-q", "--no-ff", "-m", "unisce", "ramo"]);
+        let log = Log::read(&repo.0, 1).unwrap().unwrap();
+        let merge = CommitFiles::read(&repo.0, log.commits[0].oid).unwrap();
+        assert_eq!(merge.files.len(), 1);
+        assert_eq!(merge.files[0].path, repo.0.join("ramo"));
     }
 
     #[test]

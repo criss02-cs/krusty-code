@@ -357,6 +357,10 @@ impl App {
                         | git::Msg::Step { .. }
                         | git::Msg::Leave
                         | git::Msg::MoreCommits
+                        | git::Msg::ToggleCommits
+                        | git::Msg::ToggleCommit(_)
+                        | git::Msg::OpenPast(..)
+                        | git::Msg::OpenFile(_)
                 )
             }
             Message::Status(_) => true,

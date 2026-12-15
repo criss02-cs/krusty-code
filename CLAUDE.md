@@ -123,6 +123,7 @@ crates/git   (editor-git) gix 0.91 (sola lettura), similar; nessuna dipendenza d
   lib.rs          Snapshot (branch, stato dei file), base (testo di riferimento), git_dirs
   diff.rs         Hunk: differenze per righe; revert
   log.rs          Log: ultimi commit con branch, tag e colonne del grafo
+  commit.rs       CommitFiles: file cambiati da un commit e i loro due testi
 crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore, trash
   build.rs        su Windows icona e nome del prodotto nell'exe (winresource, rc.exe)
   assets/         icon.png (512), krustycode.ico (PNG 16..256), window.rgba (64×64
@@ -137,7 +138,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   terminal.rs     pannello dei terminali: tab, avvio delle shell, focus, copia/incolla
   ui_test.rs      solo test: l'App vera senza finestra (eventi, focus, screenshot)
   git.rs          stato del repository, modifiche dei documenti, popup "Ripristina"
-  git/log.rs      elenco dei commit nella vista GIT, con il grafo
+  git/log.rs      elenco dei commit nella vista GIT, con il grafo e i loro file
+  git/past.rs     confronto di un file di un commit con il genitore
   watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
   project_search.rs  vista "Cerca" della barra laterale: risultati in streaming,
                   anteprima della sostituzione, Sostituisci tutto
@@ -641,6 +643,11 @@ iced non permette.
   quando cambia `(folder, commits, limite)`. Anello = HEAD, ↑ = in nessun branch remoto
   (niente se non ci sono remoti), un'etichetta e `+n`; tooltip con messaggio, data e id.
   `Lanes` assegna le colonne: ogni colonna aspetta un commit, il genitore di uno già visto.
+  Il titolo chiude la sezione. Click su un commit = i suoi file (`CommitFiles`, rispetto al
+  **primo** genitore, rinominati con `R` e il percorso vecchio), tenuti finché non si richiude.
+- **File di un commit** (`git/past.rs`): `Compare::past`, lo stesso confronto tra genitore e
+  commit, senza frecce. Sta sopra la tab attiva, che è un documento qualsiasi: undo e doppio
+  click non lo toccano, e se cambia (testo o cursore) il confronto si chiude.
 - **Confronto** (`widget/diff.rs`, `Git::compare`, uno alla volta): ultimo commit a sinistra
   (`Against::Head`; il gutter invece usa `Against::Index`), testo attuale a destra, righe
   allineate in `Block`, parte cambiata della riga più scura, scroll comune. La freccia
@@ -1194,7 +1201,7 @@ Da fare quando serve (non sono stub nel codice):
 - Git: stato e branch solo del repository che contiene la cartella aperta (non di quelli in
   sottocartelle); senza cartella, o per file di altri repository, la base si legge
   all'apertura e non segue i commit. I colori dei file seguono il disco, non le modifiche non salvate.
-  I commit non si aprono (né file né differenze di un commit passato); niente altri branch.
+  Il confronto di un commit non ha una tab sua; nell'elenco dei commit niente altri branch.
   Nel confronto non si scrive, non si seleziona e non si cerca; niente barra di scroll
   orizzontale (trackpad, Shift+rotella, ←/→). Un file con modifiche solo in staging non ha
   segni nel gutter. Niente filtri (`working-tree-encoding`, LFS).

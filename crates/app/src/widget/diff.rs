@@ -139,6 +139,8 @@ pub struct DiffView<'a, Message> {
     keymap: &'a Keymap,
     chord_pending: bool,
     active: bool,
+    /// With the arrows that put the old text back.
+    revertible: bool,
     /// When the number changes, the view shows this change.
     center: (u64, usize),
     on_event: Box<dyn Fn(DiffEvent) -> Message + 'a>,
@@ -163,6 +165,7 @@ impl<'a, Message> DiffView<'a, Message> {
             keymap,
             chord_pending,
             active: true,
+            revertible: true,
             center: (0, 0),
             on_event: Box::new(on_event),
         }
@@ -170,6 +173,11 @@ impl<'a, Message> DiffView<'a, Message> {
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    pub fn revertible(mut self, revertible: bool) -> Self {
+        self.revertible = revertible;
         self
     }
 
@@ -336,7 +344,7 @@ impl<Message> DiffView<'_, Message> {
     /// The change whose arrow is under `point`.
     fn arrow_at(&self, state: &State, bounds: Rectangle, point: Point) -> Option<usize> {
         let style = state.style.as_ref()?;
-        if !self.areas(bounds, style).middle.contains(point) {
+        if !self.revertible || !self.areas(bounds, style).middle.contains(point) {
             return None;
         }
         let row = ((point.y - bounds.y + state.scroll.y) / style.line_height).floor() as usize;
@@ -710,7 +718,7 @@ impl<Message> Widget<Message, Theme, Renderer> for DiffView<'_, Message> {
         renderer.with_layer(areas.middle, |renderer| {
             let arrow = cache.get(fonts.raw(), style, "→");
             for block in self.blocks_in(&rows) {
-                if block.hunk.is_none() || block.row < rows.start {
+                if !self.revertible || block.hunk.is_none() || block.row < rows.start {
                     continue;
                 }
                 let x = areas.middle.x + (MIDDLE - arrow.width) / 2.0;

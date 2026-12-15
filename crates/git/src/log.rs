@@ -8,7 +8,7 @@ use gix::bstr::ByteSlice;
 use gix::date::time::CustomFormat;
 use gix::traverse::commit::simple::CommitTimeOrder::NewestFirst;
 
-use crate::discover;
+use crate::{Oid, discover};
 
 const DATE: CustomFormat = CustomFormat::new("%d/%m/%Y %H:%M");
 
@@ -23,8 +23,7 @@ pub enum RefKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commit {
-    /// Short.
-    pub id: String,
+    pub oid: Oid,
     /// The first line of the message.
     pub summary: String,
     pub message: String,
@@ -137,7 +136,7 @@ fn read(repo: &gix::Repository, limit: usize) -> gix::Result<Log> {
         let mut names = refs.remove(&info.id).unwrap_or_default();
         names.sort();
         log.commits.push(Commit {
-            id: info.id.to_hex_with_len(7).to_string(),
+            oid: Oid(info.id),
             summary: message.lines().next().unwrap_or_default().to_owned(),
             author: author.name.to_str_lossy().trim().to_owned(),
             date: author

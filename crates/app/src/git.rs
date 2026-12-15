@@ -4,6 +4,7 @@
 //! confronto affiancato con l'ultimo commit, aperto dall'elenco dei file.
 
 mod log;
+mod past;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,13 +12,14 @@ use std::sync::Arc;
 
 use editor_core::ropey::Rope;
 use editor_core::{Command, DocId, Document, PaneId, Range};
-use editor_git::{Against, Head, Hunk, Snapshot, Status};
+use editor_git::{Against, CommitFiles, Head, Hunk, Oid, Snapshot, Status};
 use editor_syntax::{Syntax, language};
 use iced::futures::channel::oneshot;
 use iced::widget::{
     Column, button, column, container, mouse_area, opaque, row, rule, scrollable, space, text,
 };
 use iced::{Alignment, Color, Element, Font, Length, Task, Theme, mouse};
+use past::{Past, PastDiff};
 
 use crate::theme::{AppTheme, color};
 use crate::widget::diff::{DiffEvent, DiffView, Side};
@@ -55,6 +57,18 @@ pub enum Msg {
     Log(log::Key, Option<editor_git::Log>),
     /// "Mostra altri", below the commits.
     MoreCommits,
+    /// The title of the commits: hides or shows them.
+    ToggleCommits,
+    /// A click on a commit: hides or shows its files.
+    ToggleCommit(Oid),
+    /// The files of a commit (None: the reading failed).
+    CommitFiles(Oid, Option<CommitFiles>),
+    /// A click on a file of a commit, by position.
+    OpenPast(Oid, usize),
+    /// Its texts (None: nothing to show).
+    Past(Oid, usize, Option<PastDiff>),
+    /// From the comparison of a commit to the file of today.
+    OpenFile(PathBuf),
 }
 
 /// None: no highlighting for this language.
@@ -87,6 +101,8 @@ pub struct Compare {
     /// Highlighting of the old text, with the `commits` it is for.
     syntax: Option<(u64, Option<Arc<Syntax>>)>,
     parsing: bool,
+    /// A file of a commit, in place of the document (which stays below).
+    past: Option<Past>,
 }
 
 /// The changes of a document, for the text at `revision`.
@@ -183,15 +199,10 @@ impl Git {
     /// The color of a file or folder, if it is not the usual one.
     pub fn color(&self, path: &Path, theme: &AppTheme) -> Option<Color> {
         let snapshot = self.snapshot.as_ref()?;
-        let git = &theme.git;
-        Some(color(match snapshot.status(path) {
-            Some(Status::New) => git.added,
-            Some(Status::Modified) => git.modified,
-            Some(Status::Deleted) => git.removed,
-            Some(Status::Conflict) => git.conflict,
-            None if snapshot.is_ignored(path) => theme.ui.muted,
-            None => return None,
-        }))
+        match snapshot.status(path) {
+            Some(status) => Some(status_color(status, theme)),
+            None => snapshot.is_ignored(path).then(|| color(theme.ui.muted)),
+        }
     }
 
     /// The files that differ from the last commit.
@@ -208,19 +219,22 @@ impl Git {
         theme: &AppTheme,
     ) -> Element<'a, Msg> {
         let files = self.files_view(root, active, theme);
+        let all = |content| scrollable(content).height(Length::Fill).width(Length::Fill);
         if self.history.is_empty() {
-            return scrollable(files)
-                .height(Length::Fill)
-                .width(Length::Fill)
-                .into();
+            return all(files).into();
         }
-        let commits = scrollable(self.history.view(theme))
+        let title = self.history.title(theme);
+        if self.history.collapsed {
+            return column![all(files), rule::horizontal(1), title].into();
+        }
+        let past = self.compare.as_ref().and_then(|c| c.past.as_ref());
+        let commits = scrollable(self.history.view(root, past.map(Past::key), theme))
             .height(Length::Fill)
             .width(Length::Fill);
         column![
             container(scrollable(files).width(Length::Fill)).max_height(FILES_HEIGHT),
             rule::horizontal(1),
-            title("COMMIT", theme),
+            title,
             commits,
         ]
         .into()
@@ -246,39 +260,12 @@ impl Git {
         }
         let mut rows = Column::new().push(title("MODIFICHE", theme));
         for (path, status) in files.iter().take(MAX_FILES) {
-            let letter = match status {
-                Status::New => "N",
-                Status::Modified => "M",
-                Status::Deleted => "E",
-                Status::Conflict => "!",
-            };
-            let tint = self.color(path, theme).unwrap_or(muted);
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let folder = path.parent().unwrap_or(path);
-            let folder = folder.strip_prefix(root).unwrap_or(folder);
-            let one_line = |s: String| text(s).size(SIZE).wrapping(text::Wrapping::None);
-            let label = row![
-                one_line(name.into_owned()).color(tint),
-                one_line(folder.to_string_lossy().replace('\\', "/"))
-                    .size(SIZE - 1)
-                    .color(muted),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-            let is_active = active == Some(path.as_path());
-            let bg = is_active.then(|| color(ui.current_line).into());
-            let cell = container(
-                row![
-                    container(label).width(Length::Fill).clip(true),
-                    one_line(letter.to_owned()).color(tint),
-                ]
-                .spacing(8),
-            )
-            .padding([3, 10])
-            .style(move |_| container::Style {
-                background: bg,
-                ..container::Style::default()
-            });
+            let cell = file_cell(
+                (path, *status, None),
+                root,
+                active == Some(path.as_path()),
+                theme,
+            );
             rows = rows.push(
                 mouse_area(cell)
                     .on_press(Msg::Open(path.clone()))
@@ -293,6 +280,19 @@ impl Git {
 
     fn diff(&self, id: DocId, against: Against) -> Option<&Diff> {
         self.docs.get(&(id, against))?.last.as_ref()
+    }
+
+    /// The changes of the comparison open, if they are known.
+    fn compared_hunks(&self) -> &[Hunk] {
+        let Some(compare) = &self.compare else {
+            return &[];
+        };
+        match &compare.past {
+            Some(past) => past.hunks(),
+            None => self
+                .diff(compare.doc, Against::Head)
+                .map_or(&[], |d| &d.hunks),
+        }
     }
 
     /// The marks of a document. While a new diff is computed, the last one
@@ -323,10 +323,113 @@ impl Git {
     }
 }
 
+fn status_color(status: Status, theme: &AppTheme) -> Color {
+    let git = &theme.git;
+    color(match status {
+        Status::New => git.added,
+        Status::Modified => git.modified,
+        Status::Deleted => git.removed,
+        Status::Conflict => git.conflict,
+    })
+}
+
+/// A changed file: name, folder and the letter of its status; with its old
+/// path, if it was renamed.
+fn file_cell<'a>(
+    (path, status, from): (&Path, Status, Option<&Path>),
+    root: &Path,
+    selected: bool,
+    theme: &AppTheme,
+) -> Element<'a, Msg> {
+    let muted = color(theme.ui.muted);
+    let tint = status_color(status, theme);
+    let letter = match status {
+        _ if from.is_some() => "R",
+        Status::New => "N",
+        Status::Modified => "M",
+        Status::Deleted => "E",
+        Status::Conflict => "!",
+    };
+    let shown = |p: &Path| {
+        let p = p.strip_prefix(root).unwrap_or(p);
+        p.to_string_lossy().replace('\\', "/")
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut folder = shown(path.parent().unwrap_or(path));
+    if let Some(from) = from {
+        folder = format!("{folder} ← {}", shown(from));
+    }
+    let one_line = |s: String| text(s).size(SIZE).wrapping(text::Wrapping::None);
+    let label = row![
+        one_line(name.into_owned()).color(tint),
+        one_line(folder).size(SIZE - 1).color(muted),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let bg = selected.then(|| color(theme.ui.current_line).into());
+    container(
+        row![
+            container(label).width(Length::Fill).clip(true),
+            one_line(letter.to_owned()).color(tint),
+        ]
+        .spacing(8),
+    )
+    .padding([3, 10])
+    .style(move |_| container::Style {
+        background: bg,
+        ..container::Style::default()
+    })
+    .into()
+}
+
 fn title<'a>(label: &'a str, theme: &AppTheme) -> Element<'a, Msg> {
     container(text(label).size(11).color(color(theme.ui.muted)))
         .padding([6, 10])
         .into()
+}
+
+fn tool<'a>(label: &'a str, msg: Msg) -> button::Button<'a, Message> {
+    button(text(label).size(SIZE - 1).wrapping(text::Wrapping::None))
+        .padding([2, 8])
+        .style(button::text)
+        .on_press(Message::Git(msg))
+}
+
+/// A comparison of `count` changes below its header.
+fn compare_frame<'a>(
+    title: String,
+    count: usize,
+    tools: Element<'a, Message>,
+    body: Element<'a, Message>,
+    theme: &AppTheme,
+) -> Element<'a, Message> {
+    let ui = theme.ui;
+    let title = text(title).size(SIZE - 1).wrapping(text::Wrapping::None);
+    let steps = (count > 1).then(|| {
+        row![
+            tool("↑", Msg::Step { forward: false }),
+            tool("↓", Msg::Step { forward: true })
+        ]
+    });
+    let header = row![
+        container(title.color(color(ui.muted)))
+            .width(Length::Fill)
+            .clip(true),
+        steps,
+        tools,
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    let header = container(header)
+        .padding([2, 10])
+        .width(Length::Fill)
+        .style(move |_| container::background(color(ui.panel)));
+    let view = container(column![header, body])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| container::background(color(ui.background)));
+    // Nothing for the editor below.
+    opaque(view)
 }
 
 /// Runs `f` in a thread; `None` if it panics.
@@ -361,7 +464,8 @@ impl App {
             self.sync_git_log(),
             self.sync_compare(),
         ];
-        let compared = self.git.compare.as_ref().map(|c| c.doc);
+        let compare = self.git.compare.as_ref();
+        let compared = compare.filter(|c| c.past.is_none()).map(|c| c.doc);
         self.git.docs.retain(|(id, against), _| {
             self.ws.get(*id).is_some() && (*against == Against::Index || compared == Some(*id))
         });
@@ -480,9 +584,8 @@ impl App {
             }
             Msg::Compare(pane, event) => return self.compare_event(pane, event),
             Msg::Step { forward } => {
+                let n = self.git.compared_hunks().len();
                 if let Some(compare) = &mut self.git.compare
-                    && let Some(entry) = self.git.docs.get(&(compare.doc, Against::Head))
-                    && let Some(n) = entry.last.as_ref().map(|d| d.hunks.len())
                     && n > 0
                 {
                     let at = compare.at.min(n - 1);
@@ -496,6 +599,12 @@ impl App {
             Msg::Open(path) => return self.open_change(&path),
             Msg::Log(key, log) => self.log_read(key, log),
             Msg::MoreCommits => self.more_commits(),
+            Msg::ToggleCommits => self.git.history.toggle(),
+            Msg::ToggleCommit(oid) => return self.toggle_commit(oid),
+            Msg::CommitFiles(oid, files) => self.git.history.files_read(oid, files),
+            Msg::OpenPast(oid, index) => return self.open_past(oid, index),
+            Msg::Past(oid, index, diff) => self.past_read((oid, index), diff),
+            Msg::OpenFile(path) => return self.open_from_past(path),
         }
         Task::none()
     }
@@ -526,6 +635,7 @@ impl App {
                 seen: (self.doc().revision(), self.primary()),
                 syntax: None,
                 parsing: false,
+                past: None,
             });
         }
         task
@@ -552,6 +662,13 @@ impl App {
         let now = (doc.revision(), doc.selection(compare.pane).primary());
         if now.0 == compare.seen.0 && now.1 != compare.seen.1 {
             self.git.compare = None;
+            return Task::none();
+        }
+        if compare.past.is_some() {
+            // The document is hidden: what changes it must show it.
+            if now != compare.seen {
+                self.git.compare = None;
+            }
             return Task::none();
         }
         compare.seen = now;
@@ -587,6 +704,10 @@ impl App {
         let Some(compare) = self.git.compare.take() else {
             return;
         };
+        if compare.past.is_some() {
+            self.focus_pane(compare.pane);
+            return;
+        }
         let diff = self.git.docs.get(&(compare.doc, Against::Head));
         let Some(diff) = diff.and_then(|d| d.last.as_ref()) else {
             return;
@@ -605,8 +726,11 @@ impl App {
     fn compare_event(&mut self, pane: PaneId, event: DiffEvent) -> Task<Message> {
         self.focus_pane(pane);
         self.sidebar.focused = false;
+        let past = self.git.compare.as_ref().is_some_and(|c| c.past.is_some());
         match event {
             DiffEvent::Focus => {}
+            // Nothing to write on: the document below is another one.
+            _ if past => {}
             DiffEvent::Run(cmd) => return self.run(cmd),
             DiffEvent::Edit { line } => self.leave_compare(Some(line)),
             DiffEvent::Revert { hunk } => self.revert_hunk(Against::Head, hunk),
@@ -619,11 +743,12 @@ impl App {
         let (Some(id), Some(compare)) = (self.comparing(pane), &self.git.compare) else {
             return space().into();
         };
-        let ui = self.theme.ui;
+        if let Some(past) = &compare.past {
+            return self.past_view(pane, compare, past);
+        }
         let diff = self.git.docs.get(&(id, Against::Head));
         let diff = diff.and_then(|d| d.last.as_ref());
         let count = diff.map_or(0, |d| d.hunks.len());
-        let small = |s: String| text(s).size(SIZE - 1).wrapping(text::Wrapping::None);
         let title = match diff {
             None => "Confronto in corso…".to_owned(),
             Some(d) if d.base.is_none() => "Niente da confrontare nell'ultimo commit".to_owned(),
@@ -635,31 +760,6 @@ impl App {
                 ),
             },
         };
-        let tool = |label: &'static str, msg: Msg| {
-            button(small(label.to_owned()))
-                .padding([2, 8])
-                .style(button::text)
-                .on_press(Message::Git(msg))
-        };
-        let steps = (count > 1).then(|| {
-            row![
-                tool("↑", Msg::Step { forward: false }),
-                tool("↓", Msg::Step { forward: true })
-            ]
-        });
-        let header = row![
-            container(small(title).color(color(ui.muted)))
-                .width(Length::Fill)
-                .clip(true),
-            steps,
-            tool("Apri nell'editor", Msg::Leave),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center);
-        let header = container(header)
-            .padding([2, 10])
-            .width(Length::Fill)
-            .style(move |_| container::background(color(ui.panel)));
         let body: Element<'_, Message> = match diff {
             Some(Diff {
                 base: Some(base),
@@ -699,12 +799,8 @@ impl App {
             }
             _ => space().height(Length::Fill).into(),
         };
-        let view = container(column![header, body])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| container::background(color(ui.background)));
-        // Nothing for the editor below.
-        opaque(view)
+        let leave = tool("Apri nell'editor", Msg::Leave);
+        compare_frame(title, count, leave.into(), body, &self.theme)
     }
 
     /// The diff of the active document, if it is for its current text.
