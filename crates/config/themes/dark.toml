@@ -48,6 +48,12 @@ bright_magenta = "#dda0f0"
 bright_cyan = "#7fd5e0"
 bright_white = "#ffffff"
 
+[git]
+added = "#73c991"
+modified = "#e2c08d"
+removed = "#e5534b"
+conflict = "#ff8f5e"
+
 [diagnostics]
 error = "#e5534b"
 warning = "#ffc14e"

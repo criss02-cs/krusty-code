@@ -14,6 +14,7 @@ use iced::widget::{
 };
 use iced::{Border, Color, Element, Length, Padding, Point, Shadow, Task, Theme, Vector, mouse};
 
+use crate::git::Git;
 use crate::modal::Modal;
 use crate::theme::{AppTheme, color};
 use crate::{App, Message, widget};
@@ -170,7 +171,12 @@ impl Sidebar {
     }
 
     /// The panel, `active` being the active document's file.
-    pub fn view<'a>(&'a self, active: Option<&Path>, theme: &AppTheme) -> Element<'a, Msg> {
+    pub fn view<'a>(
+        &'a self,
+        active: Option<&Path>,
+        git: &Git,
+        theme: &AppTheme,
+    ) -> Element<'a, Msg> {
         let ui = theme.ui;
         let mut rows = Column::new();
         let input_row = |depth: usize| -> Element<'a, Msg> {
@@ -210,9 +216,10 @@ impl Sidebar {
                 (false, _) => "",
             };
             let fg = if r.entry.ignored {
-                ui.muted
+                color(ui.muted)
             } else {
-                ui.foreground
+                git.color(path, theme)
+                    .unwrap_or_else(|| color(ui.foreground))
             };
             let is_active = active == Some(path.as_path());
             let is_selected = self.tree.selected.as_deref() == Some(path.as_path());
@@ -228,7 +235,7 @@ impl Sidebar {
             };
             let content = row![
                 text(icon).size(SIZE).width(14).color(color(ui.muted)),
-                text(r.entry.name.as_str()).size(SIZE).color(color(fg)),
+                text(r.entry.name.as_str()).size(SIZE).color(fg),
             ]
             .spacing(4);
             let cell = container(content)

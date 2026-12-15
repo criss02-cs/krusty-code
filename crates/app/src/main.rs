@@ -8,6 +8,7 @@ mod diagnostics;
 mod dialog;
 mod file_tree;
 mod format;
+mod git;
 mod goto;
 mod hover;
 mod keymap;
@@ -134,6 +135,7 @@ struct App {
     watch: watch::Watch,
     project_search: project_search::ProjectSearch,
     terminals: terminal::Terminals,
+    git: git::Git,
 }
 
 /// What the overlay of the picker shows.
@@ -222,6 +224,7 @@ enum Message {
     Tree(file_tree::Msg),
     ProjectSearch(project_search::Msg),
     Term(terminal::Msg),
+    Git(git::Msg),
     /// Changes on disk (file watcher).
     Fs(Vec<editor_project::watcher::FsEvent>),
     /// The window's close button.
@@ -290,6 +293,7 @@ impl App {
             watch: watch::Watch::default(),
             project_search: project_search::ProjectSearch::default(),
             terminals: terminal::Terminals::default(),
+            git: git::Git::default(),
         }
     }
 
@@ -343,6 +347,7 @@ impl App {
             | Message::Formatted(..)
             | Message::References(..) => false,
             Message::Lsp(_) => false,
+            Message::Git(msg) => matches!(msg, git::Msg::Revert | git::Msg::Close),
             Message::Status(_) => true,
             Message::Completion(msg) => matches!(msg, completion::Msg::Click(_)),
             Message::Rename(msg) => matches!(msg, rename::Msg::Input(_) | rename::Msg::Submit),
@@ -401,6 +406,10 @@ impl App {
         // Any key or click hides the popup.
         if matches!(message, Message::Edit(..) | Message::Global(..)) {
             self.hide_popup();
+            let was_open = self.git.popup.take().is_some();
+            if was_open && matches!(message, Message::Global(Global::Escape, _)) {
+                return Task::none();
+            }
         }
         let before = (self.ws.active_id(), self.doc().revision());
         let task = match message {
@@ -480,6 +489,10 @@ impl App {
             Message::Global(key, status) => self.global(key, status),
             Message::Palette(msg) => self.palette_message(msg),
             Message::Tree(msg) => self.tree_message(msg),
+            Message::Git(msg) => {
+                self.git_message(msg);
+                Task::none()
+            }
             Message::ProjectSearch(msg) => self.project_search_message(msg),
             Message::Fs(events) => {
                 self.fs_events(events);
@@ -497,6 +510,7 @@ impl App {
                     self.sidebar.tree = self.ws.root().map_or_else(Tree::empty, Tree::new);
                     self.remember_folder();
                     self.start_watcher();
+                    self.git.folder_changed();
                     // Another project, maybe another `.krustycode/config.toml`.
                     self.load_settings();
                     // The picker lists the old root's files.
@@ -582,7 +596,7 @@ impl App {
             self.lsp_changed(id, &changes);
         }
         let lsp = self.sync_lsp();
-        Task::batch([lsp, self.sync_syntax()])
+        Task::batch([lsp, self.sync_syntax(), self.sync_git()])
     }
 
     fn sync_syntax(&mut self) -> Task<Message> {
@@ -963,7 +977,9 @@ impl App {
         if pane != self.ws.pane() {
             // Hovers and links are asked for the active view only.
             match pointer {
-                widget::Pointer::Focus | widget::Pointer::Definition { .. } => {
+                widget::Pointer::Focus
+                | widget::Pointer::Definition { .. }
+                | widget::Pointer::Change { .. } => {
                     self.focus_pane(pane);
                 }
                 _ => return Task::none(),
@@ -979,6 +995,12 @@ impl App {
                 self.execute(Command::SetCursor { pos, extend: false });
                 return self.goto_definition(pos);
             }
+            widget::Pointer::Change { index, line } => {
+                self.hide_popup();
+                self.show_change(index, line);
+            }
+            // One popup at a time.
+            widget::Pointer::Rest { .. } if self.git.popup.is_some() => {}
             widget::Pointer::Rest { pos } => {
                 let diagnostics = self.diagnostics.at(self.ws.active_id(), pos);
                 return self.show_popup(pos, diagnostics);
@@ -1314,6 +1336,7 @@ impl App {
             self.completion_popup(),
             self.signature_popup(),
             hover,
+            self.change_popup(),
         ]
         .into_iter()
         .flatten()
@@ -1331,9 +1354,10 @@ impl App {
             let active = self.doc().buffer().path();
             let content = match (self.ws.root(), self.sidebar.mode) {
                 (None, _) => file_tree::Sidebar::no_folder(&self.theme),
-                (Some(_), file_tree::Mode::Files) => {
-                    self.sidebar.view(active, &self.theme).map(Message::Tree)
-                }
+                (Some(_), file_tree::Mode::Files) => self
+                    .sidebar
+                    .view(active, &self.git, &self.theme)
+                    .map(Message::Tree),
                 (Some(root), file_tree::Mode::Search) => self
                     .project_search
                     .view(root, &self.theme)
@@ -1398,6 +1422,7 @@ impl App {
             column += 1;
         }
         status_bar::Info {
+            branch: self.git.branch(),
             language: doc
                 .buffer()
                 .path()

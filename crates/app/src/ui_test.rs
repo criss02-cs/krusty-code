@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 
 use editor_core::Workspace;
 use iced::advanced::renderer::{Headless, Style};
-use iced::advanced::widget::operation::Outcome;
+use iced::advanced::widget::operation::{Focusable, Outcome};
+use iced::advanced::widget::{Id, Operation};
 use iced::futures::StreamExt;
 use iced::keyboard::{self, Key, Modifiers, key::Named, key::Physical};
-use iced::{Event, Font, Pixels, Point, Size, Task, event, mouse, window};
+use iced::{Event, Font, Pixels, Point, Rectangle, Size, Task, event, mouse, window};
 use iced_runtime::user_interface::{Cache, UserInterface};
 use iced_runtime::{Action, task};
 
@@ -204,6 +205,18 @@ impl Ui {
         self.release();
     }
 
+    /// Where the gutter's marks of the (only) editor are: x, top of the
+    /// first line, line height.
+    pub fn mark_position(&mut self) -> (f32, f32, f32) {
+        self.with(|ui, renderer, _| {
+            let mut found = FindEditor(None);
+            ui.operate(renderer, &mut found);
+            let bounds = found.0.unwrap();
+            let (gutter, line_height) = crate::widget::gutter_size();
+            (bounds.x + gutter - 3.0, bounds.y, line_height)
+        })
+    }
+
     pub fn wheel(&mut self, lines: f32) {
         let delta = mouse::ScrollDelta::Lines { x: 0.0, y: lines };
         self.event(Event::Mouse(mouse::Event::WheelScrolled { delta }));
@@ -258,6 +271,10 @@ impl Ui {
         let theme = self.app.theme.iced.clone();
         let text_color = theme.palette().text;
         self.with(|ui, renderer, cursor| {
+            // Overlays (the editor's popups) get their place here.
+            let frame = Event::Window(window::Event::RedrawRequested(Instant::now()));
+            let mut clipboard = iced::advanced::clipboard::Null;
+            let _ = ui.update(&[frame], cursor, renderer, &mut clipboard, &mut Vec::new());
             ui.draw(renderer, &theme, &Style { text_color }, cursor);
         });
         // Twice as large: readable when looked at.
@@ -270,6 +287,20 @@ impl Ui {
             std::fs::write(PathBuf::from(dir).join(file), &pixels).unwrap();
         }
         pixels
+    }
+}
+
+struct FindEditor(Option<Rectangle>);
+
+impl Operation for FindEditor {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, id: Option<&Id>, bounds: Rectangle, _: &mut dyn Focusable) {
+        if id == Some(&crate::widget::EDITOR_ID) {
+            self.0 = Some(bounds);
+        }
     }
 }
 

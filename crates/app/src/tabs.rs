@@ -4,6 +4,7 @@ use editor_core::{DocId, Document, PaneId, Workspace};
 use iced::widget::{button, container, mouse_area, row, scrollable, text};
 use iced::{Element, Length};
 
+use crate::git::Git;
 use crate::theme::{AppTheme, color};
 
 #[derive(Debug, Clone, Copy)]
@@ -21,6 +22,7 @@ pub fn view<'a>(
     pane: PaneId,
     focused: bool,
     menu: bool,
+    git: &Git,
     theme: &AppTheme,
 ) -> Element<'a, Msg> {
     let ui = theme.ui;
@@ -35,12 +37,13 @@ pub fn view<'a>(
             (false, true) => format!("{label} ●"),
             (false, false) => label,
         };
-        let error = color(theme.diagnostics.error);
-        let label = text(label)
-            .size(13)
-            .style(move |_: &iced::Theme| iced::widget::text::Style {
-                color: deleted.then_some(error),
-            });
+        let path = ws.get(id).and_then(|d| d.buffer().path());
+        let fg = if deleted {
+            Some(color(theme.diagnostics.error))
+        } else {
+            path.and_then(|p| git.color(p, theme))
+        };
+        let label = text(label).size(13).color_maybe(fg);
         let close = button(text("×").size(13))
             .padding([0, 4])
             .style(button::text)

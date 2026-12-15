@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use editor_core::grapheme::{line_end, line_start, line_text};
 use editor_core::ropey::Rope;
 use editor_core::{Command, DocId, Document, Movement, PaneId, Range, Searcher, Selection};
+use editor_git::Kind;
 use editor_syntax::{Span, Syntax};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::input_method::{self, InputMethod};
@@ -36,6 +37,8 @@ type Renderer = iced::Renderer;
 const WHEEL_LINES: f32 = 3.0;
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const CURSOR_WIDTH: f32 = 2.0;
+/// The marks of the changes, at the right edge of the gutter.
+const CHANGE_WIDTH: f32 = 3.0;
 /// Colonne di margine lasciate a destra/sinistra del cursore nello scroll.
 const SCROLL_MARGIN_COLS: f32 = 4.0;
 /// Width of the vertical scrollbar, over the right edge of the text.
@@ -77,6 +80,9 @@ pub enum Pointer {
     /// The mouse is over char `pos` with Ctrl held: is it a link? `None`:
     /// Ctrl released, or the mouse left the text.
     Link { pos: Option<usize> },
+    /// A click on the mark of a change (its index in those given to the
+    /// widget), at this line.
+    Change { index: usize, line: usize },
     /// A press that edits nothing (the scrollbar) in an inactive pane.
     Focus,
 }
@@ -90,6 +96,14 @@ pub struct Popup<'a, Message> {
     /// other way round.
     pub below: bool,
     pub content: Element<'a, Message, Theme, Renderer>,
+}
+
+/// Lines marked in the gutter; none (`Kind::Removed`): something was
+/// removed before the first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub lines: std::ops::Range<usize>,
+    pub kind: Kind,
 }
 
 pub struct EditorView<'a, Message> {
@@ -113,6 +127,8 @@ pub struct EditorView<'a, Message> {
     theme: &'a AppTheme,
     /// Diagnostics of the document, sorted by start.
     diagnostics: &'a [Diagnostic],
+    /// Lines changed since the last commit, in order.
+    changes: Vec<Change>,
     font: Option<&'a Font>,
     keymap: Option<&'a Keymap>,
     /// The first key of a two-key shortcut was pressed: the app takes the
@@ -148,6 +164,11 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn diagnostics(mut self, diagnostics: &'a [Diagnostic]) -> Self {
         self.diagnostics = diagnostics;
+        self
+    }
+
+    pub fn changes(mut self, changes: Vec<Change>) -> Self {
+        self.changes = changes;
         self
     }
 
@@ -203,6 +224,7 @@ pub fn editor_view<'a, Message>(
         search: None,
         syntax: None,
         diagnostics: &[],
+        changes: Vec::new(),
         font: None,
         keymap: None,
         chord_pending: false,
@@ -1020,6 +1042,17 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 shell.capture_event();
                 shell.request_redraw();
             }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                if let Some(point) = cursor.position_over(bounds)
+                    && let Some(pointer) = self.change_at(state, bounds, point) =>
+            {
+                state.is_focused = true;
+                if let Some(on_pointer) = &self.on_pointer {
+                    shell.publish(on_pointer(pointer));
+                }
+                shell.capture_event();
+                shell.request_redraw();
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 match cursor.position_over(bounds) {
                     Some(point) => {
@@ -1131,9 +1164,12 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         let over_bar = cursor
             .position()
             .is_some_and(|p| state.scrollbar_at(self.doc, layout.bounds(), p).is_some());
+        let over_change = cursor
+            .position_over(layout.bounds())
+            .is_some_and(|p| self.change_at(state, layout.bounds(), p).is_some());
         if state.thumb_grab.is_some() || over_bar {
             mouse::Interaction::Idle
-        } else if cursor.is_over(geo.text) && self.on_link(state) {
+        } else if over_change || (cursor.is_over(geo.text) && self.on_link(state)) {
             mouse::Interaction::Pointer
         } else if cursor.is_over(geo.text) {
             mouse::Interaction::Text
@@ -1335,6 +1371,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         }
 
         self.draw_diagnostics(renderer, state, &geo, visible.clone(), text_x, &line_y);
+        self.draw_changes(renderer, style, &geo, &visible, &line_y);
 
         if state.cursor_visible() {
             for r in ranges {
@@ -1503,6 +1540,80 @@ impl<Message> EditorView<'_, Message> {
     /// only in the tooltip) and, in the gutter, a dot for the most severe
     /// diagnostic starting on each line.
     #[allow(clippy::too_many_arguments)]
+    /// The change whose mark is under `point`: the strip at the right edge
+    /// of the gutter, wider than the marks.
+    fn change_at(&self, state: &State, bounds: Rectangle, point: Point) -> Option<Pointer> {
+        let style = state.style()?;
+        let geo = Geometry::new(bounds, style, self.doc.rope().len_lines());
+        if !(geo.text.x - 1.2 * style.char_width..geo.text.x).contains(&point.x) {
+            return None;
+        }
+        let at = (point.y - bounds.y + state.scroll.y) / style.line_height;
+        let line = at.floor().max(0.0) as usize;
+        let on_lines = self.changes.iter().position(|c| c.lines.contains(&line));
+        // A removal has no lines: half a line around its place.
+        let index = on_lines.or_else(|| {
+            let place = at.round().max(0.0) as usize;
+            self.changes
+                .iter()
+                .position(|c| c.lines.is_empty() && c.lines.start == place)
+        })?;
+        Some(Pointer::Change { index, line })
+    }
+
+    fn draw_changes(
+        &self,
+        renderer: &mut Renderer,
+        style: &TextStyle,
+        geo: &Geometry,
+        visible: &std::ops::Range<usize>,
+        line_y: &dyn Fn(usize) -> f32,
+    ) {
+        let x = geo.text.x - CHANGE_WIDTH - 2.0;
+        let mut fill = |bounds, c| {
+            let quad = Quad {
+                bounds,
+                ..Quad::default()
+            };
+            renderer.fill_quad(quad, c);
+        };
+        // In order: the first that reaches the view, up to those below it.
+        let first = self
+            .changes
+            .partition_point(|c| c.lines.end < visible.start);
+        for change in &self.changes[first..] {
+            if change.lines.start > visible.end {
+                break;
+            }
+            let git = &self.theme.git;
+            let (start, end) = (change.lines.start, change.lines.end);
+            let mark = match change.kind {
+                Kind::Added => git.added,
+                Kind::Modified => git.modified,
+                Kind::Removed => {
+                    // A triangle between two lines, in columns of one pixel.
+                    let y = line_y(start);
+                    for i in 0..5_u8 {
+                        let half = f32::from(5 - i);
+                        let column = Rectangle::new(
+                            Point::new(x + f32::from(i), y - half),
+                            Size::new(1.0, 2.0 * half),
+                        );
+                        fill(column, color(git.removed));
+                    }
+                    continue;
+                }
+            };
+            let (from, to) = (start.max(visible.start), end.min(visible.end));
+            if from < to {
+                let height = (to - from) as f32 * style.line_height;
+                let bar =
+                    Rectangle::new(Point::new(x, line_y(from)), Size::new(CHANGE_WIDTH, height));
+                fill(bar, color(mark));
+            }
+        }
+    }
+
     fn draw_diagnostics(
         &self,
         renderer: &mut Renderer,
@@ -1752,6 +1863,14 @@ impl<'a, Message: 'a> From<EditorView<'a, Message>> for Element<'a, Message, The
     fn from(view: EditorView<'a, Message>) -> Self {
         Element::new(view)
     }
+}
+
+/// Width of the gutter (up to 999 lines) and height of a line, with the
+/// default font.
+#[cfg(test)]
+pub fn gutter_size() -> (f32, f32) {
+    let style = TextStyle::new(lock_fonts().raw(), &Font::default());
+    (6.0 * style.char_width, style.line_height)
 }
 
 #[cfg(test)]

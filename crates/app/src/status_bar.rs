@@ -8,6 +8,8 @@ use iced::{Alignment, Element, Length};
 use crate::lsp::ServerStatus;
 
 pub struct Info<'a> {
+    /// The git branch (or commit) of the folder.
+    pub branch: Option<String>,
     pub language: Option<&'a str>,
     /// 1-based line and column (in graphemes).
     pub line: usize,
@@ -47,6 +49,9 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
     // Message and server text take what is left and are clipped: position,
     // counts and language always stay visible.
     let mut left = row![].spacing(14).align_y(Alignment::Center);
+    if let Some(branch) = &info.branch {
+        left = left.push(label(format!("⎇ {}", shorten(branch))));
+    }
     if let Some(message) = info.message {
         left = left.push(
             button(label(shorten(message)))

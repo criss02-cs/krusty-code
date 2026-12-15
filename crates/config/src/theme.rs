@@ -1,7 +1,7 @@
 //! Temi in TOML: colori dell'interfaccia (`[ui]`), delle capture di
 //! tree-sitter (`[syntax]`) e delle gravità delle diagnostiche
-//! (`[diagnostics]`), i colori del terminale (`[terminal]`). Due temi integrati; quelli dell'utente stanno nella
-//! cartella `themes` della configurazione e possono partire da un altro
+//! (`[diagnostics]`), i colori del terminale (`[terminal]`) e di git
+//! (`[git]`). Due temi integrati; quelli dell'utente stanno nella cartella `themes` della configurazione e possono partire da un altro
 //! (`inherits`, di default "Scuro"): le chiavi mancanti vengono da lì.
 
 use std::collections::BTreeMap;
@@ -120,6 +120,11 @@ colors! {
 }
 
 colors! {
+    /// Colors of what changed since the last commit (gutter, files, tabs).
+    Git, PartialGit { added, modified, removed, conflict }
+}
+
+colors! {
     /// Colors of the terminal: the 16 of the ANSI palette are in order.
     Terminal, PartialTerminal {
         background, foreground, cursor, selection,
@@ -161,6 +166,7 @@ pub struct Theme {
     pub syntax: BTreeMap<String, Rgba>,
     pub diagnostics: Diagnostics,
     pub terminal: Terminal,
+    pub git: Git,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -172,6 +178,7 @@ struct ThemeFile {
     syntax: BTreeMap<String, Rgba>,
     diagnostics: PartialDiagnostics,
     terminal: PartialTerminal,
+    git: PartialGit,
 }
 
 const DARK: &str = include_str!("../themes/dark.toml");
@@ -205,6 +212,7 @@ fn parse_complete(text: &str) -> Result<Theme, String> {
             .terminal
             .complete()
             .map_err(|f| format!("manca terminal.{f}"))?,
+        git: file.git.complete().map_err(|f| format!("manca git.{f}"))?,
         syntax: file.syntax,
     })
 }
@@ -237,6 +245,7 @@ pub fn parse(path: &Path, text: &str, themes: &[Theme]) -> Result<Theme, ConfigE
         syntax,
         diagnostics: file.diagnostics.over(&base.diagnostics),
         terminal: file.terminal.over(&base.terminal),
+        git: file.git.over(&base.git),
     })
 }
 

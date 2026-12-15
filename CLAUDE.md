@@ -22,8 +22,9 @@ piccolo Zed/Lapce). Si lavora per milestone.
   command palette con scorciatoie configurabili, albero dei file (Ctrl+B), file
   watcher (ricarica, conflitti, file eliminati, `didChangeWatchedFiles`), ricerca e
   sostituzione nel progetto (Ctrl+Shift+F).
-- **M5b (in corso):** split (fatto): pannelli annidati con le loro tab, stesso documento
-  in più viste; terminale integrato (fatto). Da fare: integrazione git.
+- **M5b (fatto):** split (pannelli annidati con le loro tab, stesso documento in più
+  viste), terminale integrato, git (modifiche nel gutter con "Ripristina", colori di
+  albero e tab, branch). Commit, push, staging e blame: fuori perimetro, c'è il terminale.
 - Da fare: code action, semantic tokens, inlay hint, debug (DAP).
 
 ## Comandi
@@ -110,7 +111,7 @@ crates/project (editor-project) ignore, notify-debouncer-full; nessuna dipendenz
   tree.rs         Tree: albero dei file (cartelle lette quando si aprono, ignorati
                   marcati, tastiera, reveal, refresh, rename di cartelle)
   watcher.rs      Watcher (notify con debounce), FsEvent, Filter (.gitignore, .git,
-                  file temporanei dei salvataggi)
+                  file temporanei dei salvataggi; `FsEvent::Git`)
   search.rs       ricerca nei file: overrides (include/escludi), search (ignore
                   parallelo + grep-searcher + Searcher del core), MAX_MATCHES
 crates/terminal (editor-terminal) portable-pty 0.9, alacritty_terminal 0.26; nessuna
@@ -118,6 +119,9 @@ crates/terminal (editor-terminal) portable-pty 0.9, alacritty_terminal 0.26; nes
   lib.rs          Terminal: shell nel PTY, thread, avvisi (Notice), selezione, mouse
   frame.rs        Frame: istantanea dello schermo con i colori risolti, Palette
   keys.rs         tasti, mouse e incolla nel formato di xterm
+crates/git   (editor-git) gix 0.91 (sola lettura), similar; nessuna dipendenza di UI
+  lib.rs          Snapshot (branch, stato dei file), base (testo di riferimento), git_dirs
+  diff.rs         Hunk: differenze per righe; revert
 crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore, trash
   build.rs        su Windows icona e nome del prodotto nell'exe (winresource, rc.exe)
   assets/         icon.png (512), krustycode.ico (PNG 16..256), window.rgba (64×64
@@ -131,6 +135,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   panes.rs        split: griglia dei pannelli (pane_grid), focus, trascinamento tab
   terminal.rs     pannello dei terminali: tab, avvio delle shell, focus, copia/incolla
   ui_test.rs      solo test: l'App vera senza finestra (eventi, focus, screenshot)
+  git.rs          stato del repository, modifiche dei documenti, popup "Ripristina"
   watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
   project_search.rs  vista "Cerca" della barra laterale: risultati in streaming,
                   anteprima della sostituzione, Sostituisci tutto
@@ -600,6 +605,29 @@ iced non permette.
   pannello. Chiudere una tab manda l'hangup ai suoi programmi, senza chiedere.
 - Colori: `[terminal]` nei temi (base e 16 ANSI).
 
+### Git (`crates/git`, `git.rs`)
+- **gix e non git2**: ha tutto quello che serve in lettura (stato, indice, HEAD, esclusioni),
+  è Rust puro (niente libgit2 in C da compilare) e non scrive mai nel repository. Feature:
+  `status`, `sha1`, `parallel` (niente rete).
+- `Snapshot::read(cartella, aperti)`: branch (o id corto) e stati rispetto a HEAD (indice +
+  disco). Le cartelle prendono lo stato di ciò che contengono (conflitto > modificato >
+  nuovo); una cartella tutta nuova è una voce sola. I percorsi di git sono canonici:
+  `Names` li riporta alla forma usata dall'editor.
+- `base(file)`: il testo nell'indice, altrimenti in HEAD (conflitto), con `\n`. `None` per
+  file non tracciati, non UTF-8, puntatori LFS, oltre 16 MB: nessun segno nel gutter.
+- `App::sync_git` (in `sync_docs`, dopo ogni messaggio): una lettura dello stato e un diff
+  per documento visibile alla volta, in un thread; quello che cambia intanto ne fa partire
+  un altro alla fine. Il diff è tra base e **testo in memoria**; nell'attesa i segni vecchi
+  seguono il testo con `Document::map_line`. ~10 ms su 100.000 righe, stato ~3 ms qui.
+- Si rilegge lo stato a ogni evento del watcher; la base quando arriva `FsEvent::Git`:
+  `HEAD`, `index`, `refs/heads/**`, `packed-refs`, `MERGE_HEAD`... (mai i `.lock`: git scrive
+  lì e poi rinomina). Se `.git` è fuori dalla radice (worktree, sottocartella) si osservano
+  anche quelle cartelle, senza `objects`.
+- Gutter: barre (aggiunte, modificate) e triangolo (rimosse) sul bordo destro. Click →
+  `Pointer::Change` → popup (ultimo in `popups()`: ha stato), "Ripristina" = una
+  `ReplaceRanges`, un undo. Si chiude con Esc (che non fa altro), con un tasto, un click
+  nell'editor o una modifica. Colori: `[git]` nei temi.
+
 ### Highlighting nell'app
 - `App::syntaxes: HashMap<DocId, DocSyntax { path, syntax }>`. `sync_syntax` dopo
   ogni messaggio: se il percorso è cambiato (Salva con nome) ricrea la `Syntax`
@@ -1067,7 +1095,7 @@ tastiera, focus, `Task`; i file di prova in un `TempDir`, mai `.rs`/`.py`/`.ts` 
 partire un server). Per guardare quello che disegna: `KRUSTY_SHOTS=<cartella> cargo test
 -p editor panes` scrive gli screenshot di `ui.shot(nome)` in RGBA grezzo
 (`<nome>.<larghezza>x<altezza>.rgba`). Usa il renderer software, non quello della GPU, e
-non esegue le `Subscription` (eventi LSP, file watcher). Il test `vim` (ignorato di default:
+non esegue le `Subscription` (eventi LSP, file watcher: mandare `Message::Fs` a mano). Il test `vim` (ignorato di default:
 `-- --ignored`) prova il terminale con un programma a schermo intero.
 
 ## Verificare a mano
@@ -1141,6 +1169,11 @@ Da fare quando serve (non sono stub nel codice):
   niente link cliccabili, ricerca nella cronologia, doppie linee (`═`) senza fessure,
   protocollo di tastiera kitty, immagini; le tab non scorrono se sono troppe. Su Windows
   (ConPTY) e Linux mai provato. I terminali aperti non cambiano cartella con "Apri cartella".
+- Git: stato e branch solo del repository che contiene la cartella aperta (non di quelli in
+  sottocartelle); senza cartella, o per file di altri repository, la base si legge
+  all'apertura e non segue i commit. I colori dei file seguono il disco, non le modifiche non salvate.
+  Niente comando da tastiera per le modifiche, niente filtri (`working-tree-encoding`, LFS).
+  Su Windows e Linux mai provato.
 - Le selezioni che si toccano si uniscono: Ctrl+Shift+L su `a` in `aaaa` dà **una**
   selezione `0..4` (VS Code le terrebbe separate).
 - Ctrl+D è sempre esatto (maiuscole, non parola intera); non usa le opzioni della barra.

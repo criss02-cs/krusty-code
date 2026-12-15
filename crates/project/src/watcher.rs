@@ -1,6 +1,7 @@
 //! File watcher del workspace: `notify` con debounce, eventi semplificati
 //! (creato, cambiato, eliminato, rinominato), file ignorati da `.gitignore`,
-//! `.git/` e i file temporanei dei nostri salvataggi esclusi.
+//! `.git/` e i file temporanei dei nostri salvataggi esclusi. Di `.git/` si
+//! segnala solo che sono cambiati branch, commit o indice (`FsEvent::Git`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,8 @@ pub enum FsEvent {
     Changed(PathBuf),
     Removed(PathBuf),
     Renamed(PathBuf, PathBuf),
+    /// The branch, the last commit or the index of the repository.
+    Git,
     /// Events were lost (buffer overflow): everything may have changed.
     Rescan,
 }
@@ -31,6 +34,8 @@ pub enum FsEvent {
 #[derive(Debug)]
 pub struct Filter {
     root: PathBuf,
+    /// The folders of git: `.git` of the root and those outside it.
+    git_dirs: Vec<PathBuf>,
     /// The `.gitignore` of each folder seen (`None`: it has none).
     gitignores: HashMap<PathBuf, Option<Gitignore>>,
     /// Ends of our own temporary files (`.<name>.<pid>.tmp`, see `save.rs`).
@@ -38,9 +43,15 @@ pub struct Filter {
 }
 
 impl Filter {
-    pub fn new(root: &Path) -> Self {
+    /// `git_dirs`: the repository's, if they are not `.git` in the root (a
+    /// worktree, a root that is a subfolder).
+    pub fn new(root: &Path, git_dirs: &[PathBuf]) -> Self {
+        let mut git_dirs = git_dirs.to_vec();
+        // Even if missing: there may be one later (`git init`).
+        git_dirs.push(root.join(".git"));
         Self {
             root: root.to_path_buf(),
+            git_dirs,
             gitignores: HashMap::new(),
             tmp_suffix: format!(".{}.tmp", std::process::id()),
         }
@@ -61,6 +72,31 @@ impl Filter {
             .as_ref()
     }
 
+    /// Whether `path` is a file of git that tells a change of branch, commit
+    /// or index. Git writes `index.lock` and renames it: only then it is done.
+    fn is_git_state(&self, path: &Path) -> bool {
+        self.git_dirs.iter().any(|dir| {
+            let Ok(inside) = path.strip_prefix(dir) else {
+                return false;
+            };
+            if path.extension().is_some_and(|e| e == "lock") {
+                return false;
+            }
+            inside.starts_with("refs/heads")
+                || [
+                    "HEAD",
+                    "index",
+                    "packed-refs",
+                    "MERGE_HEAD",
+                    "CHERRY_PICK_HEAD",
+                    "REVERT_HEAD",
+                    "info/exclude",
+                ]
+                .iter()
+                .any(|name| inside == Path::new(name))
+        })
+    }
+
     /// Whether to report `path`. A changed `.gitignore` is read again.
     pub fn accepts(&mut self, path: &Path) -> bool {
         let name = path.file_name().map(|n| n.to_string_lossy());
@@ -70,6 +106,9 @@ impl Filter {
             self.gitignores.remove(dir);
         }
         if name.is_some_and(|n| n.starts_with('.') && n.ends_with(&self.tmp_suffix)) {
+            return false;
+        }
+        if self.git_dirs.iter().any(|dir| path.starts_with(dir)) {
             return false;
         }
         let Ok(relative) = path.strip_prefix(&self.root) else {
@@ -114,6 +153,14 @@ impl Filter {
                 continue;
             }
             let paths = &event.paths;
+            if !matches!(event.kind, EventKind::Access(_))
+                && paths.iter().any(|p| self.is_git_state(p))
+            {
+                if !out.contains(&FsEvent::Git) {
+                    out.push(FsEvent::Git);
+                }
+                continue;
+            }
             let simple = match (event.kind, paths.as_slice()) {
                 (EventKind::Access(_), _) | (_, []) => continue,
                 (EventKind::Modify(ModifyKind::Name(RenameMode::Both)), [from, to, ..]) => {
@@ -162,6 +209,7 @@ pub struct Watcher {
 }
 
 impl Watcher {
+    /// `git_dirs`: the folders of the root's repository (see [`Filter`]).
     /// Without a `root` only the `extra` folders are watched.
     /// Reads all the folders (on macOS and Windows), so it can be slow: not
     /// for the UI thread. What changes meanwhile is reported at the end.
@@ -169,9 +217,13 @@ impl Watcher {
     pub fn new(
         root: Option<&Path>,
         extra: &[PathBuf],
+        git_dirs: &[PathBuf],
         on_events: impl Fn(Vec<FsEvent>) + Send + 'static,
     ) -> Result<Self, Error> {
-        let filter = Arc::new(Mutex::new(Filter::new(root.unwrap_or(Path::new("")))));
+        let filter = Arc::new(Mutex::new(Filter::new(
+            root.unwrap_or(Path::new("")),
+            git_dirs,
+        )));
         let mut debouncer = new_debouncer(DEBOUNCE, None, move |result: DebounceEventResult| {
             let events = match result {
                 Ok(events) => {
@@ -192,6 +244,17 @@ impl Watcher {
         for dir in extra {
             if dir.is_dir() {
                 debouncer.watch(dir, RecursiveMode::Recursive)?;
+            }
+        }
+        for dir in git_dirs {
+            if root.is_some_and(|root| dir.starts_with(root)) {
+                continue;
+            }
+            // Not `objects`, which may be huge.
+            debouncer.watch(dir, RecursiveMode::NonRecursive)?;
+            let heads = dir.join("refs/heads");
+            if heads.is_dir() {
+                debouncer.watch(heads, RecursiveMode::Recursive)?;
             }
         }
         if let Some(root) = root {
@@ -242,7 +305,7 @@ mod tests {
         dir.file(".gitignore", "*.log\ntarget/\n");
         dir.file("sub/.gitignore", "!keep.log\nlocal.txt\n");
         dir.file("target/debug/x", "");
-        let mut filter = Filter::new(&dir.0);
+        let mut filter = Filter::new(&dir.0, &[]);
         let accepts = |f: &mut Filter, rel: &str| f.accepts(&dir.0.join(rel));
         assert!(accepts(&mut filter, "src/main.rs"));
         assert!(!accepts(&mut filter, "a.log"));
@@ -263,11 +326,55 @@ mod tests {
     }
 
     #[test]
+    fn the_state_of_git() {
+        let root = Path::new("/repo/sub");
+        let mut filter = Filter::new(root, &[PathBuf::from("/repo/.git")]);
+        for path in ["HEAD", "index", "refs/heads/a/b", "packed-refs"] {
+            assert!(filter.is_git_state(&Path::new("/repo/.git").join(path)));
+            assert!(filter.is_git_state(&root.join(".git").join(path)));
+        }
+        for path in [
+            "index.lock",
+            "refs/heads/a.lock",
+            "objects/ab/cd",
+            "logs/HEAD",
+        ] {
+            assert!(!filter.is_git_state(&Path::new("/repo/.git").join(path)));
+        }
+        assert!(!filter.is_git_state(Path::new("/repo/sub/HEAD")));
+        // Outside the root, but not like the configuration.
+        assert!(!filter.accepts(Path::new("/repo/.git/objects/ab")));
+    }
+
+    /// The folder of git outside the root, as in a worktree.
+    #[test]
+    fn a_new_branch_is_reported() {
+        let dir = TempDir::new("git");
+        let root = dir.0.canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(root.join(".git/refs/heads")).unwrap();
+        dir.file(".git/HEAD", "ref: refs/heads/main\n");
+        let (tx, rx) = mpsc::channel();
+        let sub = root.join("sub");
+        let _watcher = Watcher::new(Some(&sub), &[], &[root.join(".git")], move |events| {
+            let _ = tx.send(events);
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        while rx.try_recv().is_ok() {}
+        // As git does.
+        dir.file(".git/HEAD.lock", "ref: refs/heads/altro\n");
+        std::fs::rename(root.join(".git/HEAD.lock"), root.join(".git/HEAD")).unwrap();
+        let events = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(events, [FsEvent::Git]);
+    }
+
+    #[test]
     fn events_arrive_filtered() {
         let dir = TempDir::new("events");
         dir.file(".gitignore", "*.log\n");
         let (tx, rx) = mpsc::channel();
-        let _watcher = Watcher::new(Some(&dir.0), &[], move |events| {
+        let _watcher = Watcher::new(Some(&dir.0), &[], &[], move |events| {
             let _ = tx.send(events);
         })
         .unwrap();

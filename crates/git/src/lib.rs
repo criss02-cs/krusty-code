@@ -1,0 +1,447 @@
+//! Git in sola lettura, con `gix`: branch, stato dei file, testo di
+//! riferimento di un file e differenze con quello in memoria. Nessuna
+//! dipendenza di UI. Ogni funzione apre il repository da sé e può essere
+//! lenta: va chiamata da un thread.
+
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
+mod diff;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+
+use gix::bstr::{BString, ByteSlice};
+use gix::index::entry::Stage;
+use gix::status::index_worktree::iter::Summary;
+use gix::status::tree_index::TrackRenames;
+use gix::status::{Item, UntrackedFiles};
+
+pub use diff::{Hunk, Kind, Revert, hunks, revert};
+
+/// Larger files have no reference text (and so no marks).
+const MAX_BASE: usize = 16 * 1024 * 1024;
+
+/// How a file differs from the last commit, staged or not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    New,
+    Modified,
+    Conflict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Head {
+    /// Maybe without commits yet.
+    Branch(String),
+    /// Detached: the short id of the commit.
+    Commit(String),
+}
+
+/// The repository at one moment, with paths written like the folder asked
+/// for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub head: Option<Head>,
+    files: HashMap<PathBuf, Status>,
+    /// Folders with something different inside.
+    folders: HashMap<PathBuf, Status>,
+    /// Folders with nothing tracked: all they contain is new.
+    new_folders: HashSet<PathBuf>,
+    ignored: HashSet<PathBuf>,
+}
+
+impl Snapshot {
+    /// Reads the repository that contains `folder`; None without one.
+    /// `open`: files whose ignored state matters.
+    pub fn read(folder: &Path, open: &[PathBuf]) -> Result<Option<Self>, String> {
+        let Some(repo) = discover(folder) else {
+            return Ok(None);
+        };
+        let Some(workdir) = repo.workdir().map(canonical) else {
+            return Ok(None);
+        };
+        let names = Names {
+            real: canonical(folder),
+            asked: folder.to_path_buf(),
+            workdir,
+        };
+        let mut out = Self {
+            head: head(&repo),
+            ..Self::default()
+        };
+        out.read_statuses(&repo, &names)
+            .map_err(|e| e.to_string())?;
+        out.ignored = ignored(&repo, &names, open).map_err(|e| e.to_string())?;
+        Ok(Some(out))
+    }
+
+    fn read_statuses(&mut self, repo: &gix::Repository, names: &Names) -> gix::Result<()> {
+        let items = repo
+            .status(gix::progress::Discard)?
+            .untracked_files(UntrackedFiles::Collapsed)
+            .index_worktree_rewrites(None)
+            .tree_index_track_renames(TrackRenames::Disabled)
+            .into_iter(None::<BString>)?;
+        for item in items {
+            let item = item?;
+            let status = match &item {
+                Item::TreeIndex(gix::diff::index::Change::Addition { .. }) => Status::New,
+                Item::TreeIndex(_) => Status::Modified,
+                Item::IndexWorktree(item) => match item.summary() {
+                    None => continue,
+                    Some(Summary::Conflict) => Status::Conflict,
+                    Some(Summary::Added | Summary::IntentToAdd) => Status::New,
+                    Some(_) => Status::Modified,
+                },
+            };
+            let Some(path) = names.path(item.location()) else {
+                continue;
+            };
+            if status == Status::New && path.is_dir() {
+                self.new_folders.insert(path.clone());
+            }
+            self.add(path, status, &names.top());
+        }
+        Ok(())
+    }
+
+    /// A file and the folders that contain it, up to `top`.
+    fn add(&mut self, path: PathBuf, status: Status, top: &Path) {
+        for folder in path.ancestors().skip(1) {
+            if folder == top || !folder.starts_with(top) {
+                break;
+            }
+            // A folder with a modified file is modified, even if it also
+            // has new ones.
+            let rank = |s: Status| {
+                [Status::New, Status::Modified, Status::Conflict]
+                    .iter()
+                    .position(|x| *x == s)
+            };
+            let old = self.folders.entry(folder.to_path_buf()).or_insert(status);
+            if rank(status) > rank(*old) {
+                *old = status;
+            }
+        }
+        // Staged as new and then modified: still new.
+        let old = self.files.entry(path).or_insert(status);
+        if status == Status::Conflict || (status == Status::New && *old == Status::Modified) {
+            *old = status;
+        }
+    }
+
+    pub fn status(&self, path: &Path) -> Option<Status> {
+        let found = self.files.get(path).or_else(|| self.folders.get(path));
+        found.copied().or_else(|| {
+            path.ancestors()
+                .any(|p| self.new_folders.contains(p))
+                .then_some(Status::New)
+        })
+    }
+
+    /// Only for the `open` files given to [`Self::read`].
+    pub fn is_ignored(&self, path: &Path) -> bool {
+        self.ignored.contains(path)
+    }
+}
+
+/// From the paths of the repository to those of the editor: the same folder
+/// may have two names (a link, `/var` on macOS).
+struct Names {
+    asked: PathBuf,
+    real: PathBuf,
+    workdir: PathBuf,
+}
+
+impl Names {
+    /// None: not a path for this system.
+    fn path(&self, relative: &gix::bstr::BStr) -> Option<PathBuf> {
+        let relative = relative.strip_suffix(b"/").unwrap_or(relative);
+        let relative = gix::path::from_bstr(relative.as_bstr()).ok()?;
+        Some(self.rename(&self.workdir.join(relative)))
+    }
+
+    fn rename(&self, path: &Path) -> PathBuf {
+        match path.strip_prefix(&self.real) {
+            Ok(inside) if inside.as_os_str().is_empty() => self.asked.clone(),
+            Ok(inside) => self.asked.join(inside),
+            Err(_) => path.to_path_buf(),
+        }
+    }
+
+    /// The root of the working tree.
+    fn top(&self) -> PathBuf {
+        self.rename(&self.workdir)
+    }
+}
+
+fn discover(folder: &Path) -> Option<gix::Repository> {
+    // The folder of a new file may not exist yet.
+    let folder = folder.ancestors().find(|p| p.is_dir())?;
+    gix::discover(folder).ok()
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn head(repo: &gix::Repository) -> Option<Head> {
+    match repo.head_name().ok()? {
+        Some(name) => Some(Head::Branch(name.shorten().to_str_lossy().into_owned())),
+        None => {
+            let id = repo.head_id().ok()?;
+            Some(Head::Commit(id.to_hex_with_len(7).to_string()))
+        }
+    }
+}
+
+/// `path` relative to the working tree, with `/`; None outside it.
+fn relative(workdir: &Path, path: &Path) -> Option<BString> {
+    // The file itself may be a link (git stores the link) or be missing.
+    let real = canonical(path.parent()?).join(path.file_name()?);
+    let relative = real.strip_prefix(workdir).ok()?;
+    let normal = relative
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)));
+    if !normal {
+        return None;
+    }
+    let relative = gix::path::into_bstr(relative).ok()?;
+    Some(gix::path::to_unix_separators_on_windows(relative).into_owned())
+}
+
+fn ignored(
+    repo: &gix::Repository,
+    names: &Names,
+    open: &[PathBuf],
+) -> gix::Result<HashSet<PathBuf>> {
+    let mut out = HashSet::new();
+    if open.is_empty() {
+        return Ok(out);
+    }
+    let index = repo.index_or_empty()?;
+    let source = gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped;
+    let mut excludes = repo.excludes(&index, None, source)?;
+    for path in open {
+        let Some(relative) = relative(&names.workdir, path) else {
+            continue;
+        };
+        // A tracked file is never ignored.
+        if index.entry_by_path(relative.as_bstr()).is_none()
+            && excludes
+                .at_entry(relative.as_bstr(), Some(gix::index::entry::Mode::FILE))?
+                .is_excluded()
+        {
+            out.insert(path.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// The text the changes of `path` are measured from: what is in the index,
+/// or in HEAD if the index has none (a conflict). With `\n` line ends, like
+/// the text of the editor. None: not tracked, or not a text.
+pub fn base(path: &Path) -> Option<String> {
+    let repo = discover(path.parent()?)?;
+    let workdir = canonical(repo.workdir()?);
+    let relative = relative(&workdir, path)?;
+    let index = repo.index_or_empty().ok()?;
+    let staged = index.entry_by_path_and_stage(relative.as_bstr(), Stage::Unconflicted);
+    let id = match staged {
+        Some(entry) => entry.id,
+        None => {
+            let tree = repo.head_tree().ok()?;
+            let path = gix::path::from_bstr(relative.as_bstr()).ok()?;
+            let entry = tree.lookup_entry_by_path(path).ok()??;
+            entry.object_id()
+        }
+    };
+    if repo.find_header(id).ok()?.size() > MAX_BASE as u64 {
+        return None;
+    }
+    let mut blob = repo.find_object(id).ok()?.try_into_blob().ok()?;
+    let data = blob.take_data();
+    // Git LFS keeps a pointer here, not the text.
+    if data.starts_with(b"version https://git-lfs") {
+        return None;
+    }
+    let text = String::from_utf8(data).ok()?;
+    Some(if text.contains('\r') {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    })
+}
+
+/// The folders of git for the repository of `folder`: its own and, for a
+/// linked worktree, the common one. To be watched.
+pub fn git_dirs(folder: &Path) -> Vec<PathBuf> {
+    let Some(repo) = discover(folder) else {
+        return Vec::new();
+    };
+    let mut dirs = vec![canonical(repo.git_dir())];
+    let common = canonical(repo.common_dir());
+    if !dirs.contains(&common) {
+        dirs.push(common);
+    }
+    dirs
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    struct Repo(PathBuf);
+
+    impl Repo {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("krusty-git-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            // Not canonical on purpose: on macOS it goes through a link.
+            let repo = Self(dir);
+            repo.git(&["init", "-q", "-b", "main"]);
+            repo
+        }
+
+        fn git(&self, args: &[&str]) {
+            assert!(self.try_git(args), "git {args:?}");
+        }
+
+        fn try_git(&self, args: &[&str]) -> bool {
+            // Not the user's configuration.
+            Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&self.0)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        }
+
+        fn write(&self, name: &str, text: &str) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        }
+
+        fn commit(&self) {
+            self.git(&["add", "-A"]);
+            self.git(&["commit", "-q", "-m", "x"]);
+        }
+
+        fn read(&self, open: &[PathBuf]) -> Snapshot {
+            Snapshot::read(&self.0, open).unwrap().unwrap()
+        }
+    }
+
+    impl Drop for Repo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn statuses_reach_the_folders() {
+        let repo = Repo::new("status");
+        let same = repo.write("src/same.rs", "a\n");
+        let modified = repo.write("src/deep/mod.rs", "a\n");
+        let removed = repo.write("old/gone.rs", "a\n");
+        repo.write(".gitignore", "*.log\n");
+        repo.commit();
+        assert_eq!(repo.read(&[]).files, HashMap::new());
+
+        repo.write("src/deep/mod.rs", "b\n");
+        std::fs::remove_file(&removed).unwrap();
+        let untracked = repo.write("new/a/b.rs", "x\n");
+        let staged = repo.write("src/staged.rs", "x\n");
+        repo.git(&["add", "src/staged.rs"]);
+        repo.write("src/staged.rs", "y\n");
+        let log = repo.write("x.log", "x\n");
+        let s = repo.read(&[log.clone(), same.clone()]);
+        let status = |p: &Path| s.status(p);
+        assert_eq!(status(&same), None);
+        assert_eq!(status(&modified), Some(Status::Modified));
+        assert_eq!(status(modified.parent().unwrap()), Some(Status::Modified));
+        assert_eq!(status(&repo.0.join("src")), Some(Status::Modified));
+        assert_eq!(status(&repo.0.join("old")), Some(Status::Modified));
+        assert_eq!(status(&repo.0), None);
+        assert_eq!(status(&untracked), Some(Status::New));
+        assert_eq!(status(untracked.parent().unwrap()), Some(Status::New));
+        assert_eq!(status(&staged), Some(Status::New));
+        assert_eq!(status(&log), None);
+        assert!(s.is_ignored(&log) && !s.is_ignored(&same));
+        // From a folder inside the repository.
+        let inner = Snapshot::read(&repo.0.join("src"), &[]).unwrap().unwrap();
+        assert_eq!(inner.status(&modified), Some(Status::Modified));
+    }
+
+    #[test]
+    fn branches_and_detached_heads() {
+        let repo = Repo::new("head");
+        let head = || repo.read(&[]).head;
+        // No commits yet.
+        assert_eq!(head(), Some(Head::Branch("main".into())));
+        repo.write("a", "a\n");
+        repo.commit();
+        repo.git(&["switch", "-q", "-c", "prova/uno"]);
+        assert_eq!(head(), Some(Head::Branch("prova/uno".into())));
+        repo.git(&["switch", "-q", "--detach"]);
+        assert!(matches!(head(), Some(Head::Commit(id)) if id.len() == 7));
+        assert_eq!(git_dirs(&repo.0), [canonical(&repo.0.join(".git"))]);
+    }
+
+    #[test]
+    fn the_base_is_the_index_then_the_head() {
+        let repo = Repo::new("base");
+        let file = repo.write("d/a.txt", "uno\r\ndue\r\n");
+        assert_eq!(base(&file), None, "not tracked");
+        repo.commit();
+        repo.write("d/a.txt", "tre\n");
+        assert_eq!(base(&file).as_deref(), Some("uno\ndue\n"));
+        repo.git(&["add", "-A"]);
+        assert_eq!(base(&file).as_deref(), Some("tre\n"));
+        let binary = repo.0.join("bin");
+        std::fs::write(&binary, [0xff, 0xfe, 0]).unwrap();
+        repo.commit();
+        assert_eq!(base(&binary), None);
+        assert_eq!(base(&repo.0.join("non/esiste")), None);
+    }
+
+    #[test]
+    fn conflicts() {
+        let repo = Repo::new("conflict");
+        let file = repo.write("a.txt", "base\n");
+        repo.commit();
+        repo.git(&["switch", "-q", "-c", "altro"]);
+        repo.write("a.txt", "altro\n");
+        repo.commit();
+        repo.git(&["switch", "-q", "main"]);
+        repo.write("a.txt", "main\n");
+        repo.commit();
+        assert!(!repo.try_git(&["merge", "altro"]));
+        assert_eq!(repo.read(&[]).status(&file), Some(Status::Conflict));
+        assert_eq!(base(&file).as_deref(), Some("main\n"));
+    }
+
+    #[test]
+    fn linked_worktrees_and_no_repository() {
+        let repo = Repo::new("worktree");
+        repo.write("a", "a\n");
+        repo.commit();
+        let linked = repo.0.join("wt");
+        repo.git(&["worktree", "add", "-q", "-b", "altro", "wt"]);
+        assert_eq!(git_dirs(&linked).len(), 2);
+        let s = Snapshot::read(&linked, &[]).unwrap().unwrap();
+        assert_eq!(s.head, Some(Head::Branch("altro".into())));
+        let disk = repo.0.ancestors().last().unwrap().to_path_buf();
+        assert_eq!(Snapshot::read(&disk, &[]), Ok(None));
+    }
+}

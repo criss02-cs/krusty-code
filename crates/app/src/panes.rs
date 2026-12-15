@@ -208,7 +208,7 @@ impl App {
     /// state (scroll, focus).
     fn pane_view(&self, pane: PaneId, first: bool, many: bool) -> Element<'_, Message> {
         let focused = pane == self.ws.pane();
-        let tabs = tabs::view(&self.ws, pane, focused, first, &self.theme)
+        let tabs = tabs::view(&self.ws, pane, focused, first, &self.git, &self.theme)
             .map(move |msg| Message::Tab(pane, msg));
         // The bar works on the active view, and is shown over it.
         let bar: Element<'_, Message> = match &self.search {
@@ -256,6 +256,7 @@ impl App {
             .search(search.and_then(SearchBar::searcher))
             .search_marks(search.map_or(&[][..], |bar| bar.matches(doc)))
             .diagnostics(self.diagnostics.of(id))
+            .changes(self.git.changes(id, doc))
             .font(&self.settings.font)
             .keymap(&self.keymap, self.chord.is_some())
             .syntax(syntax)

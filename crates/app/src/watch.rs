@@ -86,7 +86,9 @@ impl App {
         let root = self.ws.root().map(Path::to_path_buf);
         // Starting reads the whole root: seconds or minutes if it is huge.
         std::thread::spawn(move || {
-            let watcher = Watcher::new(root.as_deref(), &extra, move |events| {
+            let git_dirs = root.as_deref().map(editor_git::git_dirs);
+            let git_dirs = git_dirs.unwrap_or_default();
+            let watcher = Watcher::new(root.as_deref(), &extra, &git_dirs, move |events| {
                 let _ = sender.unbounded_send(events);
             });
             match watcher {
@@ -114,6 +116,8 @@ impl App {
         let mut lsp: Vec<(PathBuf, FileChangeType)> = Vec::new();
         let mut check: Vec<PathBuf> = Vec::new();
         let mut rescan = false;
+        // Any file may have another status now.
+        self.git.files_changed();
         for event in events {
             match event {
                 FsEvent::Created(path) => {
@@ -148,11 +152,13 @@ impl App {
                     lsp.push((to.clone(), FileChangeType::CREATED));
                     check.push(to);
                 }
+                FsEvent::Git => self.git.commits_changed(),
                 FsEvent::Rescan => rescan = true,
             }
         }
         config |= rescan || check.iter().any(|p| self.is_config_path(p));
         if rescan {
+            self.git.commits_changed();
             self.sidebar.tree.refresh_all();
             check = self
                 .ws
