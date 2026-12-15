@@ -8,7 +8,7 @@ version = "0.1.0"
 license = "MIT OR Apache-2.0"
 
 [workspace.lints.rust]
-unsafe_code = "deny" # "forbid" non si potrebbe sbloccare: unica eccezione crates/core/src/save/windows.rs
+unsafe_code = "deny" # "forbid" non si potrebbe sbloccare: eccezioni crates/core/src/save/windows.rs e crates/app/src/swipe.rs
 
 [workspace.lints.clippy]
 unwrap_used = "warn"

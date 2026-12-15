@@ -28,6 +28,8 @@ mod search_bar;
 mod settings;
 mod signature;
 mod status_bar;
+#[cfg(target_os = "macos")]
+mod swipe;
 mod tabs;
 mod theme;
 mod watch;
@@ -1390,6 +1392,23 @@ fn global_event(event: Event, status: event::Status, _window: window::Id) -> Opt
     }
 }
 
+/// On macOS the side buttons of the mouse may come as swipes (see [`swipe`]).
+#[cfg(target_os = "macos")]
+fn side_buttons() -> Task<Message> {
+    Task::run(swipe::listen(), |swipe| {
+        let cmd = match swipe {
+            swipe::Swipe::Back => Cmd::NavBack,
+            swipe::Swipe::Forward => Cmd::NavForward,
+        };
+        Message::Global(Global::Run(cmd), event::Status::Ignored)
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn side_buttons() -> Task<Message> {
+    Task::none()
+}
+
 /// The application's name, in the window title.
 const APP_TITLE: &str = "KrustyCode";
 
@@ -1445,7 +1464,7 @@ fn main() -> ExitCode {
             app.remember_folder();
             app.start_watcher();
             // The file given on the command line starts parsing right away.
-            let task = Task::batch([app.load_shell_path(), app.sync_docs()]);
+            let task = Task::batch([app.load_shell_path(), side_buttons(), app.sync_docs()]);
             (app, task)
         },
         App::update,

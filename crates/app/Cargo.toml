@@ -26,6 +26,12 @@ tokio = { version = "1.54.2", default-features = false, features = ["sync"] }
 toml_edit = "0.25"
 trash = "5"
 
+# Side buttons of the mouse (swipe.rs); the versions of arboard and rfd.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "block2", "objc2-core-foundation"] }
+
 # Icon and version info of the .exe (rc.exe of the Windows SDK).
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

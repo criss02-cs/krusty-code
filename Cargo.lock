@@ -760,6 +760,7 @@ name = "editor"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "block2 0.6.2",
  "editor-config",
  "editor-core",
  "editor-lsp",
@@ -768,6 +769,8 @@ dependencies = [
  "iced",
  "ignore",
  "nucleo",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "pulldown-cmark",
  "rfd",
  "serde_json",

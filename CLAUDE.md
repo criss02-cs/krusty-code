@@ -55,7 +55,7 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
                            unicode-width
   buffer.rs       Buffer: Rope + path + LineEnding; open, serializzazione
   save.rs         salvataggio sicuro: symlink, permessi, fallback sul posto
-  save/windows.rs ReplaceFileW (unico codice unsafe del progetto)
+  save/windows.rs ReplaceFileW (unsafe, vedi Convenzioni)
   line_ending.rs  rilevamento LF/CRLF, normalizzazione
   grapheme.rs     confini di grafema su Rope, righe, colonne visive
   selection.rs    Range { anchor, head, horiz }, Selection
@@ -143,6 +143,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   link.rs         Ctrl sopra un simbolo: richiesta di definizione, range del link
   locations.rs    elenco filtrabile di posizioni (nell'overlay del picker)
   nav.rs          cronologia delle posizioni (Alt+←/→)
+  swipe.rs        macOS: pulsanti laterali mandati come swipe (AppKit, unsafe)
   completion.rs   completamento: Session, filtro nucleo, resolve, accettazione
   format.rs       formattazione (Shift+Alt+F, al salvataggio)
   references.rs   riferimenti (Shift+F12) nell'elenco di posizioni
@@ -858,7 +859,9 @@ iced non permette.
   `LineCache` lo distingue), lo sottolinea con un quad di 1 px e mostra il cursore
   a mano (`mouse_interaction`).
 - Cronologia (`nav.rs`): Alt+←/→ o i pulsanti laterali del mouse (Indietro/Avanti,
-  `mouse::Button::Back`/`Forward` nella subscription → `Cmd::NavBack`/`NavForward`);
+  `mouse::Button::Back`/`Forward` nella subscription → `Cmd::NavBack`/`NavForward`;
+  su macOS Logi Options+ manda invece uno swipe orizzontale, che winit ignora:
+  `swipe.rs` lo legge con un monitor locale di `NSEvent`, `deltaX` > 0 = indietro);
   ogni salto salva la posizione di partenza; le posizioni
   seguono le modifiche (`map_pos`), un documento chiuso viene riaperto dal percorso,
   quelli irraggiungibili (senza file) vengono saltati. Al più 100 posizioni.
@@ -1124,10 +1127,10 @@ Da fare quando serve (non sono stub nel codice):
 ## Convenzioni
 - Niente `unwrap()` fuori dai test (lint `clippy::unwrap_used`, `allow` solo in
   `cfg(test)`); nessun `unwrap` sui percorsi di I/O.
-- `unsafe_code = "deny"` (non `forbid`, che non si può sbloccare localmente). Unica
-  eccezione, decisa con l'utente: `crates/core/src/save/windows.rs`, con
-  `#![allow(unsafe_code)]` e un commento `SAFETY` per ogni blocco. Non aggiungere altro
-  `unsafe` senza chiedere.
+- `unsafe_code = "deny"` (non `forbid`, che non si può sbloccare localmente). Due sole
+  eccezioni, decise con l'utente: `crates/core/src/save/windows.rs` (Windows) e
+  `crates/app/src/swipe.rs` (macOS), con `#![allow(unsafe_code)]` e un commento
+  `SAFETY` per ogni blocco. Non aggiungere altro `unsafe` senza chiedere.
 - Commenti brevi, solo dove la scelta non è ovvia. Doc e commenti in italiano o
   inglese, codice in inglese.
 - Un commit per passo verificabile; clippy, fmt e test puliti prima di ogni commit.
