@@ -125,23 +125,13 @@ pub struct Terminal {
     pub app_keys: Vec<String>,
 }
 
-/// Ctrl+K belongs to the shell (it cuts to the end of the line); Cmd+K does not.
-const APP_KEYS: &[&str] = if cfg!(target_os = "macos") {
-    &[
-        "terminal.toggle",
-        "omnibar.open",
-        "file.quick_open",
-        "palette.open",
-        "settings.open",
-    ]
-} else {
-    &[
-        "terminal.toggle",
-        "file.quick_open",
-        "palette.open",
-        "settings.open",
-    ]
-};
+const APP_KEYS: &[&str] = &[
+    "terminal.toggle",
+    "omnibar.open",
+    "file.quick_open",
+    "palette.open",
+    "settings.open",
+];
 
 impl Default for Terminal {
     fn default() -> Self {

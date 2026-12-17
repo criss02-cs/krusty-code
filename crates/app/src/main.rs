@@ -92,7 +92,7 @@ struct App {
     clipboard: Option<arboard::Clipboard>,
     /// The find/replace bar, when open. It works on the active document.
     search: Option<SearchBar>,
-    /// The omnibar (Ctrl+K), or another list in its panel.
+    /// The omnibar (Ctrl+Shift+K), or another list in its panel.
     omnibar: Option<Box<Omnibar>>,
     /// Lines per page as last reported by the editor (for commands from the bar).
     page_lines: usize,
@@ -775,7 +775,7 @@ impl App {
         let mut resolved = self.keymap.resolve(first, chord);
         if first.is_some() && self.omnibar.is_some() {
             match resolved {
-                // Ctrl+K opened it, and was the start of something else.
+                // A shortcut that opened it was the start of something else.
                 Resolved::Run(_) if self.omnibar.as_ref().is_some_and(|o| o.is_empty()) => {
                     self.omnibar = None;
                 }

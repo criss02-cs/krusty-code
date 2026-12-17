@@ -1,4 +1,4 @@
-//! L'omnibar (Ctrl+K): un campo solo per file, comandi, simboli e righe,
+//! L'omnibar (Ctrl+Shift+K): un campo solo per file, comandi, simboli e righe,
 //! divisi in ambiti. Lo stesso pannello mostra anche gli elenchi che vengono
 //! da un comando: i temi e le posizioni (definizioni, riferimenti).
 //!
@@ -1046,7 +1046,7 @@ mod tests {
     #[test]
     fn scopes_prefixes_and_tab() {
         let (_dir, mut ui) = setup("omnibar");
-        ui.chord("k", MOD);
+        ui.chord("k", MOD | Modifiers::SHIFT);
         assert_eq!(scope(&ui), Scope::All);
         ui.type_text(">salva");
         assert_eq!(scope(&ui), Scope::Commands);
@@ -1063,7 +1063,7 @@ mod tests {
         assert_eq!(scope(&ui), Scope::Files);
         ui.chord("p", MOD);
         assert!(ui.app.omnibar.is_none());
-        ui.chord("k", MOD);
+        ui.chord("k", MOD | Modifiers::SHIFT);
         ui.type_text(">quick_open");
         assert_eq!(titles(&ui), ["Vai al file…"]);
         ui.key(Named::Escape, Modifiers::empty());
@@ -1076,18 +1076,18 @@ mod tests {
     fn lines_symbols_and_files_to_the_side() {
         let (dir, mut ui) = setup("omnibar-open");
         let line = |app: &App| app.doc().rope().char_to_line(app.primary().head);
-        ui.chord("k", MOD);
+        ui.chord("k", MOD | Modifiers::SHIFT);
         ui.type_text(":3:2");
         ui.key(Named::Enter, Modifiers::empty());
         assert!(ui.app.omnibar.is_none());
         assert_eq!((line(&ui.app), ui.app.primary().head), (2, 8));
-        ui.chord("k", MOD);
+        ui.chord("k", MOD | Modifiers::SHIFT);
         ui.type_text("@due");
         assert_eq!(titles(&ui), ["Due"]);
         ui.key(Named::Enter, Modifiers::empty());
         assert_eq!(line(&ui.app), 4);
         // Everything, in groups.
-        ui.chord("k", MOD);
+        ui.chord("k", MOD | Modifiers::SHIFT);
         ui.type_text("altro");
         ui.wait("file", |app| {
             app.omnibar
@@ -1104,10 +1104,13 @@ mod tests {
     }
 
     #[test]
-    fn a_shortcut_that_starts_like_the_omnibar_still_runs() {
+    fn ctrl_k_only_starts_chords() {
         let (_dir, mut ui) = setup("omnibar-chord");
         ui.app.settings.themes = editor_config::theme::builtin();
+        // Ctrl+K opens nothing: it waits for the second key.
         ui.chord("k", MOD);
+        assert!(ui.app.omnibar.is_none());
+        assert!(ui.app.chord.is_some());
         ui.chord("t", MOD);
         let bar = ui.app.omnibar.as_ref().unwrap();
         assert!(bar.is_themes());
@@ -1117,10 +1120,16 @@ mod tests {
         ui.key(Named::ArrowDown, Modifiers::empty());
         ui.key(Named::Escape, Modifiers::empty());
         assert!(ui.app.omnibar.is_none());
-        // With something written, the second key is a command by itself.
+        // Another key after it is nothing, not text.
+        let text = ui.app.doc().rope().to_string();
         ui.chord("k", MOD);
-        ui.type_text("a");
-        ui.chord("k", MOD);
+        ui.type_text("x");
+        assert_eq!(ui.app.doc().rope().to_string(), text);
+        assert!(ui.app.chord.is_none());
+        // The omnibar has its own shortcut, which also closes it.
+        ui.chord("k", MOD | Modifiers::SHIFT);
+        assert!(ui.app.omnibar.is_some());
+        ui.chord("k", MOD | Modifiers::SHIFT);
         assert!(ui.app.omnibar.is_none());
     }
 }

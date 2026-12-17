@@ -29,7 +29,7 @@ piccolo Zed/Lapce). Si lavora per milestone.
   (`docs/audit.md`) e correzioni A1–A6, B1–B6, C1, C2; hot exit, backup e recupero dei
   crash; prestazioni (vedi Prestazioni); log (vedi Log). Da fare: pacchetti e CI.
 - **Restyling (fatto, branch `restyling-carapace`):** nuovo aspetto "Carapace" (vedi Aspetto):
-  finestra senza decorazioni, pannelli a gusci, struttura del file, breadcrumb, omnibar (Ctrl+K).
+  finestra senza decorazioni, pannelli a gusci, struttura del file, breadcrumb, omnibar (Ctrl+Shift+K).
 - Da fare: code action, semantic tokens, inlay hint, debug (DAP).
 
 ## Comandi
@@ -158,7 +158,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   ui/             kit dell'interfaccia: font e misure (tokens), icone, comandi, superfici
   titlebar.rs     finestra senza decorazioni: barra del titolo, bordi per ridimensionare
   mac_window.rs   macOS: nasconde i tre pulsanti nativi
-  omnibar.rs      omnibar (Ctrl+K): file, comandi, simboli, righe; temi e posizioni
+  omnibar.rs      omnibar (Ctrl+Shift+K): file, comandi, simboli, righe; temi e posizioni
   outline.rs      struttura del file (LSP o tree-sitter), breadcrumb
   tabs.rs         barra delle tab di un pannello
   panes.rs        split: griglia dei pannelli (pane_grid), focus, trascinamento tab
@@ -715,7 +715,7 @@ iced non permette.
   "Apri cartella" (su un'altra cartella) chiude le shell della vecchia, anche con un programma in
   esecuzione e senza chiedere, e se il pannello è visibile ne apre una nella nuova.
 - **Tasti**: con il focus il widget cattura tutto, tranne i comandi di `[terminal] app_keys`
-  (id del registro; di default terminale, omnibar su macOS, file, comandi e impostazioni) e quelli di ambito `Scope::Terminal` (Ctrl+Shift+C/V, su macOS anche
+  (id del registro; di default terminale, omnibar, file, comandi e impostazioni) e quelli di ambito `Scope::Terminal` (Ctrl+Shift+C/V, su macOS anche
   Cmd+C/V). `App::update` ignora i `Key` catturati mentre il terminale ha il focus. Su
   macOS Option scrive i caratteri del layout (`[`, `{`, `@`), non è Meta; Option+←/→ sono
   Esc b / Esc f.
@@ -899,14 +899,15 @@ iced non permette.
   riepilogo in un modale e nuova ricerca.
 
 ### Omnibar (`omnibar.rs`, `picker.rs`)
-- Ctrl+K: ambiti Tutto, File (Ctrl+P), Comandi (`>`, Ctrl+Shift+P), Simboli (`@`, Ctrl+Shift+O),
+- Ctrl+Shift+K (Cmd su macOS): ambiti Tutto, File (Ctrl+P), Comandi (`>`, Ctrl+Shift+P), Simboli (`@`, Ctrl+Shift+O),
   Riga (`:`, Ctrl+G; anche `riga:colonna`). Il prefisso digitato per primo cambia ambito e
   sparisce dal campo; Tab passa al successivo. La scorciatoia dell'ambito già aperto chiude.
 - Lo stesso pannello (`Fixed`) mostra i temi (anteprima con ↑/↓, Esc torna a quello di prima) e le
   posizioni di definizioni e riferimenti.
-- **Ctrl+K è anche l'inizio di Ctrl+K Ctrl+O/T/I/\\**: `Resolved::RunPending` apre subito
-  l'omnibar e tiene l'accordo in sospeso; se il tasto dopo lo completa e il campo è vuoto,
-  l'omnibar si chiude e parte quel comando.
+- **Ctrl+K è solo l'inizio degli accordi** (come in VS Code): prima apriva anche l'omnibar,
+  che lampeggiava a ogni Ctrl+K Ctrl+O/T/W/V/I/\\. `Resolved::RunPending` (un comando da
+  solo che è anche l'inizio di un accordo) resta per chi lo configura così: apre subito e,
+  se il tasto dopo completa l'accordo e il campo è vuoto, chiude l'omnibar e lancia quello.
 - Invio apre, Ctrl+Invio (Cmd su macOS) apre a lato: in un pannello nuovo, o nell'altro.
 - File (`picker::Files`): scansione con `ignore` (parallela, `hidden(false)`,
   `require_git(false)`, `.git/` e `target/` esclusi) a ogni apertura, percorsi in un
@@ -914,7 +915,7 @@ iced non permette.
   `Msg::Tick` in coda. Query vuota: prima i recenti, escluso il file attivo.
 - Simboli: quelli del file (`outline`) e `workspace/symbol` del server, richiesto a ogni tasto
   (la richiesta superata è annullata). Il resto si filtra con `Fuzzy` (nucleo).
-- Nel terminale Ctrl+K resta alla shell (taglia la riga); Cmd+K su macOS apre l'omnibar.
+- Nel terminale Ctrl+K resta alla shell (taglia la riga); Ctrl/Cmd+Shift+K apre l'omnibar.
 
 ### Barra di ricerca (`search_bar.rs`)
 - Evidenziazione: il widget riceve `Option<&Searcher>` e chiama `find_in_lines` sulle
@@ -1019,7 +1020,7 @@ iced non permette.
   così Ctrl+Z resta sul tasto Z con layout non latini. Ctrl+Alt con un carattere è
   AltGr su Windows (es. `[` = AltGr+è, € = AltGr+E): mai una scorciatoia.
   Ctrl+Alt+↑/↓ sì (non producono testo).
-- Default notevoli: Ctrl+K omnibar, Ctrl+Shift+P/F1 comandi, Ctrl+P file, Ctrl+G riga, Ctrl+K Ctrl+O apri
+- Default notevoli: Ctrl+Shift+K omnibar, Ctrl+Shift+P/F1 comandi, Ctrl+P file, Ctrl+G riga, Ctrl+K Ctrl+O apri
   cartella, Ctrl+K Ctrl+W chiudi tutte le tab, Ctrl+K Ctrl+I hover, Ctrl+K Ctrl+T tema, Ctrl+K Ctrl+V anteprima del Markdown, Ctrl+, impostazioni,
   Ctrl+Tab (Ctrl anche su macOS), Ctrl+Space, Ctrl+Shift+Space, Shift+Alt+F,
   F2/F8/F12, Alt+←/→ cronologia (su macOS Ctrl+- / Ctrl+Shift+-), Ctrl+B barra

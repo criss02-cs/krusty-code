@@ -167,7 +167,12 @@ const NAV_FORWARD: &[&str] = if cfg!(target_os = "macos") {
 };
 
 pub static COMMANDS: &[Info] = &[
-    app(Cmd::Omnibar, "omnibar.open", "Cerca ovunque", &["mod+k"]),
+    app(
+        Cmd::Omnibar,
+        "omnibar.open",
+        "Cerca ovunque",
+        &["mod+shift+k"],
+    ),
     app(
         Cmd::Palette,
         "palette.open",

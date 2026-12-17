@@ -1,6 +1,6 @@
 1. possibilità di cambiare branch — FATTO
 2. editor/preview di markdown — FATTO
-3. sistemare shortcut ctrl/cmd + k per conflitti
+3. sistemare shortcut ctrl/cmd + k per conflitti — FATTO
 4. rilevare in automatico il linguaggio del file aperto
 5. avvio del server all'apertura di un progetto (sotto richiesta), con conseguente rilevamento del tipo di progetto
 6. progetti C#

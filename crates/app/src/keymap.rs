@@ -538,8 +538,8 @@ mod tests {
         let k = chord(&ch("k"), NO_CODE, primary).unwrap();
         let o = chord(&ch("o"), NO_CODE, primary).unwrap();
         let km = keymap();
-        // Ctrl+K alone opens the omnibar, at once.
-        assert_eq!(km.resolve(None, k), Resolved::RunPending(Cmd::Omnibar, k));
+        // Ctrl+K alone only waits for the second key.
+        assert_eq!(km.resolve(None, k), Resolved::Pending(k));
         assert_eq!(km.resolve(Some(k), o), Resolved::Run(Cmd::FolderOpen));
         // Any other second key cancels.
         let x = chord(&ch("x"), NO_CODE, NONE).unwrap();

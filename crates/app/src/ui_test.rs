@@ -457,7 +457,7 @@ fn look() {
     ui.shot("signature");
     (ui.app.signature, ui.app.rename) = (None, None);
 
-    ui.chord("k", MOD);
+    ui.chord("k", MOD | iced::keyboard::Modifiers::SHIFT);
     ui.type_text("trans");
     ui.wait("file", |app| {
         app.omnibar.as_ref().is_some_and(|o| o.titles().len() > 4)
