@@ -1,0 +1,55 @@
+--- a/crates/app/src/main.rs	2026-12-17 22:27:09
++++ b/crates/app/src/main.rs	2026-12-17 22:53:50
+@@ -1669,6 +1669,22 @@
+     ws.open(&path)
+         .map_err(|e| format!("impossibile aprire {}: {e}", path.display()))?;
+     Ok(ws)
++}
++
++fn bench_keys(pane: editor_core::PaneId) -> Task<Message> {
++    let (tx, rx) = iced::futures::channel::mpsc::unbounded();
++    std::thread::spawn(move || {
++        std::thread::sleep(std::time::Duration::from_secs(8));
++        for i in 0..300 {
++            let comment = std::env::var("COMMENT").is_ok_and(|v| v == "1");
++            let c = if comment && i < 2 { '/' } else { b"valore misura prova testo "[i % 26] as char };
++            let command = editor_core::Command::InsertText(c.to_string());
++            let edit = widget::Edit { action: command.into(), page_lines: 30 };
++            let _ = tx.unbounded_send(Message::Edit(pane, edit));
++            std::thread::sleep(std::time::Duration::from_millis(100));
++        }
++    });
++    Task::run(rx, |m| m)
+ }
+ 
+ fn main() -> ExitCode {
+@@ -1702,7 +1718,9 @@
+                 app.load_shell_path(),
+                 side_buttons(),
+                 app.sync_docs(),
++                bench_keys(app.ws.pane()),
+             ]);
++            app.frame_times.shown = true;
+             (app, task)
+         },
+         App::timed_update,
+--- a/crates/app/src/frame_times.rs	2026-12-17 22:27:09
++++ b/crates/app/src/frame_times.rs	2026-12-17 22:34:39
+@@ -60,7 +60,16 @@
+             [&self.update, &self.view, &self.editors].map(|c| c.replace(Duration::ZERO));
+         let mut recent = self.recent.borrow_mut();
+         // Without a message (the cursor blinks) only the editors were drawn.
+-        let total = self.started.take().map_or(editors, |t| now - t);
++        let started = self.started.take();
++        let total = started.map_or(editors, |t| now - t);
++        if started.is_some() && update > Duration::from_micros(1) {
++            use std::io::Write as _;
++            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(
++                std::env::var("KEYLOG").unwrap_or_default(),
++            ) {
++                let _ = writeln!(f, "{}", total.as_secs_f64() * 1000.0);
++            }
++        }
+         recent.push_back((now, total));
+         while recent.front().is_some_and(|(t, _)| now - *t > WINDOW) {
+             recent.pop_front();
