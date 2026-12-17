@@ -512,6 +512,23 @@ fn pieces(words: &str, indices: &[u32]) -> Vec<(String, bool)> {
 }
 
 /// Thin scrollbars over the lists.
+/// Cut at its edges, underlines and strikethroughs too (see `widget::clip`).
+pub fn clipped<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    crate::widget::clip::Clip::new(content).into()
+}
+
+/// The bar of a list: beside the rows when it shows, not over them (it
+/// covered the ring of the selected row and the counts at the end).
+pub fn list_bar() -> iced::widget::scrollable::Direction {
+    use iced::widget::scrollable::{Direction, Scrollbar};
+    Direction::Vertical(
+        Scrollbar::new()
+            .width(1.5 * GRID)
+            .scroller_width(1.5 * GRID)
+            .spacing(GRID / 2.0),
+    )
+}
+
 pub fn scroll_style(
     ui: Ui,
 ) -> impl Fn(&Theme, iced::widget::scrollable::Status) -> iced::widget::scrollable::Style {

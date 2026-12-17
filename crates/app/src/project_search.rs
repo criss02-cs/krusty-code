@@ -296,10 +296,12 @@ impl ProjectSearch {
                         .color(muted)
                         .width(9.0 * GRID)
                         .align_x(Alignment::End),
-                    rich_text(spans)
-                        .size(ui::SMALL)
-                        .font(ui::MONO)
-                        .wrapping(text::Wrapping::None),
+                    ui::clipped(
+                        rich_text(spans)
+                            .size(ui::SMALL)
+                            .font(ui::MONO)
+                            .wrapping(text::Wrapping::None)
+                    ),
                 ]
                 .spacing(2.0 * GRID)
                 .align_y(Alignment::Center);
@@ -314,11 +316,15 @@ impl ProjectSearch {
             }
         }
         let list = scrollable(container(list).padding([0.0, 1.5 * GRID]))
+            .direction(ui::list_bar())
             .style(ui::scroll_style(ui))
             .height(Length::Fill);
         column![form, list].into()
     }
 }
+
+/// Characters shown before the first match of a line.
+const CONTEXT: usize = 10;
 
 /// The line from a little before the first match, the matches colored;
 /// with a replacement, the old text struck through and the new one after.
@@ -332,12 +338,15 @@ fn preview(
     let chars: Vec<char> = line.text.chars().collect();
     // Keep the first match in view in a narrow panel.
     let first = line.ranges.first().map_or(0, |r| r.0);
-    let mut start = first.saturating_sub(20);
+    // A few characters before it, from the start of a word if one is near:
+    // going back to the space before a long word pushed the match out.
+    let mut start = first.saturating_sub(CONTEXT);
     if start > 0 {
-        start = chars[..start]
+        let near = first.saturating_sub(2 * CONTEXT);
+        start = chars[near..start]
             .iter()
             .rposition(|c| c.is_whitespace())
-            .map_or(start, |p| p + 1);
+            .map_or(start, |p| near + p + 1);
     }
     while start < first && chars[start].is_whitespace() {
         start += 1;
@@ -552,5 +561,42 @@ impl App {
             details,
         });
         self.restart_project_search()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(text: &str, needle: &str) -> String {
+        let first = text.chars().count() - text[text.find(needle).unwrap()..].chars().count();
+        let line = LineMatch {
+            line: 0,
+            text: text.to_owned(),
+            ranges: vec![(first, first + needle.chars().count())],
+        };
+        let any = iced::Color::default();
+        preview(&line, None, "", any, any)
+            .iter()
+            .map(|s| s.text.as_ref())
+            .collect()
+    }
+
+    #[test]
+    fn the_match_is_near_the_start_of_the_preview() {
+        let text =
+            "- **Ctrl+K è anche l'inizio di Ctrl+K Ctrl+O/T/I/\\\\**: `Resolved::RunPending` apre";
+        let preview = shown(text, "Pending");
+        assert!(preview.starts_with('…'));
+        assert!(
+            preview.find("Pending").unwrap() <= 2 * CONTEXT + 4,
+            "{preview}"
+        );
+        // A short word before it starts whole.
+        assert_eq!(
+            shown("una riga con la parola cercata qui", "cercata"),
+            "…la parola cercata qui"
+        );
+        assert_eq!(shown("cercata subito", "cercata"), "cercata subito");
     }
 }

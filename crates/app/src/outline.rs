@@ -435,6 +435,7 @@ impl App {
         let list = scrollable(Column::with_children(rows).padding([0.0, 1.5 * GRID]))
             .id(SCROLL_ID)
             .on_scroll(|v| Message::Outline(Msg::Scrolled(v.absolute_offset().y)))
+            .direction(ui::list_bar())
             .style(ui::scroll_style(theme.ui))
             .width(Length::Fill);
         let title = container(ui::caption("Struttura", theme))

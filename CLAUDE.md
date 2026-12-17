@@ -463,7 +463,8 @@ Regole per ogni vista nuova:
   `no_color_is_written_by_hand`; le conversioni stanno solo in `app/src/theme.rs`.
 - **Solo componenti del kit** (`ui::`): `action`, `icon_button`, `pill`, `chip`, `segmented`,
   `tab`, `field`, `list_row`, `kbd`, `badge`, `caption`, `matched`, `pane`, `popover`,
-  `divider`, `scrim`, `tip`. Se manca qualcosa si aggiunge al kit, non nella vista.
+  `divider`, `scrim`, `tip`, `clipped`; le liste che scorrono usano `list_bar` (la barra accanto alle
+  righe, non sopra). Se manca qualcosa si aggiunge al kit, non nella vista.
 - **Spazi multipli di `GRID` (4 px)** o della sua metà; `GAP` (8) tra i gusci e intorno. Raggi: 8
   comandi, 12 gusci e popup, 16 omnibar, pillole. Ombre solo su ciò che galleggia.
 - Arancio = attivo, focus, marchio; **mai uno stato**. Sull'arancio pieno solo `on_accent`
@@ -1253,6 +1254,9 @@ iced non permette.
   sono `button` con dentro un `rich_text`.
 - I dialoghi asincroni di rfd non disabilitano la finestra parent (vedi sopra).
 - iced ritaglia solo a rettangoli: gli angoli tondi di un guscio non tagliano il contenuto.
+- `container::clip` restringe solo il viewport: il testo lo rispetta, i quad no (sottolineature e
+  barrati di `rich_text`, evidenziazioni). Per ritagliare davvero `ui::clipped` (`widget/clip.rs`,
+  un `with_layer`).
 - iced non ha la spaziatura tra lettere: le etichette maiuscole sono un widget (`ui::caption`).
 - tree-sitter: con `Tree::edit` un nodo che inizia nel punto d'inserimento si
   sposta dopo il testo inserito (vedi Syntax). Una virgolette isolata in Rust non

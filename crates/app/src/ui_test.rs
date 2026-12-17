@@ -248,6 +248,15 @@ impl Ui {
         })
     }
 
+    /// How many widgets think they have the keyboard.
+    pub fn focused(&mut self) -> usize {
+        self.with(|ui, renderer, _| {
+            let mut count = Focused(0);
+            ui.operate(renderer, &mut count);
+            count.0
+        })
+    }
+
     /// Where the gutter's marks of the (only) editor are: x, top of the
     /// first line, line height.
     pub fn mark_position(&mut self) -> (f32, f32, f32) {
@@ -340,6 +349,18 @@ impl Operation for Find {
         if id == Some(&self.0) {
             self.1 = Some(bounds);
         }
+    }
+}
+
+struct Focused(usize);
+
+impl Operation for Focused {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+        self.0 += usize::from(state.is_focused());
     }
 }
 

@@ -1,6 +1,7 @@
 //! Widget editor: disegna un `Document` e traduce gli input in comandi.
 //! Non contiene logica di editing.
 
+pub mod clip;
 pub mod diff;
 pub mod fold;
 mod layout;
@@ -993,6 +994,11 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
     ) {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
+        // Another pane took the keyboard (a split, Ctrl+1, a click there):
+        // the caret and the keys are its own. A click here gives it back.
+        if !self.active {
+            state.is_focused = false;
+        }
         let Some(style) = state.style() else { return };
         let (line_height, char_width) = (style.line_height, style.char_width);
 

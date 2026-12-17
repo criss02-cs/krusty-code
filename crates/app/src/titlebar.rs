@@ -22,6 +22,10 @@ pub const HEIGHT: f32 = 48.0;
 const EDGE: f32 = 6.0;
 /// What is left and right of the omnibar's button takes about this much.
 const SIDES: f32 = 330.0;
+/// From this width the name of the app is shown too. The left half is
+/// shorter on macOS, where the window's buttons are on the left: with the
+/// name the branch was cut.
+const NAME_FROM: f32 = if MAC { 1440.0 } else { 1280.0 };
 const MAC: bool = cfg!(target_os = "macos");
 
 #[derive(Debug, Clone)]
@@ -108,7 +112,11 @@ impl App {
         let theme = &self.theme;
         let ui = theme.ui;
         let width = self.window.size.width;
-        let max = if width < 1600.0 { 14 } else { 28 };
+        let max = match width {
+            ..1440.0 => 12,
+            ..1600.0 => 14,
+            _ => 28,
+        };
         let narrow = width < 2.0 * SIDES + 200.0;
 
         let mark = container(ui::icon(Icon::Logo, 20.0, color(ui.on_accent)))
@@ -160,7 +168,7 @@ impl App {
                 theme,
             )
         });
-        let name = (!narrow).then(|| {
+        let name = (width >= NAME_FROM).then(|| {
             ui::label("Krusty Code")
                 .size(ui::TITLE)
                 .font(ui::SEMIBOLD)

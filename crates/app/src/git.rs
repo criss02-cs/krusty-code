@@ -222,6 +222,7 @@ impl Git {
         let inset = Padding::from([0.0, 1.5 * GRID]);
         let list = |content: Element<'a, Msg>| {
             scrollable(container(content).padding(inset))
+                .direction(ui::list_bar())
                 .style(ui::scroll_style(theme.ui))
                 .width(Length::Fill)
         };

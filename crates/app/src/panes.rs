@@ -403,6 +403,20 @@ mod tests {
         assert!(ui.app.doc().rope().to_string().contains('w'));
     }
 
+    /// A click in the other pane takes the keyboard (and the caret) away
+    /// from the one that had it.
+    #[test]
+    fn only_the_active_pane_has_the_keyboard() {
+        let (_dir, mut ui) = two_files("one-caret");
+        ui.chord("\\", MOD);
+        assert_eq!(ui.focused(), 1);
+        let right = ui.bounds(crate::widget::EDITOR_ID);
+        ui.click(right.x - 200.0, right.y + 40.0);
+        assert_eq!(ui.focused(), 1);
+        ui.click(right.x + 200.0, right.y + 40.0);
+        assert_eq!(ui.focused(), 1);
+    }
+
     #[test]
     fn a_tab_is_dragged_to_another_pane() {
         let (_dir, mut ui) = two_files("drag");

@@ -301,6 +301,7 @@ impl Sidebar {
         }
         let list = scrollable(rows)
             .id(SCROLL_ID)
+            .direction(ui::list_bar())
             .style(ui::scroll_style(ui))
             .on_scroll(|v| Msg::Scrolled {
                 offset: v.absolute_offset().y,
