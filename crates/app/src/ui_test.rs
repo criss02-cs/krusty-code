@@ -6,7 +6,7 @@
 //! né la configurazione dell'utente; i file di prova non devono avere un
 //! server LSP (usare .txt o .toml).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -426,7 +426,15 @@ fn look() {
         diagnostic(at(52, 12), at(52, 19), Severity::Warning),
         diagnostic(at(63, 16), at(63, 24), Severity::Error),
     ];
-    ui.app.diagnostics.set_for_tests(id, list.clone());
+    let path = ui
+        .app
+        .ws
+        .active_doc()
+        .buffer()
+        .path()
+        .map(Path::to_path_buf);
+    let path = path.unwrap_or_default();
+    ui.app.diagnostics.set_for_tests(id, path, list.clone());
     let hover = "```rust\nropey::rope::Rope\n```\n```rust\npub fn slice<R>(&self, char_range: R) \
                  -> RopeSlice<'_>\n```\n---\nRestituisce una slice immutabile del rope, con \
                  indici in `char`.";

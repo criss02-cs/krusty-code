@@ -168,6 +168,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   git/log.rs      elenco dei commit nella vista GIT, con il grafo e i loro file
   git/past.rs     confronto di un file di un commit con il genitore
   watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
+  problems.rs     tab "Problemi" del pannello in basso: diagnostiche di tutti i file
   project_search.rs  vista "Cerca" della barra laterale: risultati in streaming,
                   anteprima della sostituzione, Sostituisci tutto
   file_tree.rs    barra laterale: albero, splitter, menu contestuale, operazioni
@@ -1113,6 +1114,12 @@ iced non permette.
   a onda triangolare, colorati per severità (gli hint non si disegnano); un punto nel
   gutter per riga (la più grave). F8/Shift+F8: successiva/precedente con wrap, hint
   esclusi.
+- **Problemi** (`problems.rs`, Cmd/Ctrl+Shift+M o click sui contatori della barra di stato):
+  prima tab del pannello in basso, sopra il terminale (che resta sotto con il suo stato).
+  Errori, avvisi e info (hint esclusi) di tutti i file, per file e posizione: per i documenti
+  aperti le posizioni mappate sul testo, per gli altri quelle pubblicate (`Diagnostics::files`,
+  con l'encoding del server). Click = salto, con la posizione di partenza nella cronologia.
+  Niente tastiera, filtri né raggruppamenti chiudibili; al più 1000 righe.
 - Popup (`popup.rs`): overlay di `EditorView` (`Widget::overlay`), sopra la riga se
   c'è spazio, altrimenti sotto; al più 640×360, contenuto tagliato (niente scroll).
   Si apre dopo 500 ms di mouse fermo sul testo (`Pointer::Rest`) o con Ctrl+K Ctrl+I
@@ -1311,8 +1318,8 @@ Da fare quando serve (non sono stub nel codice):
 - LSP: nessuna risposta a `workspace/configuration` (null: impostazioni di default
   del server); `applyEdit` rifiutato; documenti fuori dalla radice usano comunque il
   server della radice; il popup
-  dell'hover non scorre (contenuto lungo tagliato); diagnostiche dei file non aperti
-  ignorate; un server bloccato dopo l'avvio accumula i `didChange` in memoria e "Riavvia"
+  dell'hover non scorre (contenuto lungo tagliato); le diagnostiche dei file non aperti
+  si vedono solo nella tab Problemi; un server bloccato dopo l'avvio accumula i `didChange` in memoria e "Riavvia"
   non vale finché risulta in esecuzione; uccidendo un server non si uccidono i processi
   che ha lanciato (gli shim `.cmd` di npm su Windows).
 - La conversione utf-16 di `from_lsp` legge la riga dal rope: costa O(lunghezza della

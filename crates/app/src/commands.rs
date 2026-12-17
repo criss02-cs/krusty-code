@@ -33,6 +33,7 @@ pub enum Cmd {
     SignatureHelp,
     Format,
     NextDiagnostic,
+    Problems,
     PrevDiagnostic,
     NavBack,
     NavForward,
@@ -352,6 +353,12 @@ pub static COMMANDS: &[Info] = &[
         "lsp.format",
         "Formatta documento",
         &["shift+alt+f"],
+    ),
+    app(
+        Cmd::Problems,
+        "view.problems",
+        "Vista: problemi",
+        &["mod+shift+m"],
     ),
     app(
         Cmd::NextDiagnostic,

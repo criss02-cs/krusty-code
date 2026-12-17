@@ -39,6 +39,7 @@ icons! {
     ArrowDown => "arrow-down",
     Error => "circle-x",
     Warning => "warning",
+    Info => "info",
     Case => "case-sensitive",
     Word => "whole-word",
     Regex => "regex",

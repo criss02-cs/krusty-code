@@ -34,6 +34,7 @@ mod outline;
 mod panes;
 mod picker;
 mod popup;
+mod problems;
 mod project_search;
 mod references;
 mod rename;
@@ -233,6 +234,7 @@ enum Message {
     Tree(file_tree::Msg),
     ProjectSearch(project_search::Msg),
     Term(terminal::Msg),
+    Problems(problems::Msg),
     Git(git::Msg),
     /// Changes on disk (file watcher).
     Fs(Vec<editor_project::watcher::FsEvent>),
@@ -342,6 +344,7 @@ impl App {
             | Message::Tab(..)
             | Message::Global(..)
             | Message::Key(..)
+            | Message::Problems(_)
             | Message::CloseWindow => true,
             Message::Tree(msg) => !matches!(msg, file_tree::Msg::Scrolled { .. }),
             Message::ProjectSearch(msg) => !matches!(msg, project_search::Msg::Results(..)),
@@ -542,6 +545,7 @@ impl App {
             Message::Tree(msg) => self.tree_message(msg),
             Message::Git(msg) => self.git_message(msg),
             Message::ProjectSearch(msg) => self.project_search_message(msg),
+            Message::Problems(msg) => self.problem_message(msg),
             Message::Fs(events) => {
                 self.fs_events(events);
                 Task::none()
@@ -913,6 +917,7 @@ impl App {
         }
         match cmd {
             Cmd::ToggleTerminal => self.toggle_terminal(),
+            Cmd::Problems => self.toggle_problems(),
             Cmd::NewTerminal => self.new_terminal(),
             Cmd::TerminalCopy => {
                 self.terminal_copy();

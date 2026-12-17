@@ -7,7 +7,7 @@ use std::path::Path;
 
 use editor_terminal::{Frame, Mouse, Notice, Options, Palette, Rgb, Size, Terminal};
 use iced::futures::channel::mpsc::unbounded;
-use iced::widget::{column, container, hover, mouse_area, opaque, operation, row, space};
+use iced::widget::{column, container, hover, mouse_area, opaque, operation, row, space, stack};
 use iced::{Alignment, Element, Length, Task, mouse};
 
 use crate::commands::{Cmd, by_id};
@@ -15,7 +15,7 @@ use crate::modal::Modal;
 use crate::theme::{AppTheme, color};
 use crate::ui::{self, GRID, Icon};
 use crate::widget::terminal::{TERMINAL_ID, TermEvent, TerminalView};
-use crate::{App, Message, file_tree, widget};
+use crate::{App, Message, file_tree, problems, widget};
 
 const MIN_HEIGHT: f32 = 80.0;
 /// Left to the editors while dragging the separator.
@@ -62,6 +62,8 @@ pub struct Terminals {
     /// Index in `tabs`.
     active: usize,
     pub visible: bool,
+    /// The panel shows the problems (`problems.rs`), not a terminal.
+    pub problems: bool,
     /// The widget has the keyboard.
     focused: bool,
     /// The picker was opened from the terminal: closing it goes back there.
@@ -84,6 +86,7 @@ impl Default for Terminals {
             tabs: Vec::new(),
             active: 0,
             visible: false,
+            problems: false,
             focused: false,
             give_back: false,
             height: 260.0,
@@ -196,7 +199,7 @@ impl Terminals {
             self.active = self.active.saturating_sub(1);
         }
         let Some(tab) = self.current() else {
-            return if self.visible {
+            return if self.visible && !self.problems {
                 self.hide()
             } else {
                 Task::none()
@@ -212,10 +215,11 @@ impl App {
     /// the keyboard.
     pub(crate) fn toggle_terminal(&mut self) -> Task<Message> {
         let t = &mut self.terminals;
-        if t.visible && t.focused {
+        if t.visible && t.focused && !t.problems {
             return t.hide();
         }
         t.visible = true;
+        t.problems = false;
         if t.tabs.is_empty() {
             return self.new_terminal();
         }
@@ -234,7 +238,7 @@ impl App {
         }
         t.tabs.clear();
         t.active = 0;
-        if !t.visible {
+        if !t.visible || t.problems {
             return Task::none();
         }
         t.starting = true;
@@ -243,6 +247,7 @@ impl App {
 
     pub(crate) fn new_terminal(&mut self) -> Task<Message> {
         self.terminals.visible = true;
+        self.terminals.problems = false;
         self.terminals.starting = true;
         let start = self.start_terminal();
         Task::batch([start, operation::focus(TERMINAL_ID)])
@@ -303,6 +308,7 @@ impl App {
             Msg::Notice(id, notice) => return self.terminal_notice(id, notice),
             Msg::Event(event) => return self.terminal_event(event),
             Msg::Activate(id) => {
+                t.problems = false;
                 if let Some(i) = t.tabs.iter().position(|tab| tab.id == id) {
                     t.active = i;
                     t.tabs[i].refresh();
@@ -486,8 +492,23 @@ impl App {
         let splitter = mouse_area(space().width(Length::Fill).height(ui::GAP))
             .on_press(Message::Term(Msg::StartResize))
             .interaction(mouse::Interaction::ResizingVertically);
+        let (errors, warnings) = self.diagnostics.counts();
+        let tint = if errors > 0 {
+            theme.diagnostics.error
+        } else {
+            theme.diagnostics.warning
+        };
+        let label = row![
+            ui::label("Problemi").font(ui::MEDIUM),
+            (errors + warnings > 0).then(|| ui::badge(errors + warnings, tint, theme)),
+        ]
+        .spacing(1.5 * GRID)
+        .align_y(Alignment::Center);
+        let problems_tab = mouse_area(ui::tab(label, t.problems, false, theme))
+            .on_press(Message::Problems(problems::Msg::Show))
+            .interaction(mouse::Interaction::Pointer);
         let tabs = t.tabs.iter().enumerate().map(|(i, tab)| {
-            let active = i == t.active;
+            let active = i == t.active && !t.problems;
             let cover = if active {
                 theme.ui.tab_active
             } else {
@@ -518,6 +539,7 @@ impl App {
         let button =
             |icon, msg| ui::small_icon_button(icon, false, theme).on_press(Message::Term(msg));
         let bar = row![
+            problems_tab,
             row(tabs).spacing(GRID),
             button(Icon::Plus, Msg::New),
             space().width(Length::Fill),
@@ -538,6 +560,20 @@ impl App {
         };
         let view = container(Element::from(view))
             .padding(iced::Padding::from([0.0, 2.0 * GRID]).bottom(ui::GAP));
+        // Over the terminal, which keeps its state (and its size) below.
+        let panel_color = color(theme.ui.panel);
+        let cover: Element<'_, Message> = if t.problems {
+            opaque(
+                container(self.problems_view())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .padding(iced::Padding::ZERO.bottom(ui::GAP))
+                    .style(move |_| container::background(panel_color)),
+            )
+        } else {
+            space().into()
+        };
+        let view = stack![view, cover];
         let panel = ui::pane(column![bar, view], theme).height(t.height);
         [splitter.into(), panel.into()]
     }

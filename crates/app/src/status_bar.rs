@@ -88,9 +88,9 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
         count(Icon::Warning, warnings, color(d.warning)),
     ]
     .spacing(2.0 * GRID);
-    let next = Msg::Run(Cmd::NextDiagnostic);
-    let pill = ui::pill(content, PillTone::Normal, Some(next), theme);
-    left = left.push(tip(pill, "Vai al prossimo problema"));
+    let show = Msg::Run(Cmd::Problems);
+    let pill = ui::pill(content, PillTone::Normal, Some(show), theme);
+    left = left.push(tip(pill, "Mostra i problemi"));
     if let Some(message) = info.message {
         let muted = color(theme.ui.muted);
         let content = row![

@@ -358,8 +358,9 @@ impl App {
                                 encoding,
                             })
                         });
+                        let encoding = manager.server(server).map(|s| s.encoding);
                         self.diagnostics.publish(
-                            server,
+                            (server, encoding.unwrap_or_default()),
                             path,
                             target,
                             params.version,
