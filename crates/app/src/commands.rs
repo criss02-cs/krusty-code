@@ -11,6 +11,7 @@ pub enum Cmd {
     FolderOpen,
     TabClose,
     TabCloseAll,
+    SwitchBranch,
     TabNext,
     TabPrev,
     Quit,
@@ -195,6 +196,12 @@ pub static COMMANDS: &[Info] = &[
     ),
     app(Cmd::FileSave, "file.save", "File: salva", &["mod+s"]),
     app(Cmd::TabClose, "tab.close", "Tab: chiudi", &["mod+w"]),
+    app(
+        Cmd::SwitchBranch,
+        "git.switch_branch",
+        "Git: cambia branch",
+        &[],
+    ),
     app(
         Cmd::TabCloseAll,
         "tab.close_all",

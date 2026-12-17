@@ -171,6 +171,12 @@ impl Manager {
         self.path = Some(path);
     }
 
+    /// The `PATH` of the login shell, once known (see `shell_env`): also
+    /// for the other programs the app starts.
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
     /// The servers for documents opened from now on (the first serving a
     /// language wins). Running servers with the same configuration stay.
     pub fn set_registry(&mut self, registry: Vec<ServerConfig>) {

@@ -128,6 +128,7 @@ crates/terminal (editor-terminal) portable-pty 0.9, alacritty_terminal 0.26; nes
   frame.rs        Frame: istantanea dello schermo con i colori risolti, Palette
   keys.rs         tasti, mouse e incolla nel formato di xterm
 crates/git   (editor-git) gix 0.91 (sola lettura), similar; nessuna dipendenza di UI
+  branch.rs       Branches (locali e remoti, con gix), switch: `git switch` (il programma)
   lib.rs          Snapshot (branch, stato dei file), base (testo di riferimento), git_dirs
   diff.rs         Hunk: differenze per righe; revert
   log.rs          Log: ultimi commit con branch, tag e colonne del grafo
@@ -167,6 +168,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   git.rs          stato del repository, modifiche dei documenti, popup "Ripristina"
   git/log.rs      elenco dei commit nella vista GIT, con il grafo e i loro file
   git/past.rs     confronto di un file di un commit con il genitore
+  git/branch.rs   cambio di branch: elenco nell'omnibar, `git switch` in un thread
   watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
   problems.rs     tab "Problemi" del pannello in basso: diagnostiche di tutti i file
   project_search.rs  vista "Cerca" della barra laterale: risultati in streaming,
@@ -722,6 +724,13 @@ iced non permette.
 - Colori: `[terminal]` nei temi (base e 16 ANSI).
 
 ### Git (`crates/git`, `git.rs`)
+- **Cambio di branch** (`git/branch.rs`, click sul branch nella barra del titolo o "Git: cambia
+  branch"): l'elenco è un `Fixed` dell'omnibar (attuale, locali per data, remoti senza un locale
+  omonimo); un nome che non c'è diventa "Crea il branch «x»". È l'**unica scrittura** nel
+  repository, e la fa il programma `git` (`git switch`, `--track` per i remoti, `-c` per i
+  nuovi; PATH della shell se noto, `GIT_TERMINAL_PROMPT=0`), che rifiuta se si perderebbero
+  modifiche: il suo messaggio va in un modale. I file cambiati arrivano dal watcher (le tab si
+  ricaricano; un documento con modifiche non salvate va in conflitto). Serve git installato.
 - **gix e non git2**: ha tutto quello che serve in lettura (stato, indice, HEAD, esclusioni),
   è Rust puro (niente libgit2 in C da compilare) e non scrive mai nel repository. Feature:
   `status`, `sha1`, `parallel` (niente rete).
@@ -1366,7 +1375,8 @@ Da fare quando serve (non sono stub nel codice):
   Nel confronto non si scrive, non si seleziona e non si cerca; niente barra di scroll
   orizzontale (trackpad, Shift+rotella, ←/→). Un file con modifiche solo in staging non ha
   segni nel gutter. Niente filtri (`working-tree-encoding`, LFS).
-  Su Windows e Linux mai provato.
+  Su Windows e Linux mai provato. Del cambio di branch: niente stash, niente avviso prima per i
+  documenti non salvati (arriva il conflitto dopo), niente eliminazione o rinomina di branch.
 - Le selezioni che si toccano si uniscono: Ctrl+Shift+L su `a` in `aaaa` dà **una**
   selezione `0..4` (VS Code le terrebbe separate).
 - Ctrl+D è sempre esatto (maiuscole, non parola intera); non usa le opzioni della barra.

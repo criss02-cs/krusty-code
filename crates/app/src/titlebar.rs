@@ -164,7 +164,7 @@ impl App {
                 .spacing(1.5 * GRID)
                 .align_y(Alignment::Center),
                 PillTone::Normal,
-                Some(Message::Menu(menu::Msg::Pick(Cmd::ShowChanges))),
+                Some(Message::Menu(menu::Msg::Pick(Cmd::SwitchBranch))),
                 theme,
             )
         });

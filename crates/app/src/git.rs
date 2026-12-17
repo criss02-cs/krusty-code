@@ -3,6 +3,7 @@
 //! calcolate in un thread; il popup di una modifica con "Ripristina"; il
 //! confronto affiancato con l'ultimo commit, aperto dall'elenco dei file.
 
+mod branch;
 mod log;
 mod past;
 
@@ -68,6 +69,10 @@ pub enum Msg {
     Past(Oid, usize, Option<PastDiff>),
     /// From the comparison of a commit to the file of today.
     OpenFile(PathBuf),
+    /// The branches, for the list (None: the reading failed).
+    Branches(Option<Box<Result<Option<editor_git::Branches>, String>>>),
+    /// `git switch` ended: the name of the branch, or what git said.
+    Switched(Option<Result<String, String>>),
 }
 
 /// None: no highlighting for this language.
@@ -607,6 +612,8 @@ impl App {
             Msg::OpenPast(oid, index) => return self.open_past(oid, index),
             Msg::Past(oid, index, diff) => self.past_read((oid, index), diff),
             Msg::OpenFile(path) => return self.open_from_past(path),
+            Msg::Branches(result) => return self.branches_read(result),
+            Msg::Switched(result) => self.switched(result),
         }
         Task::none()
     }
@@ -992,6 +999,51 @@ mod tests {
     fn click_mark(ui: &mut Ui, line: f32) {
         let (x, top, height) = ui.mark_position();
         ui.click(x, top + line * height);
+    }
+
+    #[test]
+    fn the_branch_list_switches_and_creates() {
+        let dir = TempDir::new("git-switch");
+        let a = dir.write("a.txt", "main\n");
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "x"]);
+        git(&dir, &["checkout", "-q", "-b", "altro"]);
+        dir.write("a.txt", "altro\n");
+        git(&dir, &["commit", "-q", "-am", "y"]);
+        git(&dir, &["checkout", "-q", "main"]);
+        let mut ws = Workspace::new(&dir.0);
+        ws.open(&a).unwrap();
+        let mut ui = Ui::new(ws);
+        ui.wait("branch", |app| app.git.branch().is_some());
+
+        let run = |cmd| Message::Status(crate::status_bar::Msg::Run(cmd));
+        let notice = |what: &'static str| move |app: &App| app.notice.as_deref() == Some(what);
+        ui.send(run(crate::commands::Cmd::SwitchBranch));
+        ui.wait("elenco", |app| app.omnibar.is_some());
+        // `altro` is selected, after the current one.
+        ui.key(Named::Enter, Modifiers::empty());
+        ui.wait("cambio", notice("Branch: altro"));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "altro\n");
+        // The watcher (not running in tests) reloads the tab.
+        ui.send(Message::Fs(vec![FsEvent::Changed(a.clone()), FsEvent::Git]));
+        assert_eq!(ui.app.doc().rope().to_string(), "altro\n");
+
+        ui.send(run(crate::commands::Cmd::SwitchBranch));
+        ui.wait("elenco", |app| app.omnibar.is_some());
+        ui.type_text("nuovo");
+        ui.key(Named::Enter, Modifiers::empty());
+        ui.wait("nuovo", notice("Branch: nuovo"));
+
+        // Git refuses: its words in a modal.
+        dir.write("a.txt", "non salvato su disco\n");
+        ui.send(run(crate::commands::Cmd::SwitchBranch));
+        ui.wait("elenco", |app| app.omnibar.is_some());
+        ui.type_text("main");
+        ui.key(Named::Enter, Modifiers::empty());
+        ui.wait("errore", |app| {
+            matches!(app.modal, Some(crate::modal::Modal::Error { .. }))
+        });
     }
 
     #[test]

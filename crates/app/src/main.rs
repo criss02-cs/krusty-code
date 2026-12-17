@@ -918,6 +918,7 @@ impl App {
         match cmd {
             Cmd::ToggleTerminal => self.toggle_terminal(),
             Cmd::Problems => self.toggle_problems(),
+            Cmd::SwitchBranch => self.open_branches(),
             Cmd::NewTerminal => self.new_terminal(),
             Cmd::TerminalCopy => {
                 self.terminal_copy();

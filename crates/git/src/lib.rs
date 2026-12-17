@@ -1,10 +1,12 @@
-//! Git in sola lettura, con `gix`: branch, stato dei file, testo di
-//! riferimento di un file e differenze con quello in memoria. Nessuna
+//! Git con `gix`, in sola lettura: branch, stato dei file, testo di
+//! riferimento di un file e differenze con quello in memoria. L'unica
+//! scrittura, il cambio di branch, la fa il programma `git` (`branch.rs`). Nessuna
 //! dipendenza di UI. Ogni funzione apre il repository da sé e può essere
 //! lenta: va chiamata da un thread.
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+mod branch;
 mod commit;
 mod diff;
 mod log;
@@ -18,6 +20,7 @@ use gix::status::index_worktree::iter::Summary;
 use gix::status::tree_index::TrackRenames;
 use gix::status::{Item, UntrackedFiles};
 
+pub use branch::{Branches, Switch, switch};
 pub use commit::{CommitFile, CommitFiles};
 pub use diff::{Hunk, Kind, Revert, hunks, revert};
 pub use log::{Commit, Graph, Log, RefKind};

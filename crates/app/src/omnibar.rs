@@ -96,6 +96,8 @@ pub enum Target {
     Place(DocId, usize),
     Jump(Jump),
     Theme(String),
+    /// None: the current one.
+    Branch(Option<editor_git::Switch>),
 }
 
 #[derive(Debug, Clone)]
@@ -156,6 +158,8 @@ struct Fixed {
     items: Vec<Item>,
     /// For the themes: the one in use before (Esc goes back to it).
     previous_theme: Option<String>,
+    /// For the branches: a name that is not in the list makes a new one.
+    new_branch: bool,
 }
 
 pub struct Omnibar {
@@ -406,7 +410,20 @@ impl Omnibar {
             };
             Some((score, row))
         });
-        best_first(rows.collect())
+        let mut rows = best_first(rows.collect());
+        let name = self.query.trim();
+        if fixed.new_branch && !name.is_empty() && !fixed.items.iter().any(|i| i.title == name) {
+            rows.push(Row {
+                heading: None,
+                mark: Mark::None,
+                title: format!("Crea il branch «{name}»"),
+                hits: Vec::new(),
+                detail: "dal commit attuale".to_owned(),
+                keys: String::new(),
+                target: Target::Branch(Some(editor_git::Switch::New(name.to_owned()))),
+            });
+        }
+        rows
     }
 
     fn view(&self, theme: &AppTheme) -> Element<'_, Msg> {
@@ -487,11 +504,16 @@ impl Omnibar {
         };
         let footer = row![
             hint(vec![key(Icon::ArrowUp), key(Icon::ArrowDown)], "naviga"),
-            hint(vec![key(Icon::Enter)], "apri"),
-            (self.scope != Scope::Commands && !self.is_themes()).then(|| hint(
-                vec![ui::kbd(primary, theme), key(Icon::Enter)],
-                "apri a lato"
-            )),
+            hint(
+                vec![key(Icon::Enter)],
+                if self.is_branches() { "cambia" } else { "apri" }
+            ),
+            (self.scope != Scope::Commands && !self.is_themes() && !self.is_branches()).then(
+                || hint(
+                    vec![ui::kbd(primary, theme), key(Icon::Enter)],
+                    "apri a lato"
+                )
+            ),
             space::horizontal(),
             (!is_list).then(|| hint(vec![ui::kbd("Tab", theme)], "cambia ambito")),
         ]
@@ -567,6 +589,10 @@ impl Omnibar {
     fn is_themes(&self) -> bool {
         let previous = self.fixed.as_ref().and_then(|f| f.previous_theme.as_ref());
         previous.is_some()
+    }
+
+    fn is_branches(&self) -> bool {
+        self.fixed.as_ref().is_some_and(|f| f.new_branch)
     }
 
     #[cfg(test)]
@@ -664,6 +690,7 @@ impl App {
             placeholder: "Tema…".to_owned(),
             items: items.collect(),
             previous_theme: Some(current),
+            new_branch: false,
         };
         self.open_list(fixed, selected.unwrap_or(0))
     }
@@ -674,8 +701,22 @@ impl App {
             placeholder: title,
             items,
             previous_theme: None,
+            new_branch: false,
         };
         self.open_list(fixed, 0)
+    }
+
+    /// The branches; a name typed that is not there makes a new one.
+    pub(crate) fn open_branch_list(&mut self, items: Vec<Item>) -> Task<Message> {
+        let fixed = Fixed {
+            placeholder: "Branch… (un nome nuovo lo crea)".to_owned(),
+            items,
+            previous_theme: None,
+            new_branch: true,
+        };
+        // The current one is first: the next is where one goes.
+        let selected = usize::from(fixed.items.len() > 1);
+        self.open_list(fixed, selected)
     }
 
     fn open_list(&mut self, fixed: Fixed, selected: usize) -> Task<Message> {
@@ -902,6 +943,11 @@ impl App {
             return self.terminals.take_back();
         }
         let close = self.close_omnibar_silently();
+        if let Target::Branch(to) = target {
+            let focus = self.terminals.take_back();
+            let switch = to.map_or_else(Task::none, |to| self.switch_branch(to));
+            return Task::batch([close, focus, switch]);
+        }
         if let Target::Cmd(cmd) = target {
             let focus = self.terminals.take_back();
             return Task::batch([close, focus, self.run(cmd)]);
@@ -914,7 +960,7 @@ impl App {
                 self.ws.activate(doc);
                 self.go_to(pos)
             }
-            Target::Cmd(_) | Target::Theme(_) => Task::none(),
+            Target::Cmd(_) | Target::Theme(_) | Target::Branch(_) => Task::none(),
         };
         // The new pane was born with the tab of the old one.
         if let Some(Some(doc)) = shown
