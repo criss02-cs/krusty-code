@@ -1,0 +1,107 @@
+# Release: a ogni tag `v*` (es. `v0.2.0`) compila per macOS (Apple Silicon e Intel) e
+# Windows e pubblica una release di GitHub con i file da scaricare e le note generate dai
+# commit. Il tag deve coincidere con `version` del Cargo.toml del workspace.
+# Si può lanciare anche a mano (Actions → Release → Run workflow): compila e lascia i file
+# negli artifact del run, senza pubblicare niente.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Versione
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Il tag coincide con la versione del Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::il tag è $GITHUB_REF_NAME ma Cargo.toml dice $version"
+            exit 1
+          fi
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    needs: check
+    # Apple Silicon; Intel si compila qui con --target (i runner Intel sono stati ritirati).
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: cargo-bundle
+        run: cargo install cargo-bundle --locked
+      - name: Compila e crea l'app
+        run: cargo bundle --release -p editor --target ${{ matrix.target }}
+      - name: Pacchetti
+        run: |
+          bundle="target/${{ matrix.target }}/release/bundle"
+          name="KrustyCode-${GITHUB_REF_NAME}-macos-${{ matrix.arch }}"
+          mkdir dist
+          ditto -c -k --keepParent "$bundle/osx/Krusty Code.app" "dist/$name.zip"
+          cp "$bundle/dmg/Krusty Code.dmg" "dist/$name.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*
+
+  windows:
+    name: Windows x64
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compila
+        run: cargo build --release -p editor
+      - name: Pacchetto
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Compress-Archive -Path target/release/krustycode.exe `
+            -DestinationPath "dist/KrustyCode-$env:GITHUB_REF_NAME-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/*
+
+  release:
+    name: Pubblica
+    needs: [macos, windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Krusty Code ${{ github.ref_name }}
+          generate_release_notes: true
+          files: dist/*

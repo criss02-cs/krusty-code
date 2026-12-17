@@ -27,7 +27,7 @@ piccolo Zed/Lapce). Si lavora per milestone.
   albero e tab, branch). Commit, push, staging e blame: fuori perimetro, c'è il terminale.
 - **M6 (in corso, branch `m6-solidita`):** solidità, nessuna funzione nuova. Fatto: audit
   (`docs/audit.md`) e correzioni A1–A6, B1–B6, C1, C2; hot exit, backup e recupero dei
-  crash; prestazioni (vedi Prestazioni); log (vedi Log). Da fare: pacchetti e CI.
+  crash; prestazioni (vedi Prestazioni); log (vedi Log). Da fare: CI dei test, firma e installer (la release c'è, vedi Comandi).
 - **Restyling (fatto, branch `restyling-carapace`):** nuovo aspetto "Carapace" (vedi Aspetto):
   finestra senza decorazioni, pannelli a gusci, struttura del file, breadcrumb, omnibar (Ctrl+Shift+K).
 - Da fare: code action, semantic tokens, inlay hint, debug (DAP).
@@ -46,6 +46,13 @@ cargo fmt --all
 $env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # log LSP con il traffico, in un file a scelta
 ```
 
+- **Release**: alzare `version` nel `Cargo.toml` del workspace, commit, poi
+  `git tag -a vX.Y.Z -m "Krusty Code X.Y.Z"` e `git push origin main --tags`. Il workflow
+  `.github/workflows/release.yml` controlla che tag e versione coincidano, compila macOS
+  arm64 e x86_64 (`cargo bundle`, `--target` sullo stesso runner: zip dell'`.app` e `.dmg`)
+  e Windows x64 (zip dell'exe), poi pubblica la release con le note generate dai commit.
+  Lanciato a mano (Run workflow) lascia solo gli artifact. App non firmate: Gatekeeper e
+  SmartScreen avvisano. Linux non è compreso (mai provato).
 - `cargo test`/`cargo clippy` **non** aggiornano `target\debug\krustycode.exe`: prima di
   provare l'app a mano serve `cargo build -p editor` (o `cargo run`).
 - Su Windows un `krustycode.exe` in esecuzione blocca la ricompilazione di quel profilo
