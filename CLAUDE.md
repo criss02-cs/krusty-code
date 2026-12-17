@@ -701,7 +701,9 @@ iced non permette.
   lascerebbe fessure. Lo shaping è in cache per testo e stile, il colore no.
 - La shell parte quando il widget ha detto quante celle ci stanno (`TermEvent::Resize`):
   ridimensionata appena partita ridisegnerebbe il prompt. Senza `[terminal] shell` è quella
-  di sistema come shell di login. La cartella è la radice del workspace.
+  di sistema come shell di login. La cartella è la radice del workspace (senza cartella, la home).
+  "Apri cartella" (su un'altra cartella) chiude le shell della vecchia, anche con un programma in
+  esecuzione e senza chiedere, e se il pannello è visibile ne apre una nella nuova.
 - **Tasti**: con il focus il widget cattura tutto, tranne i comandi di `[terminal] app_keys`
   (id del registro) e quelli di ambito `Scope::Terminal` (Ctrl+Shift+C/V, su macOS anche
   Cmd+C/V). `App::update` ignora i `Key` catturati mentre il terminale ha il focus. Su
@@ -1347,7 +1349,7 @@ Da fare quando serve (non sono stub nel codice):
 - Terminale: nessuna conferma chiudendo una tab o l'app con un programma in esecuzione;
   niente link cliccabili, ricerca nella cronologia, doppie linee (`═`) senza fessure,
   protocollo di tastiera kitty, immagini; le tab non scorrono se sono troppe. Su Windows
-  (ConPTY) e Linux mai provato. I terminali aperti non cambiano cartella con "Apri cartella".
+  (ConPTY) e Linux mai provato.
 - Git: stato e branch solo del repository che contiene la cartella aperta (non di quelli in
   sottocartelle); senza cartella, o per file di altri repository, la base si legge
   all'apertura e non segue i commit. I colori dei file seguono il disco, non le modifiche non salvate.

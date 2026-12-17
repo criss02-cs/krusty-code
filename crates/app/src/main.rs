@@ -579,6 +579,8 @@ impl App {
                     self.omnibar = None;
                     if !same {
                         self.session_folder_changed();
+                        let terminals = self.terminals_folder_changed();
+                        return Task::batch([terminals, operation::focus(widget::EDITOR_ID)]);
                     }
                 }
                 operation::focus(widget::EDITOR_ID)

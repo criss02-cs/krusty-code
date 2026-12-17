@@ -225,6 +225,22 @@ impl App {
         operation::focus(TERMINAL_ID)
     }
 
+    /// Another folder: the shells of the old one close (their programs get
+    /// the hangup) and, if the panel is shown, one starts in the new folder.
+    pub(crate) fn terminals_folder_changed(&mut self) -> Task<Message> {
+        let t = &mut self.terminals;
+        if t.tabs.is_empty() {
+            return Task::none();
+        }
+        t.tabs.clear();
+        t.active = 0;
+        if !t.visible {
+            return Task::none();
+        }
+        t.starting = true;
+        self.start_terminal()
+    }
+
     pub(crate) fn new_terminal(&mut self) -> Task<Message> {
         self.terminals.visible = true;
         self.terminals.starting = true;
@@ -585,6 +601,26 @@ mod tests {
         t.tabs
             .get(t.active)
             .map_or_else(String::new, |t| t.frame.text())
+    }
+
+    /// "Apri cartella": the shell of the old folder closes and a new one
+    /// starts in the new folder.
+    #[test]
+    fn another_folder_restarts_the_shell_there() {
+        let dir = TempDir::new("term-folder");
+        let mut ui = open(&dir, "pwd; sleep 1000");
+        let root = dir.0.file_name().unwrap().to_string_lossy().into_owned();
+        // The path can wrap.
+        let shown = |app: &App, what: &str| screen(app).replace('\n', "").contains(what);
+        wait(&mut ui, "cartella", |app| shown(app, &root));
+        let other = dir.0.join("altra");
+        std::fs::create_dir(&other).unwrap();
+        ui.send(Message::FolderPicked(Some(other)));
+        wait(&mut ui, "cartella nuova", |app| {
+            shown(app, &format!("{root}/altra"))
+        });
+        assert_eq!(ui.app.terminals.tabs.len(), 1);
+        assert!(ui.app.terminals.visible);
     }
 
     #[test]
