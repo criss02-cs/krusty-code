@@ -16,7 +16,7 @@ use editor_lsp::lsp_types::{
     TextDocumentIdentifier,
 };
 use editor_lsp::position::from_lsp;
-use iced::widget::{Column, Id, Row, column, container, operation, row, scrollable};
+use iced::widget::{Column, Id, Row, column, container, operation, row, scrollable, space};
 use iced::{Alignment, Color, Element, Length, Padding, Task};
 
 use crate::theme::{AppTheme, color};
@@ -29,6 +29,8 @@ const SCROLL_ID: Id = Id::new("outline");
 const HEIGHT: f32 = 8.5 * ui::ROW;
 /// Symbols kept, at most.
 const MAX: usize = 5000;
+/// Rows built above and below the visible ones.
+const MARGIN: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -146,6 +148,8 @@ pub enum Msg {
     Jump(usize),
     /// A folder or the file, in the breadcrumb.
     Reveal(PaneId, PathBuf),
+    /// The list moved: its top, in pixels.
+    Scrolled(f32),
 }
 
 #[derive(Default)]
@@ -155,6 +159,8 @@ pub struct Outline {
     asked: Option<Key>,
     /// The symbol of the cursor last scrolled to.
     shown: Option<usize>,
+    /// Where the list is scrolled to: only the rows around are built.
+    top: f32,
 }
 
 impl Outline {
@@ -244,13 +250,26 @@ impl App {
     /// After every message: asks for the symbols if something changed.
     pub(crate) fn sync_outline(&mut self) -> Task<Message> {
         let key = self.outline_key();
-        if self.outline.doc != Some(key.doc) {
+        let other = self.outline.doc != Some(key.doc);
+        if other {
             self.outline = Outline {
                 doc: Some(key.doc),
                 ..Outline::default()
             };
         }
-        let scroll = self.scroll_outline();
+        // Another document: its list starts from the top.
+        let top = if other {
+            operation::scroll_to(
+                SCROLL_ID,
+                scrollable::AbsoluteOffset {
+                    x: None,
+                    y: Some(0.0),
+                },
+            )
+        } else {
+            Task::none()
+        };
+        let scroll = Task::batch([top, self.scroll_outline()]);
         if self.outline.asked == Some(key) || !(key.server || key.parsed) {
             return scroll;
         }
@@ -347,6 +366,7 @@ impl App {
                 self.outline.symbols = symbols;
             }
             Msg::Jump(at) => return self.go_to(at),
+            Msg::Scrolled(top) => self.outline.top = top,
             Msg::Reveal(pane, path) => {
                 self.focus_pane(pane);
                 self.sidebar.reveal(&path);
@@ -367,6 +387,7 @@ impl App {
             return Task::none();
         };
         let y = (i as f32 * ui::ROW - HEIGHT / 2.0).max(0.0);
+        self.outline.top = y;
         operation::scroll_to(
             SCROLL_ID,
             scrollable::AbsoluteOffset {
@@ -384,7 +405,14 @@ impl App {
             return None;
         }
         let current = self.outline.around(self.primary().head).last().copied();
-        let rows = symbols.iter().enumerate().map(|(i, s)| {
+        // Thousands of rows cost several ms per frame: only the visible ones,
+        // with a margin, between two spaces as tall as the others.
+        let first = ((self.outline.top / ui::ROW) as usize)
+            .saturating_sub(MARGIN)
+            .min(symbols.len());
+        let last = (first + (HEIGHT / ui::ROW) as usize + 2 * MARGIN).min(symbols.len());
+        let gap = |rows: usize| space().height(rows as f32 * ui::ROW).into();
+        let shown = symbols[first..last].iter().zip(first..).map(|(s, i)| {
             let state = if current == Some(i) {
                 RowState::Selected
             } else {
@@ -401,8 +429,12 @@ impl App {
                 .on_press(Message::Outline(Msg::Jump(s.at)))
                 .into()
         });
+        let rows = std::iter::once(gap(first))
+            .chain(shown)
+            .chain(std::iter::once(gap(symbols.len() - last)));
         let list = scrollable(Column::with_children(rows).padding([0.0, 1.5 * GRID]))
             .id(SCROLL_ID)
+            .on_scroll(|v| Message::Outline(Msg::Scrolled(v.absolute_offset().y)))
             .style(ui::scroll_style(theme.ui))
             .width(Length::Fill);
         let title = container(ui::caption("Struttura", theme))

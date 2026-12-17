@@ -479,7 +479,8 @@ su macOS la finestra resta "titled" ma con barra trasparente e pulsanti nativi n
 winit non ridimensiona quelle senza bordi. Il menu File si apre dal logo.
 
 Struttura (`outline.rs`): `documentSymbol` del server, altrimenti la query di tree-sitter; i simboli
-seguono le modifiche fino alla risposta dopo. Barra laterale STRUTTURA e breadcrumb. Messaggi delle
+seguono le modifiche fino alla risposta dopo. L'elenco costruisce solo le righe visibili (`Outline::top`,
+aggiornato da `on_scroll`): con migliaia di simboli costava ~6 ms per frame. Barra laterale STRUTTURA e breadcrumb. Messaggi delle
 diagnostiche a fine riga: `[editor] inline_diagnostics`.
 
 ## Temi (`config/src/theme.rs`, `app/src/theme.rs`)
@@ -530,6 +531,10 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
   dell'albero) → `run` in un thread → `finish_job`, che applica al nuovo albero le
   modifiche arrivate nel frattempo e, se ce n'erano, lascia `needs_parse()`. Al più
   un job per documento.
+- Un parse interrotto dal budget va seguito da `Parser::reset`: altrimenti il parse dopo
+  **riprende** quello vecchio (sul testo di allora) invece di essere incrementale, e
+  sfora il budget a sua volta. Senza, dopo l'apertura ogni tasto faceva un parse completo
+  in un thread (~10 ms di CPU su 1500 righe).
 - L'albero sostituito si libera in un thread (`discard`): farlo sul thread della UI costava
   20 ms per parse su 100.000 righe, oltre 100 su 50 MB.
 - Tempi (12.000 righe di Rust, release; in debug sono simili perché le dipendenze

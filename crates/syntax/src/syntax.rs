@@ -149,7 +149,13 @@ impl Syntax {
                 self.generation += 1;
                 true
             }
-            None => false,
+            None => {
+                // Otherwise the next parse resumes this one, from where it
+                // stopped and on the old text: every later parse ran out of
+                // the budget too.
+                self.parser.reset();
+                false
+            }
         }
     }
 

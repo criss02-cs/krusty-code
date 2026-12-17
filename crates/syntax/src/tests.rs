@@ -304,6 +304,30 @@ fn budget_gives_up_and_keeps_the_old_tree() {
     f.check();
 }
 
+/// After a parse that gave up the next one starts again: it does not resume
+/// the old one, on a text that has changed since.
+#[test]
+fn a_parse_after_giving_up_starts_over() {
+    let text = "fn f() { let x = [1, 2, 3]; }\n".repeat(2_000);
+    let mut f = Fixture::new("Rust", "");
+    f.run(Command::Paste(text));
+    assert!(
+        !f.syntax
+            .parse(f.doc.rope(), Some(std::time::Duration::ZERO))
+    );
+    let job = f.syntax.start_job(f.doc.rope());
+    f.syntax.finish_job(job.run());
+    f.run(Command::InsertText("x".into()));
+    let started = Instant::now();
+    assert!(f.syntax.parse(f.doc.rope(), None));
+    let incremental = started.elapsed();
+    let started = Instant::now();
+    fresh(f.lang, f.doc.rope());
+    // Resuming, it parsed the whole text again (and slower).
+    assert!(incremental * 4 < started.elapsed(), "{incremental:?}");
+    f.check();
+}
+
 #[test]
 fn matching_brackets() {
     let text = "fn f(x: [u8; 2]) { g(\"(\", x[0]); }\n";
