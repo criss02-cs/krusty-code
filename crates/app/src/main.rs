@@ -973,6 +973,18 @@ impl App {
                 Task::none()
             }
             Cmd::TabClose => self.request_close(vec![(self.ws.pane(), self.ws.active_id())], false),
+            Cmd::TabCloseAll => {
+                // Those without changes close first, then a question for each
+                // of the others.
+                let mut all: Vec<_> = self
+                    .ws
+                    .panes()
+                    .flat_map(|pane| self.ws.tabs(pane).iter().map(move |&id| (pane, id)))
+                    .collect();
+                let ws = &self.ws;
+                all.sort_by_key(|&(_, id)| ws.get(id).is_some_and(|d| d.needs_saving()));
+                self.request_close(all, false)
+            }
             Cmd::SplitRight => self.split(Axis::Vertical),
             Cmd::SplitDown => self.split(Axis::Horizontal),
             Cmd::ToggleSplit => self.toggle_split(),

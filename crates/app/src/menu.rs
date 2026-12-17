@@ -59,6 +59,7 @@ impl Menu {
                 separator(theme),
                 entry("Salva", Cmd::FileSave),
                 entry("Chiudi tab", Cmd::TabClose),
+                entry("Chiudi tutte le tab", Cmd::TabCloseAll),
                 separator(theme),
                 entry("Tutti i comandi…", Cmd::Palette),
                 entry("Impostazioni", Cmd::Settings),
@@ -87,6 +88,7 @@ impl Menu {
                 entry("Formatta", Cmd::Format),
                 separator(theme),
                 entry("Chiudi tab", Cmd::TabClose),
+                entry("Chiudi tutte le tab", Cmd::TabCloseAll),
             ],
         };
         let card = ui::popover(Column::with_children(entries).padding(GRID), theme).width(WIDTH);

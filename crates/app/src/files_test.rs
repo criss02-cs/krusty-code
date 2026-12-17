@@ -137,3 +137,30 @@ fn a_file_that_cannot_be_read_again_is_reported() {
     assert!(ui.app.notice.as_ref().unwrap().starts_with("a.txt"));
     assert_eq!(ui.app.doc().rope().to_string(), "base\n");
 }
+
+#[test]
+fn closing_all_tabs_asks_only_for_the_changed_ones() {
+    let (dir, first, mut ui) = open("close-all", "a.txt", "a\n");
+    let second = dir.write("b.txt", "b\n");
+    let third = dir.write("c.txt", "c\n");
+    ui.app.ws.open(&second).unwrap();
+    ui.type_text("x");
+    // Another pane, with the changed document too.
+    ui.send(Message::Status(crate::status_bar::Msg::Run(
+        crate::commands::Cmd::SplitRight,
+    )));
+    ui.app.ws.open(&third).unwrap();
+    assert_eq!(ui.app.ws.len(), 3);
+    ui.chord("k", MOD);
+    ui.chord("w", MOD);
+    let asked = |ui: &Ui| matches!(&ui.app.modal, Some(Modal::ConfirmClose { name, .. }) if name == "b.txt");
+    assert!(asked(&ui));
+    // The others are already closed.
+    assert_eq!(ui.app.ws.len(), 1);
+    ui.send(Message::Modal(Choice::Discard));
+    assert!(ui.app.modal.is_none());
+    assert_eq!(ui.app.ws.len(), 1);
+    assert!(ui.app.doc().buffer().path().is_none());
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), "b\n");
+    let _ = first;
+}

@@ -10,6 +10,7 @@ pub enum Cmd {
     FileSave,
     FolderOpen,
     TabClose,
+    TabCloseAll,
     TabNext,
     TabPrev,
     Quit,
@@ -194,6 +195,12 @@ pub static COMMANDS: &[Info] = &[
     ),
     app(Cmd::FileSave, "file.save", "File: salva", &["mod+s"]),
     app(Cmd::TabClose, "tab.close", "Tab: chiudi", &["mod+w"]),
+    app(
+        Cmd::TabCloseAll,
+        "tab.close_all",
+        "Tab: chiudi tutte",
+        &["mod+k mod+w"],
+    ),
     // Ctrl also on macOS (Cmd+Tab belongs to the system).
     app(Cmd::TabNext, "tab.next", "Tab: successiva", &["ctrl+tab"]),
     app(

@@ -605,7 +605,9 @@ iced non permette.
   cursore.
 - Chiusura: `App::closing = Closing { queue, exit }`. Per le tab si chiudono in ordine
   quelle senza modifiche e si chiede per la prima modificata: Salva (con Salva con
-  nome se non ha file), Non salvare = chiudi, Annulla = ferma tutto. Chiudendo la
+  nome se non ha file), Non salvare = chiudi, Annulla = ferma tutto. "Chiudi tutte le tab"
+  (Ctrl+K Ctrl+W, anche nei menu) mette in coda le tab di tutti i pannelli, quelle dei documenti
+  modificati per ultime: si chiude tutto il resto e poi si chiede per quelli. Chiudendo la
   **finestra** (`exit_on_close_request(false)` + `CloseRequested` nella
   subscription) si esce senza domande, perché la sessione torna al prossimo avvio (vedi
   Sessione); solo se le copie non si possono scrivere si chiede, e non si chiude niente finché non si è risposto per tutti: Annulla
@@ -1004,7 +1006,7 @@ iced non permette.
   AltGr su Windows (es. `[` = AltGr+è, € = AltGr+E): mai una scorciatoia.
   Ctrl+Alt+↑/↓ sì (non producono testo).
 - Default notevoli: Ctrl+K omnibar, Ctrl+Shift+P/F1 comandi, Ctrl+P file, Ctrl+G riga, Ctrl+K Ctrl+O apri
-  cartella, Ctrl+K Ctrl+I hover, Ctrl+K Ctrl+T tema, Ctrl+, impostazioni,
+  cartella, Ctrl+K Ctrl+W chiudi tutte le tab, Ctrl+K Ctrl+I hover, Ctrl+K Ctrl+T tema, Ctrl+, impostazioni,
   Ctrl+Tab (Ctrl anche su macOS), Ctrl+Space, Ctrl+Shift+Space, Shift+Alt+F,
   F2/F8/F12, Alt+←/→ cronologia (su macOS Ctrl+- / Ctrl+Shift+-), Ctrl+B barra
   laterale, Ctrl+Shift+E esplora file, Ctrl+Shift+F cerca nel progetto.
