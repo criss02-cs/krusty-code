@@ -22,7 +22,23 @@ pub struct LanguageConfig {
     highlights: &'static [&'static str],
     /// The query of the symbols (see `outline.rs`).
     outline: &'static [&'static str],
+    /// A second grammar for the nodes named `INLINE` (Markdown: emphasis,
+    /// code spans and links inside the blocks), with its query.
+    inline: Option<InlineConfig>,
     loaded: OnceLock<Option<Loaded>>,
+}
+
+/// The inline grammar and its highlight query.
+type InlineConfig = (fn() -> Language, &'static str);
+
+/// The nodes of the first grammar that the inline one parses.
+pub(crate) const INLINE: &str = "inline";
+
+/// The inline grammar, ready.
+pub struct Inline {
+    pub language: Language,
+    pub query: Query,
+    pub highlights: Vec<Option<Highlight>>,
 }
 
 /// Grammatica e query pronte all'uso.
@@ -33,6 +49,7 @@ pub struct Loaded {
     /// Per ogni capture della query, l'highlight corrispondente.
     pub highlights: Vec<Option<Highlight>>,
     pub outline: Option<Query>,
+    pub inline: Option<Inline>,
 }
 
 impl LanguageConfig {
@@ -51,8 +68,14 @@ impl LanguageConfig {
             language,
             highlights,
             outline,
+            inline: None,
             loaded: OnceLock::new(),
         }
+    }
+
+    const fn with_inline(mut self, language: fn() -> Language, query: &'static str) -> Self {
+        self.inline = Some((language, query));
+        self
     }
 
     /// Grammar and compiled query; `None` (reported once on stderr) if the
@@ -74,12 +97,31 @@ impl LanguageConfig {
                                 tracing::error!("query dei simboli di {}: {e}", self.name);
                             })
                             .ok();
+                        let inline = self.inline.and_then(|(language, source)| {
+                            let language = language();
+                            let query = Query::new(&language, source)
+                                .inspect_err(|e| {
+                                    tracing::error!("query inline di {}: {e}", self.name);
+                                })
+                                .ok()?;
+                            let highlights = query
+                                .capture_names()
+                                .iter()
+                                .map(|name| Highlight::resolve(name))
+                                .collect();
+                            Some(Inline {
+                                language,
+                                query,
+                                highlights,
+                            })
+                        });
                         Some(Loaded {
                             name: self.name,
                             language,
                             query,
                             highlights,
                             outline,
+                            inline,
                         })
                     }
                     Err(e) => {
@@ -120,8 +162,8 @@ pub static LANGUAGES: [LanguageConfig; 8] = [
         &[tree_sitter_json::HIGHLIGHTS_QUERY],
         &[outline::JSON],
     ),
-    // Only the block grammar: inline elements (emphasis, code spans) need
-    // the inline grammar injected into each paragraph.
+    // The block grammar, and the inline one (emphasis, code spans, links)
+    // in each paragraph.
     LanguageConfig::new(
         "Markdown",
         &["md", "markdown"],
@@ -129,6 +171,10 @@ pub static LANGUAGES: [LanguageConfig; 8] = [
         || tree_sitter_md::LANGUAGE.into(),
         &[tree_sitter_md::HIGHLIGHT_QUERY_BLOCK],
         &[outline::MARKDOWN],
+    )
+    .with_inline(
+        || tree_sitter_md::INLINE_LANGUAGE.into(),
+        tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
     ),
     LanguageConfig::new(
         "Python",

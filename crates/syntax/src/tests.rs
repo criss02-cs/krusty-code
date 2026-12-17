@@ -212,6 +212,38 @@ fn other_languages_reparse_correctly() {
 }
 
 #[test]
+fn markdown_has_inline_colors_and_reparses_them() {
+    let mut f = Fixture::new(
+        "Markdown",
+        "# Titolo\n\nUn *corsivo*, **forte**, `codice` e [link](a.md).\n",
+    );
+    let spans = f.all_spans(&f.syntax);
+    let line = "Un *corsivo*, **forte**, `codice` e [link](a.md).";
+    let at = |needle: &str| -> Vec<&str> {
+        let byte = line.find(needle).unwrap();
+        spans[2]
+            .iter()
+            .filter(|s| s.start <= byte && byte < s.end)
+            .map(|s| s.highlight.name())
+            .collect()
+    };
+    assert_eq!(at("corsivo"), ["text.emphasis"]);
+    assert_eq!(at("forte"), ["text.strong"]);
+    assert_eq!(at("codice"), ["text.literal"]);
+    assert_eq!(at("a.md"), ["text.uri"]);
+    // Typing inside and around the inline parts, like from scratch.
+    let at = f.pos("forte");
+    f.run(Command::SetCursor {
+        pos: at,
+        extend: false,
+    })
+    .run(Command::InsertText("molto *".into()))
+    .check()
+    .run(Command::InsertText("\n\n- `x".into()))
+    .check();
+}
+
+#[test]
 fn interpolated_tree_keeps_highlights_in_place() {
     let mut f = Fixture::new("Rust", RUST);
     let before = f.all_spans(&f.syntax);

@@ -34,6 +34,7 @@ mod outline;
 mod panes;
 mod picker;
 mod popup;
+mod preview;
 mod problems;
 mod project_search;
 mod references;
@@ -156,6 +157,7 @@ struct App {
     watch: watch::Watch,
     project_search: project_search::ProjectSearch,
     terminals: terminal::Terminals,
+    previews: preview::Previews,
     git: git::Git,
     session: session::Session,
     frame_times: frame_times::FrameTimes,
@@ -235,6 +237,7 @@ enum Message {
     ProjectSearch(project_search::Msg),
     Term(terminal::Msg),
     Problems(problems::Msg),
+    Preview(preview::Msg),
     Git(git::Msg),
     /// Changes on disk (file watcher).
     Fs(Vec<editor_project::watcher::FsEvent>),
@@ -312,6 +315,7 @@ impl App {
             watch: watch::Watch::default(),
             project_search: project_search::ProjectSearch::default(),
             terminals: terminal::Terminals::default(),
+            previews: preview::Previews::default(),
             git: git::Git::default(),
             session: session::Session::default(),
             frame_times: frame_times::FrameTimes::default(),
@@ -337,6 +341,7 @@ impl App {
         match message {
             Message::Search(msg) => !matches!(msg, search_bar::Msg::Counted { .. }),
             Message::Omnibar(msg) => msg.is_input(),
+            Message::Preview(msg) => matches!(msg, preview::Msg::Link(_)),
             Message::Edit(..)
             | Message::Pointer(..)
             | Message::Menu(_)
@@ -546,6 +551,7 @@ impl App {
             Message::Git(msg) => self.git_message(msg),
             Message::ProjectSearch(msg) => self.project_search_message(msg),
             Message::Problems(msg) => self.problem_message(msg),
+            Message::Preview(msg) => self.preview_message(msg),
             Message::Fs(events) => {
                 self.fs_events(events);
                 Task::none()
@@ -919,6 +925,7 @@ impl App {
             Cmd::ToggleTerminal => self.toggle_terminal(),
             Cmd::Problems => self.toggle_problems(),
             Cmd::SwitchBranch => self.open_branches(),
+            Cmd::MarkdownPreview => self.toggle_preview(),
             Cmd::NewTerminal => self.new_terminal(),
             Cmd::TerminalCopy => {
                 self.terminal_copy();

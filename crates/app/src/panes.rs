@@ -6,7 +6,7 @@
 use editor_core::{Close, DocId, PaneId};
 use editor_session::Layout;
 use iced::widget::pane_grid::{self, Axis, Configuration, Node, Pane};
-use iced::widget::{column, container, mouse_area, opaque, operation, space, stack};
+use iced::widget::{column, container, mouse_area, opaque, operation, row, space, stack};
 use iced::{Color, Element, Length, Task, mouse};
 
 use crate::search_bar::SearchBar;
@@ -287,10 +287,27 @@ impl App {
             self.ws.active_in(pane).map(|id| self.breadcrumb(pane, id)),
             bar,
             // The rounded corners stay free.
-            container(stack![self.editor(pane, focused), self.compare_view(pane)])
-                .padding(iced::Padding::ZERO.top(ui::GRID).bottom(GAP)),
+            container(row![
+                stack![self.editor(pane, focused), self.compare_view(pane)],
+                self.preview_side(pane),
+            ])
+            .padding(iced::Padding::ZERO.top(ui::GRID).bottom(GAP)),
         ];
         stack![ui::pane(content, &self.theme), layer].into()
+    }
+
+    /// The preview of Markdown, on the right (nothing without one): always a
+    /// child, so the editor keeps its state.
+    fn preview_side(&self, pane: PaneId) -> Element<'_, Message> {
+        let Some(id) = self.previewing(pane) else {
+            return space().width(0).into();
+        };
+        let line = color(self.theme.ui.border);
+        let divider = container(space().width(1).height(Length::Fill))
+            .style(move |_| container::background(line));
+        row![divider, self.preview_view(pane, id)]
+            .width(Length::Fill)
+            .into()
     }
 
     fn editor(&self, pane: PaneId, focused: bool) -> Element<'_, Message> {
@@ -304,9 +321,14 @@ impl App {
         let search = self.search.as_ref().filter(|_| focused);
         // Covered by the comparison, which has the keyboard.
         let comparing = self.comparing(pane).is_some();
-        widget::editor_view(id, doc, pane, &self.theme, move |e| Message::Edit(pane, e))
-            .on_pointer(move |p| Message::Pointer(pane, p))
-            .active(focused && !comparing)
+        let mut view =
+            widget::editor_view(id, doc, pane, &self.theme, move |e| Message::Edit(pane, e))
+                .on_pointer(move |p| Message::Pointer(pane, p));
+        if self.previewing(pane).is_some() {
+            view =
+                view.on_scroll(move |f| Message::Preview(crate::preview::Msg::Scrolled(pane, f)));
+        }
+        view.active(focused && !comparing)
             .link(self.link_range().filter(|_| focused))
             .popups(if focused && !comparing {
                 self.popups()

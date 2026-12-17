@@ -86,6 +86,7 @@ impl Menu {
                 separator(theme),
                 entry("Cerca nel file", Cmd::Find),
                 entry("Formatta", Cmd::Format),
+                entry("Anteprima del Markdown", Cmd::MarkdownPreview),
                 separator(theme),
                 entry("Chiudi tab", Cmd::TabClose),
                 entry("Chiudi tutte le tab", Cmd::TabCloseAll),

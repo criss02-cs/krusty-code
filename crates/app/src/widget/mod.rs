@@ -126,6 +126,8 @@ pub struct EditorView<'a, Message> {
     active: bool,
     on_edit: Box<dyn Fn(Edit) -> Message + 'a>,
     on_pointer: Option<Box<dyn Fn(Pointer) -> Message + 'a>>,
+    /// Told where the view is when it scrolls: the first line over the last.
+    on_scroll: Option<Box<dyn Fn(f32) -> Message + 'a>>,
     /// Popups, each with its own tree: a popup with state (the rename
     /// field) must keep its place in the list while it is open.
     popups: Vec<Popup<'a, Message>>,
@@ -193,6 +195,11 @@ impl<'a, Message> EditorView<'a, Message> {
         self
     }
 
+    pub fn on_scroll(mut self, f: impl Fn(f32) -> Message + 'a) -> Self {
+        self.on_scroll = Some(Box::new(f));
+        self
+    }
+
     pub fn on_pointer(mut self, f: impl Fn(Pointer) -> Message + 'a) -> Self {
         self.on_pointer = Some(Box::new(f));
         self
@@ -251,6 +258,7 @@ pub fn editor_view<'a, Message>(
         theme,
         on_edit: Box::new(on_edit),
         on_pointer: None,
+        on_scroll: None,
         popups: Vec::new(),
         center: 0,
         search: None,
@@ -342,6 +350,8 @@ struct State {
     /// (revision, primary head) last seen: a change means the cursor moved
     /// and the view must follow it.
     last_seen: Option<(u64, usize)>,
+    /// The last fraction given to `on_scroll`.
+    told_scroll: Option<f32>,
     /// Testo in composizione dell'IME (disegnato da iced sopra al cursore).
     preedit: Option<input_method::Preedit>,
     /// Left button held after a click in the editor: moving extends the selection.
@@ -382,6 +392,7 @@ impl Default for State {
             blink_start: now,
             now,
             last_seen: None,
+            told_scroll: None,
             preedit: None,
             is_dragging: false,
             doc_id: None,
@@ -1033,6 +1044,14 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 if let Some(scrolls) = self.scrolls {
                     let line = state.scroll.y / line_height;
                     scrolls.set(self.pane, self.id, (line, state.scroll.x));
+                }
+                if let Some(on_scroll) = &self.on_scroll {
+                    let last = self.doc.rope().len_lines().saturating_sub(1).max(1) as f32;
+                    let fraction = (state.scroll.y / line_height / last).clamp(0.0, 1.0);
+                    if state.told_scroll != Some(fraction) {
+                        state.told_scroll = Some(fraction);
+                        shell.publish(on_scroll(fraction));
+                    }
                 }
                 if state.is_focused && state.is_window_focused {
                     let elapsed = now.saturating_duration_since(state.blink_start).as_millis();

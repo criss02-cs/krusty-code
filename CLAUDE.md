@@ -171,6 +171,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   git/branch.rs   cambio di branch: elenco nell'omnibar, `git switch` in un thread
   watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
   problems.rs     tab "Problemi" del pannello in basso: diagnostiche di tutti i file
+  preview.rs      anteprima del Markdown a lato (Ctrl+K Ctrl+V): blocchi, link, immagini
   project_search.rs  vista "Cerca" della barra laterale: risultati in streaming,
                   anteprima della sostituzione, Sostituisci tutto
   file_tree.rs    barra laterale: albero, splitter, menu contestuale, operazioni
@@ -518,8 +519,12 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
   `fn() -> Language`, query concatenate). Query compilata alla prima apertura
   (`OnceLock`); se non compila, errore su stderr e nessun highlighting.
 - TypeScript/TSX: query di TS **prima** di quelle di JS (e JSX): vince il primo pattern.
-- Markdown: solo la grammatica dei blocchi; enfasi e codice in linea richiedono la
-  grammatica inline iniettata (niente injection nel M3).
+- Markdown: grammatica dei blocchi più quella inline (`LanguageConfig::with_inline`): un
+  secondo albero analizzato solo nei nodi `inline` (`set_included_ranges`) dopo ogni parse
+  del primo, modificato con le stesse `ByteEdit`; i suoi colori vincono su quelli dei
+  blocchi. Corsivo e grassetto sono `text.emphasis` (corsivo nel tema) e `text.strong`
+  (un colore: cosmic-text sceglie il font per parola). Il codice nei blocchi resta senza
+  colori nell'editor (niente injection di altri linguaggi).
 
 ### Parse (`syntax.rs`)
 - Parse dai chunk del rope (`chunk_at_byte`), mai una `String` del file. I predicati
@@ -1015,7 +1020,7 @@ iced non permette.
   AltGr su Windows (es. `[` = AltGr+è, € = AltGr+E): mai una scorciatoia.
   Ctrl+Alt+↑/↓ sì (non producono testo).
 - Default notevoli: Ctrl+K omnibar, Ctrl+Shift+P/F1 comandi, Ctrl+P file, Ctrl+G riga, Ctrl+K Ctrl+O apri
-  cartella, Ctrl+K Ctrl+W chiudi tutte le tab, Ctrl+K Ctrl+I hover, Ctrl+K Ctrl+T tema, Ctrl+, impostazioni,
+  cartella, Ctrl+K Ctrl+W chiudi tutte le tab, Ctrl+K Ctrl+I hover, Ctrl+K Ctrl+T tema, Ctrl+K Ctrl+V anteprima del Markdown, Ctrl+, impostazioni,
   Ctrl+Tab (Ctrl anche su macOS), Ctrl+Space, Ctrl+Shift+Space, Shift+Alt+F,
   F2/F8/F12, Alt+←/→ cronologia (su macOS Ctrl+- / Ctrl+Shift+-), Ctrl+B barra
   laterale, Ctrl+Shift+E esplora file, Ctrl+Shift+F cerca nel progetto.
@@ -1131,6 +1136,16 @@ iced non permette.
   aperti le posizioni mappate sul testo, per gli altri quelle pubblicate (`Diagnostics::files`,
   con l'encoding del server). Click = salto, con la posizione di partenza nella cronologia.
   Niente tastiera, filtri né raggruppamenti chiudibili; al più 1000 righe.
+- **Anteprima del Markdown** (`preview.rs`, Ctrl+K Ctrl+V, "Markdown: anteprima a lato", anche
+  nel menu "⋯"): per pannello (`Previews::shown`), a destra dell'editor dentro il pannello,
+  solo mentre la tab attiva è un file Markdown. `pulldown-cmark` (tabelle, barrato, caselle)
+  → `Block` (titoli, paragrafi, voci con profondità, citazioni, codice colorato con
+  `markdown::highlight`, tabelle, immagini, righe), rifatti per `(revision, generazione del
+  tema)` e disegnati con `rich_text`. Lo scroll segue l'editor **in proporzione**
+  (`EditorView::on_scroll` → `snap_to`), quindi con immagini o blocchi alti è approssimato.
+  Link http/https/mailto col programma del sistema (`open`, `xdg-open`, `rundll32`), gli
+  altri come file relativi al documento nell'editor. Immagini locali con la feature
+  `image` di iced (al più larghe quanto l'anteprima); quelle remote sono il loro testo.
 - Popup (`popup.rs`): overlay di `EditorView` (`Widget::overlay`), sopra la riga se
   c'è spazio, altrimenti sotto; al più 640×360, contenuto tagliato (niente scroll).
   Si apre dopo 500 ms di mouse fermo sul testo (`Pointer::Rest`) o con Ctrl+K Ctrl+I
@@ -1387,7 +1402,10 @@ Da fare quando serve (non sono stub nel codice):
   tasto nella barra costa una scansione completa (23 ms su 100.000 righe).
 - M1–M4 provati a mano su Windows; da M5 lo sviluppo e i test sono su macOS. Linux e cambio
   di DPI non verificati.
-- Highlighting: niente injection (Markdown inline, codice nei blocchi, regex, SQL...),
+- Anteprima del Markdown: niente HTML (resta testo), note a piè di pagina, ancore (`#titolo`
+  non fa niente), immagini remote; non si seleziona né si copia; lo scroll va solo
+  dall'editor all'anteprima.
+- Highlighting: niente injection (codice nei blocchi del Markdown, regex, SQL...),
   nessun highlighting per i documenti inattivi finché non si torna su di loro; righe
   enormi (file minificati) costano: l'array dei colori è per byte delle righe visibili.
 - Il parse in background non è annullabile: su un file enorme il thread lavora fino

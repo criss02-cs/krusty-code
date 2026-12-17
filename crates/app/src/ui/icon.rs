@@ -40,6 +40,7 @@ icons! {
     Error => "circle-x",
     Warning => "warning",
     Info => "info",
+    Checked => "square-check",
     Case => "case-sensitive",
     Word => "whole-word",
     Regex => "regex",

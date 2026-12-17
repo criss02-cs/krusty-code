@@ -4,6 +4,10 @@
 //! sono applicate subito all'albero con `Tree::edit`: finché un nuovo parse
 //! non è pronto si evidenzia quell'albero "interpolato", le cui posizioni sono
 //! già spostate sul testo nuovo.
+//!
+//! Un linguaggio con una grammatica inline (Markdown) ha un secondo albero,
+//! analizzato solo nei nodi `inline` del primo (`set_included_ranges`) dopo
+//! ogni suo parse, e modificato con le stesse modifiche.
 
 use std::cmp::Reverse;
 use std::ops::{ControlFlow, Range};
@@ -14,18 +18,20 @@ use std::time::{Duration, Instant};
 use editor_core::ByteEdit;
 use editor_core::ropey::{Rope, iter::Chunks};
 use tree_sitter::{
-    InputEdit, Node, ParseOptions, Parser, Point, QueryCursor, StreamingIterator, TextProvider,
-    Tree,
+    InputEdit, Node, ParseOptions, Parser, Point, Query, QueryCursor, StreamingIterator,
+    TextProvider, Tree,
 };
 
 use crate::highlight::{Highlight, Span};
-use crate::language::{LanguageConfig, Loaded};
+use crate::language::{INLINE, Inline, LanguageConfig, Loaded};
 
 pub struct Syntax {
     lang: &'static Loaded,
     parser: Parser,
     /// L'ultimo albero, modificato con le modifiche successive al suo parse.
     tree: Option<Tree>,
+    /// The inline grammar's tree, for the same text as `tree`.
+    inline: Option<Tree>,
     /// L'albero non corrisponde al testo: serve un nuovo parse.
     dirty: bool,
     /// Cambia a ogni modifica dell'albero (per le cache dell'highlighting).
@@ -43,11 +49,13 @@ pub struct ParseJob {
     lang: &'static Loaded,
     rope: Rope,
     old_tree: Option<Tree>,
+    old_inline: Option<Tree>,
 }
 
 /// Risultato di [`ParseJob::run`].
 pub struct Parsed {
     tree: Option<Tree>,
+    inline: Option<Tree>,
     pub elapsed: Duration,
 }
 
@@ -66,10 +74,38 @@ fn discard(tree: Tree) {
 
 impl Drop for Syntax {
     fn drop(&mut self) {
-        if let Some(tree) = self.tree.take() {
+        for tree in [self.tree.take(), self.inline.take()].into_iter().flatten() {
             discard(tree);
         }
     }
+}
+
+/// The inline tree of `tree`: its `inline` nodes parsed with the inline
+/// grammar (from `old`, edited like the text). None without such nodes.
+fn parse_inline(inline: &Inline, rope: &Rope, tree: &Tree, old: Option<&Tree>) -> Option<Tree> {
+    let mut ranges = Vec::new();
+    let mut cursor = tree.walk();
+    'walk: loop {
+        let node = cursor.node();
+        if node.kind() == INLINE {
+            ranges.push(node.range());
+        } else if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+    // No ranges would mean the whole text.
+    if ranges.is_empty() {
+        return None;
+    }
+    let mut parser = Parser::new();
+    parser.set_language(&inline.language).ok()?;
+    parser.set_included_ranges(&ranges).ok()?;
+    parse_rope(&mut parser, rope, old, None)
 }
 
 impl Syntax {
@@ -82,6 +118,7 @@ impl Syntax {
             lang,
             parser,
             tree: None,
+            inline: None,
             dirty: true,
             generation: 0,
             in_flight: false,
@@ -122,7 +159,7 @@ impl Syntax {
         }
         for e in edits {
             let edit = input_edit(e);
-            if let Some(tree) = &mut self.tree {
+            for tree in [&mut self.tree, &mut self.inline].into_iter().flatten() {
                 tree.edit(&edit);
             }
             if self.in_flight {
@@ -144,7 +181,10 @@ impl Syntax {
         }
         match parse_rope(&mut self.parser, rope, self.tree.as_ref(), budget) {
             Some(tree) => {
-                self.replace_tree(tree);
+                let inline = self.lang.inline.as_ref();
+                let inline =
+                    inline.and_then(|i| parse_inline(i, rope, &tree, self.inline.as_ref()));
+                self.replace_tree(tree, inline);
                 self.dirty = false;
                 self.generation += 1;
                 true
@@ -168,6 +208,7 @@ impl Syntax {
             lang: self.lang,
             rope: rope.clone(),
             old_tree: self.tree.clone(),
+            old_inline: self.inline.clone(),
         }
     }
 
@@ -180,16 +221,23 @@ impl Syntax {
         let Some(mut tree) = parsed.tree else {
             return;
         };
+        let mut inline = parsed.inline;
         for edit in &edits {
             tree.edit(edit);
+            if let Some(inline) = &mut inline {
+                inline.edit(edit);
+            }
         }
-        self.replace_tree(tree);
+        self.replace_tree(tree, inline);
         self.dirty = edited;
         self.generation += 1;
     }
 
-    fn replace_tree(&mut self, tree: Tree) {
+    fn replace_tree(&mut self, tree: Tree, inline: Option<Tree>) {
         if let Some(old) = self.tree.replace(tree) {
+            discard(old);
+        }
+        if let Some(old) = std::mem::replace(&mut self.inline, inline) {
             discard(old);
         }
     }
@@ -213,25 +261,19 @@ impl Syntax {
         let end = rope.line_to_byte(lines.end);
         // Which highlight covers each byte. Outer nodes are painted first, so
         // inner ones win; for the same node, the earliest pattern wins.
-        let mut captures: Vec<(usize, usize, usize, Highlight)> = Vec::new();
-        let mut cursor = QueryCursor::new();
-        cursor.set_byte_range(start..end);
-        let mut matches = cursor.captures(&self.lang.query, tree.root_node(), RopeText(rope));
-        while let Some((m, i)) = matches.next() {
-            let capture = m.captures()[*i];
-            let Some(Some(h)) = self.lang.highlights.get(capture.index as usize) else {
-                continue;
-            };
-            let r = capture.node.byte_range();
-            captures.push((r.start, r.end, m.pattern_index, *h));
-        }
-        captures.sort_by_key(|&(s, e, pattern, _)| (s, Reverse(e), pattern));
-        captures.dedup_by(|later, earlier| later.0 == earlier.0 && later.1 == earlier.1);
-
         let mut paint: Vec<Option<Highlight>> = vec![None; end - start];
-        for (s, e, _, h) in captures {
-            let (s, e) = (s.clamp(start, end), e.clamp(start, end));
-            paint[s - start..e - start].fill(Some(h));
+        let (query, highlights) = (&self.lang.query, &self.lang.highlights);
+        paint_captures(&mut paint, start..end, rope, tree, query, highlights);
+        // The inline tree is inside the blocks: it wins.
+        if let (Some(tree), Some(inline)) = (&self.inline, &self.lang.inline) {
+            paint_captures(
+                &mut paint,
+                start..end,
+                rope,
+                tree,
+                &inline.query,
+                &inline.highlights,
+            );
         }
 
         lines
@@ -292,8 +334,15 @@ impl ParseJob {
             .set_language(&self.lang.language)
             .ok()
             .and_then(|()| parse_rope(&mut parser, &self.rope, self.old_tree.as_ref(), None));
+        let inline = match (&tree, &self.lang.inline) {
+            (Some(tree), Some(inline)) => {
+                parse_inline(inline, &self.rope, tree, self.old_inline.as_ref())
+            }
+            _ => None,
+        };
         Parsed {
             tree,
+            inline,
             elapsed: started.elapsed(),
         }
     }
@@ -320,6 +369,38 @@ fn parse_rope(
     };
     let options = ParseOptions::new().progress_callback(&mut give_up);
     parser.parse_with_options(&mut read, old_tree, Some(options))
+}
+
+/// Paints the captures of `query` over `range` (bytes) on `paint`. Outer
+/// nodes are painted first, so inner ones win; for the same node, the
+/// earliest pattern wins.
+fn paint_captures(
+    paint: &mut [Option<Highlight>],
+    range: Range<usize>,
+    rope: &Rope,
+    tree: &Tree,
+    query: &Query,
+    highlights: &[Option<Highlight>],
+) {
+    let (start, end) = (range.start, range.end);
+    let mut captures: Vec<(usize, usize, usize, Highlight)> = Vec::new();
+    let mut cursor = QueryCursor::new();
+    cursor.set_byte_range(range);
+    let mut matches = cursor.captures(query, tree.root_node(), RopeText(rope));
+    while let Some((m, i)) = matches.next() {
+        let capture = m.captures()[*i];
+        let Some(Some(h)) = highlights.get(capture.index as usize) else {
+            continue;
+        };
+        let r = capture.node.byte_range();
+        captures.push((r.start, r.end, m.pattern_index, *h));
+    }
+    captures.sort_by_key(|&(s, e, pattern, _)| (s, Reverse(e), pattern));
+    captures.dedup_by(|later, earlier| later.0 == earlier.0 && later.1 == earlier.1);
+    for (s, e, _, h) in captures {
+        let (s, e) = (s.clamp(start, end), e.clamp(start, end));
+        paint[s - start..e - start].fill(Some(h));
+    }
 }
 
 fn input_edit(e: &ByteEdit) -> InputEdit {

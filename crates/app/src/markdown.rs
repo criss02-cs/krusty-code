@@ -167,7 +167,7 @@ pub fn parse(markdown: &str, theme: &SyntaxTheme) -> Vec<Block> {
 
 /// The lines of a code block, colored if `lang` is a known language
 /// (by name, like `rust`, or by extension, like `rs`).
-fn highlight(code: &str, lang: &str, theme: &SyntaxTheme) -> Vec<CodeLine> {
+pub(crate) fn highlight(code: &str, lang: &str, theme: &SyntaxTheme) -> Vec<CodeLine> {
     let code = code.strip_suffix('\n').unwrap_or(code);
     let config = language::by_name(lang)
         .or_else(|| language::for_path(Path::new(&format!("x.{lang}"))))
