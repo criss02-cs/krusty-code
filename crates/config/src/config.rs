@@ -132,9 +132,15 @@ const APP_KEYS: &[&str] = if cfg!(target_os = "macos") {
         "omnibar.open",
         "file.quick_open",
         "palette.open",
+        "settings.open",
     ]
 } else {
-    &["terminal.toggle", "file.quick_open", "palette.open"]
+    &[
+        "terminal.toggle",
+        "file.quick_open",
+        "palette.open",
+        "settings.open",
+    ]
 };
 
 impl Default for Terminal {

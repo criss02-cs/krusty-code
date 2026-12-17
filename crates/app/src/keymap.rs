@@ -548,6 +548,21 @@ mod tests {
         assert_eq!(km.resolve(None, o), Resolved::Run(Cmd::FileOpen));
     }
 
+    /// Ctrl+, (Cmd+, on macOS) opens the settings, from the terminal too.
+    #[test]
+    fn settings_have_a_shortcut() {
+        let km = keymap();
+        let comma = chord(&ch(","), NO_CODE, Modifiers::COMMAND).unwrap();
+        assert_eq!(km.resolve(None, comma), Resolved::Run(Cmd::Settings));
+        let config = editor_config::Terminal::default();
+        let app_keys: Vec<Cmd> = config
+            .app_keys
+            .iter()
+            .filter_map(|id| crate::commands::by_id(id).map(|i| i.cmd))
+            .collect();
+        assert_eq!(km.terminal_command(&comma, &app_keys), Some(Cmd::Settings));
+    }
+
     #[test]
     fn fixed_keys() {
         assert_eq!(fixed(&named(Named::Escape), NONE), Some(Global::Escape));

@@ -705,7 +705,7 @@ iced non permette.
   "Apri cartella" (su un'altra cartella) chiude le shell della vecchia, anche con un programma in
   esecuzione e senza chiedere, e se il pannello è visibile ne apre una nella nuova.
 - **Tasti**: con il focus il widget cattura tutto, tranne i comandi di `[terminal] app_keys`
-  (id del registro) e quelli di ambito `Scope::Terminal` (Ctrl+Shift+C/V, su macOS anche
+  (id del registro; di default terminale, omnibar su macOS, file, comandi e impostazioni) e quelli di ambito `Scope::Terminal` (Ctrl+Shift+C/V, su macOS anche
   Cmd+C/V). `App::update` ignora i `Key` catturati mentre il terminale ha il focus. Su
   macOS Option scrive i caratteri del layout (`[`, `{`, `@`), non è Meta; Option+←/→ sono
   Esc b / Esc f.
