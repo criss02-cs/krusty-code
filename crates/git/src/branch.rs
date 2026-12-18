@@ -4,7 +4,6 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
-use std::process::Command;
 
 use crate::discover;
 
@@ -88,41 +87,15 @@ pub fn switch(folder: &Path, to: &Switch, path: Option<&OsStr>) -> Result<(), St
     if name.is_empty() || name.starts_with('-') {
         return Err(format!("Nome di branch non valido: «{name}»"));
     }
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(folder)
-        .args(args)
-        .arg(name)
-        // Never a question on a terminal that is not there.
-        .env("GIT_TERMINAL_PROMPT", "0");
-    if let Some(path) = path {
-        command.env("PATH", path);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // No console window.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let output = command
-        .output()
-        .map_err(|e| format!("Impossibile eseguire git: {e}"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let text = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    Err(if text.is_empty() {
-        format!("git switch è finito con {}", output.status)
-    } else {
-        text
-    })
+    let mut args = args.to_vec();
+    args.push(name);
+    crate::remote::ok("git switch", crate::remote::run(folder, &args, path)?).map(drop)
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::process::Command;
 
     use super::*;
 

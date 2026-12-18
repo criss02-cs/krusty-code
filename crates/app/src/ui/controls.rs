@@ -120,7 +120,10 @@ pub fn action<'a, M: Clone + 'a>(
                 _ => ui.popup_border,
             });
             if status == button::Status::Disabled {
-                style.text_color = color(ui.muted);
+                // Not orange: it cannot be pressed.
+                style = plain(Some(ui.tab_active), ui.muted, RADIUS);
+                style.border.width = 1.0;
+                style.border.color = color(ui.popup_border);
             }
             style
         })

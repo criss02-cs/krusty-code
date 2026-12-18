@@ -24,7 +24,8 @@ piccolo Zed/Lapce). Si lavora per milestone.
   sostituzione nel progetto (Ctrl+Shift+F).
 - **M5b (fatto):** split (pannelli annidati con le loro tab, stesso documento in più
   viste), terminale integrato, git (modifiche nel gutter con "Ripristina", colori di
-  albero e tab, branch). Commit, push, staging e blame: fuori perimetro, c'è il terminale.
+  albero e tab, branch). Staging per file e blame: fuori perimetro, c'è il terminale
+  (commit, push e pull sono arrivati dopo, vedi Git).
 - **M6 (in corso, branch `m6-solidita`):** solidità, nessuna funzione nuova. Fatto: audit
   (`docs/audit.md`) e correzioni A1–A6, B1–B6, C1, C2; hot exit, backup e recupero dei
   crash; prestazioni (vedi Prestazioni); log (vedi Log). Da fare: CI dei test, firma e installer (la release c'è, vedi Comandi).
@@ -140,6 +141,7 @@ crates/git   (editor-git) gix 0.91 (sola lettura), similar; nessuna dipendenza d
   lib.rs          Snapshot (branch, stato dei file), base (testo di riferimento), git_dirs
   diff.rs         Hunk: differenze per righe; revert
   log.rs          Log: ultimi commit con branch, tag e colonne del grafo
+  remote.rs       commit, push, pull e l'esecuzione del programma `git` (anche per switch)
   commit.rs       CommitFiles: file cambiati da un commit e i loro due testi
 crates/session (editor-session) serde_json; nessuna dipendenza di UI
   lib.rs          Session (formato di session.json), Snapshot (sessione + testi)
@@ -179,6 +181,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   git/log.rs      elenco dei commit nella vista GIT, con il grafo e i loro file
   git/past.rs     confronto di un file di un commit con il genitore
   git/branch.rs   cambio di branch: elenco nell'omnibar, `git switch` in un thread
+  git/remote.rs   commit (messaggio e pulsante nella vista GIT), push e pull
   watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
   problems.rs     tab "Problemi" del pannello in basso: diagnostiche di tutti i file
   preview.rs      anteprima del Markdown a lato (Ctrl+K Ctrl+V): blocchi, link, immagini
@@ -776,9 +779,10 @@ iced non permette.
 ### Git (`crates/git`, `git.rs`)
 - **Cambio di branch** (`git/branch.rs`, click sul branch nella barra del titolo o "Git: cambia
   branch"): l'elenco è un `Fixed` dell'omnibar (attuale, locali per data, remoti senza un locale
-  omonimo); un nome che non c'è diventa "Crea il branch «x»". È l'**unica scrittura** nel
-  repository, e la fa il programma `git` (`git switch`, `--track` per i remoti, `-c` per i
-  nuovi; PATH della shell se noto, `GIT_TERMINAL_PROMPT=0`), che rifiuta se si perderebbero
+  omonimo); un nome che non c'è diventa "Crea il branch «x»". Come commit, push e pull (sotto),
+  la scrittura nel repository la fa il programma `git` (`remote::run`: `git switch`, `--track`
+  per i remoti, `-c` per i nuovi; PATH della shell se noto, `GIT_TERMINAL_PROMPT=0`, senza
+  console su Windows), che rifiuta se si perderebbero
   modifiche: il suo messaggio va in un modale. I file cambiati arrivano dal watcher (le tab si
   ricaricano; un documento con modifiche non salvate va in conflitto). Serve git installato.
 - **gix e non git2**: ha tutto quello che serve in lettura (stato, indice, HEAD, esclusioni),
@@ -806,7 +810,18 @@ iced non permette.
 - Vista **GIT** della barra laterale (Ctrl+Shift+G, `view.git`; `Git::view`): i file diversi
   dall'ultimo commit (`Snapshot::changes`; N nuovo, M modificato, E eliminato, ! conflitto),
   il loro numero nell'etichetta. Click = confronto affiancato (un file nuovo si apre e
-  basta). Sola lettura: niente commit né staging.
+  basta).
+- **Commit, push e pull** (`git/remote.rs`, `editor_git::{commit, push, pull}`): in cima alla
+  vista GIT, fuori dalla parte che cambia quando arrivano i commit (lì il campo perdeva il
+  focus), il messaggio (Invio = commit), "Commit" e le frecce ↓ pull e ↑ push; comandi "Git:
+  commit/push/pull" (commit senza messaggio porta il focus nel campo, con un messaggio
+  `FocusMessage` perché il campo esiste solo dopo la vista). Commit come VS Code: con file in
+  staging solo quelli, altrimenti `git add -A` e tutto (file nuovi compresi); entra il testo
+  sul **disco** (la barra di stato dice quanti documenti della cartella non sono salvati).
+  Push: un branch senza upstream riprova con `--set-upstream origin HEAD`. Pull: `git pull`
+  con la configurazione dell'utente (merge o rebase). Uno alla volta (`Git::busy`), in un
+  thread; errore = le parole di git in un modale, poi si rileggono stato e commit. Provati a
+  mano su Windows (comando, Invio, push su un remoto locale).
 - **Commit** (`git/log.rs`), sotto le modifiche (al più 280 px, poi scorrono): quelli del
   branch attuale e del remoto che segue, per data (gli ordinamenti topologici leggono prima
   tutta la storia), 200 alla volta ("Mostra altri"). Letti solo con la vista aperta, di nuovo
@@ -1460,6 +1475,10 @@ Da fare quando serve (non sono stub nel codice):
   segni nel gutter. Niente filtri (`working-tree-encoding`, LFS).
   Su Windows e Linux mai provato. Del cambio di branch: niente stash, niente avviso prima per i
   documenti non salvati (arriva il conflitto dopo), niente eliminazione o rinomina di branch.
+  Del commit: niente staging di singoli file o righe dall'app, niente amend, niente firma
+  interattiva; credenziali solo senza domande (`GIT_TERMINAL_PROMPT=0`: una chiave SSH con
+  passphrase senza agent o HTTPS senza credential manager falliscono con un errore); niente
+  conteggio dei commit da mandare o da prendere sulle frecce.
 - Le selezioni che si toccano si uniscono: Ctrl+Shift+L su `a` in `aaaa` dà **una**
   selezione `0..4` (VS Code le terrebbe separate).
 - Ctrl+D è sempre esatto (maiuscole, non parola intera); non usa le opzioni della barra.

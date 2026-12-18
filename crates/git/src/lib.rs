@@ -10,6 +10,7 @@ mod branch;
 mod commit;
 mod diff;
 mod log;
+mod remote;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -24,6 +25,7 @@ pub use branch::{Branches, Switch, switch};
 pub use commit::{CommitFile, CommitFiles};
 pub use diff::{Hunk, Kind, Revert, hunks, revert};
 pub use log::{Commit, Graph, Log, RefKind};
+pub use remote::{Committed, commit, pull, push};
 
 /// Larger files have no reference text (and so no marks).
 const MAX_BASE: usize = 16 * 1024 * 1024;

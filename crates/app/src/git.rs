@@ -6,6 +6,9 @@
 mod branch;
 mod log;
 mod past;
+mod remote;
+
+pub use remote::Op;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -73,6 +76,12 @@ pub enum Msg {
     Branches(Option<Box<Result<Option<editor_git::Branches>, String>>>),
     /// `git switch` ended: the name of the branch, or what git said.
     Switched(Option<Result<String, String>>),
+    /// The commit message was edited.
+    Message(String),
+    FocusMessage,
+    Run(remote::Op),
+    /// A commit, push or pull ended: what to say, or what git said.
+    Done(remote::Op, Option<Result<String, String>>),
 }
 
 /// None: no highlighting for this language.
@@ -157,6 +166,10 @@ pub struct Git {
     /// Bumped to bring the comparison on its change.
     centered: u64,
     history: log::History,
+    /// The commit message being written.
+    message: String,
+    /// A commit, push or pull running.
+    busy: Option<remote::Op>,
 }
 
 impl Default for Git {
@@ -173,6 +186,8 @@ impl Default for Git {
             compare: None,
             centered: 0,
             history: log::History::default(),
+            message: String::new(),
+            busy: None,
         }
     }
 }
@@ -232,22 +247,30 @@ impl Git {
                 .width(Length::Fill)
         };
         let all = |content: Element<'a, Msg>| list(content).height(Length::Fill);
-        if self.history.is_empty() {
-            return all(files).into();
-        }
-        let past = self.compare.as_ref().and_then(|c| c.past.as_ref());
-        let commits = self.history.view(root, past.map(Past::key), theme);
-        Fold::new(
-            list(files),
-            column![
-                ui::divider(theme),
-                container(self.history.title(theme)).padding([GRID, 1.5 * GRID])
-            ],
-            all(commits),
-            !self.history.collapsed,
-            FILES_HEIGHT,
-        )
-        .into()
+        let below: Element<'a, Msg> = if self.history.is_empty() {
+            all(files).into()
+        } else {
+            let past = self.compare.as_ref().and_then(|c| c.past.as_ref());
+            let commits = self.history.view(root, past.map(Past::key), theme);
+            Fold::new(
+                list(files),
+                column![
+                    ui::divider(theme),
+                    container(self.history.title(theme)).padding([GRID, 1.5 * GRID])
+                ],
+                all(commits),
+                !self.history.collapsed,
+                FILES_HEIGHT,
+            )
+            .into()
+        };
+        // Above, outside what changes when the commits arrive: the field
+        // keeps its focus. Outside a repository there is nothing to commit.
+        let commit: Element<'a, Msg> = match &self.snapshot {
+            Some(_) => container(self.commit_box(theme)).padding(inset).into(),
+            None => space().into(),
+        };
+        column![commit, below].into()
     }
 
     fn files_view<'a>(
@@ -614,6 +637,10 @@ impl App {
             Msg::OpenFile(path) => return self.open_from_past(path),
             Msg::Branches(result) => return self.branches_read(result),
             Msg::Switched(result) => self.switched(result),
+            Msg::Message(message) => self.git.message = message,
+            Msg::FocusMessage => return iced::widget::operation::focus(remote::MESSAGE_ID),
+            Msg::Run(op) => return self.git_run(op),
+            Msg::Done(op, result) => self.git_done(op, result),
         }
         Task::none()
     }

@@ -962,6 +962,9 @@ impl App {
             Cmd::ToggleTerminal => self.toggle_terminal(),
             Cmd::Problems => self.toggle_problems(),
             Cmd::SwitchBranch => self.open_branches(),
+            Cmd::GitCommit => self.git_command(git::Op::Commit),
+            Cmd::GitPush => self.git_command(git::Op::Push),
+            Cmd::GitPull => self.git_command(git::Op::Pull),
             Cmd::MarkdownPreview => self.toggle_preview(),
             Cmd::NewTerminal => self.new_terminal(),
             Cmd::TerminalCopy => {
