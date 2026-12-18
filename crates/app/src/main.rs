@@ -55,6 +55,7 @@ mod ui;
 #[cfg(test)]
 mod ui_test;
 mod watch;
+mod welcome;
 mod widget;
 
 use std::cell::Cell;
@@ -161,6 +162,7 @@ struct App {
     previews: preview::Previews,
     /// The settings with controls, over the editor of a pane.
     settings_ui: Option<settings_ui::SettingsUi>,
+    welcome: welcome::Welcome,
     git: git::Git,
     session: session::Session,
     frame_times: frame_times::FrameTimes,
@@ -248,6 +250,7 @@ enum Message {
     Problems(problems::Msg),
     Preview(preview::Msg),
     SettingsUi(settings_ui::Msg),
+    Welcome(welcome::Msg),
     Git(git::Msg),
     /// Changes on disk (file watcher).
     Fs(Vec<editor_project::watcher::FsEvent>),
@@ -327,6 +330,7 @@ impl App {
             terminals: terminal::Terminals::default(),
             previews: preview::Previews::default(),
             settings_ui: None,
+            welcome: welcome::Welcome::default(),
             git: git::Git::default(),
             session: session::Session::default(),
             frame_times: frame_times::FrameTimes::default(),
@@ -362,6 +366,7 @@ impl App {
             | Message::Key(..)
             | Message::Problems(_)
             | Message::SettingsUi(_)
+            | Message::Welcome(_)
             | Message::CloseWindow => true,
             Message::Tree(msg) => !matches!(msg, file_tree::Msg::Scrolled { .. }),
             Message::ProjectSearch(msg) => !matches!(msg, project_search::Msg::Results(..)),
@@ -487,9 +492,10 @@ impl App {
                 return Task::none();
             }
         }
-        // The editor under the settings takes no input.
+        // The editor under the settings or the welcome page, or of an empty
+        // pane, takes no input.
         if let Message::Edit(pane, _) | Message::Pointer(pane, _) = &message
-            && self.settings_pane() == Some(*pane)
+            && (self.settings_pane() == Some(*pane) || self.editor_hidden(*pane))
         {
             return Task::none();
         }
@@ -571,6 +577,7 @@ impl App {
             Message::Problems(msg) => self.problem_message(msg),
             Message::Preview(msg) => self.preview_message(msg),
             Message::SettingsUi(msg) => self.settings_ui_message(msg),
+            Message::Welcome(msg) => self.welcome_message(msg),
             Message::Fs(events) => {
                 self.fs_events(events);
                 Task::none()
@@ -864,6 +871,9 @@ impl App {
             Global::Escape if self.settings_ui.is_some() => {
                 self.settings_ui_message(settings_ui::Msg::Close)
             }
+            Global::Escape if self.welcome_shown(self.ws.pane()) => {
+                self.welcome_message(welcome::Msg::Close)
+            }
             // Captured: the search field had the focus (it handles Esc).
             Global::Escape if status == event::Status::Captured => self.close_search(),
             Global::Escape if self.comparing(self.ws.pane()).is_some() => {
@@ -1019,9 +1029,10 @@ impl App {
             Cmd::FocusPane2 => self.focus_nth(1),
             Cmd::FocusPane3 => self.focus_nth(2),
             Cmd::FileNew => {
-                self.ws.new_untitled();
+                self.new_file();
                 operation::focus(widget::EDITOR_ID)
             }
+            Cmd::Welcome => self.toggle_welcome(),
             Cmd::FileOpen => {
                 let task = dialog::pick_file(self.ws.root());
                 self.dialog(task, Message::OpenPicked)
@@ -1588,6 +1599,7 @@ impl App {
             column += 1;
         }
         status_bar::Info {
+            blank: self.is_blank(self.ws.pane()),
             language: doc_language(doc).map(|c| c.name),
             huge: self.huge.contains(self.ws.active_id()),
             line: line + 1,
@@ -1611,6 +1623,12 @@ impl App {
 
     fn title(&self) -> String {
         let doc = self.doc();
+        if self.is_blank(self.ws.pane()) {
+            return match self.ws.root().and_then(Path::file_name) {
+                Some(root) => format!("{} — {APP_TITLE}", root.to_string_lossy()),
+                None => APP_TITLE.to_owned(),
+            };
+        }
         let dirty = if doc.is_modified() { " ●" } else { "" };
         // The workspace folder, like other editors ("main.rs — progetto — Krusty Code").
         match self.ws.root().and_then(Path::file_name) {
@@ -1739,6 +1757,7 @@ fn main() -> ExitCode {
                 app.start_session(dir);
             }
             app.start_watcher();
+            app.welcome_at_start();
             // The file given on the command line starts parsing right away.
             let task = Task::batch([
                 Task::done(Message::Started),

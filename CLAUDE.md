@@ -214,6 +214,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   settings.rs     configurazione nell'app: caricamento, rientro per documento,
                   server da config, "Apri il file delle impostazioni" (con file di esempio)
   settings_ui.rs  impostazioni con controlli (Ctrl+,) sopra l'editor del pannello
+  welcome.rs      pagina di benvenuto e pannello vuoto (niente tab untitled)
 ```
 
 ## Core
@@ -315,6 +316,15 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   Un documento resta aperto finché una tab di un pannello lo mostra. C'è sempre almeno
   un pannello con almeno un documento: chiudendo l'ultimo ne nasce uno vuoto. `DocId` e
   `PaneId` non sono riusati.
+- **Pannello vuoto** (`welcome.rs`, solo nell'app: il core non cambia): se l'unica tab di un
+  pannello è un buffer `is_pristine` non chiesto con Ctrl+N (`Welcome::asked`), il pannello
+  non mostra tab, breadcrumb, editor (`Edit`/`Pointer` scartati) né riga/colonna nella barra
+  di stato, e il titolo è senza `untitled`. Al suo posto la pagina di benvenuto
+  (`Welcome::over`, aperta all'avvio se il pannello è vuoto; Esc o × la chiudono; "Aiuto:
+  benvenuto" la riapre sopra qualsiasi pannello) o, chiusa, qualche suggerimento. La pagina
+  si chiude da sola quando nel pannello arriva un altro documento. Ctrl+N mostra quel
+  buffer invece di crearne un secondo. Nei test della UI: Ctrl+N prima di scrivere in un
+  workspace senza file.
 - `split()` apre un pannello con il documento attivo (stessa selezione); chiudere
   l'ultima tab di un pannello lo chiude, se ce ne sono altri; `move_tab` sposta una tab
   con la sua vista. La conferma per un documento modificato serve solo chiudendo la sua

@@ -24,10 +24,12 @@ pub fn view<'a>(
     ws: &'a Workspace,
     pane: PaneId,
     focused: bool,
+    blank: bool,
     theme: &AppTheme,
 ) -> Element<'a, Msg> {
     let active = ws.active_in(pane);
-    let tabs = ws.labels(pane).into_iter().map(|(id, label)| {
+    let labels = if blank { Vec::new() } else { ws.labels(pane) };
+    let tabs = labels.into_iter().map(|(id, label)| {
         let doc = ws.get(id);
         tab(
             id,

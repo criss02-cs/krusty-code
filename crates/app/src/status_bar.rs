@@ -13,6 +13,8 @@ use crate::theme::{AppTheme, color};
 use crate::ui::{self, GRID, Icon, PillTone};
 
 pub struct Info<'a> {
+    /// An empty pane (see `welcome.rs`): nothing about the document.
+    pub blank: bool,
     pub language: Option<&'a str>,
     /// See `huge.rs`.
     pub huge: bool,
@@ -125,12 +127,16 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
             pill
         }
     });
-    let right = row![
-        tip(place, "Vai alla riga"),
-        words(indent),
-        words(format!("UTF-8 · {ending}")),
-        language,
-    ]
+    let right = if info.blank {
+        row![]
+    } else {
+        row![
+            tip(place, "Vai alla riga"),
+            words(indent),
+            words(format!("UTF-8 · {ending}")),
+            language,
+        ]
+    }
     .spacing(1.5 * GRID)
     .align_y(Alignment::Center);
     container(

@@ -5,7 +5,7 @@
 5. avvio del server all'apertura di un progetto (sotto richiesta), con conseguente rilevamento del tipo di progetto — FATTO (in automatico)
 6. progetti C# — FATTO
 7. ui delle impostazioni, per non far modificare il file a mano — FATTO (linguaggi e scorciatoie ancora nel file)
-8. all'avvio dare una pagina di benvenuto, che però si può chiudere, lasciando vuoto l'editor... senza forzare ad avere un file 'untitled'
+8. all'avvio dare una pagina di benvenuto, che però si può chiudere, lasciando vuoto l'editor... senza forzare ad avere un file 'untitled' — FATTO
 9. fare comparazione con vscode in termini di prestazioni — FATTO
 10. fix di eventuali bug grafici — FATTO
 11. il terminale si deve aprire sulla cartella corrente che è aperta — FATTO

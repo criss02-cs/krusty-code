@@ -568,6 +568,8 @@ mod tests {
         let (dir, root) = project("session-crash");
         let report = dir.write("rapporto.txt", "x");
         let mut ui = start(&dir, &root, None);
+        // The empty buffer is hidden until asked for (see `welcome.rs`).
+        ui.chord("n", crate::ui_test::MOD);
         ui.type_text("testo");
         // What the panic hook does.
         let saver = ui.app.session.saver.clone().unwrap();
@@ -620,10 +622,12 @@ mod tests {
         let other = dir.0.join("altro");
         std::fs::create_dir(&other).unwrap();
         let mut ui = start(&dir, &other, None);
+        ui.chord("n", crate::ui_test::MOD);
         ui.type_text("di altro");
         quit(ui, &dir);
 
         let mut ui = start(&dir, &root, None);
+        ui.chord("n", crate::ui_test::MOD);
         ui.type_text("di progetto");
         // The same folder: nothing happens.
         ui.send(Message::FolderPicked(Some(root.clone())));
@@ -646,6 +650,7 @@ mod tests {
     fn without_copies_quitting_asks() {
         let (dir, root) = project("session-full");
         let mut ui = start(&dir, &root, None);
+        ui.chord("n", crate::ui_test::MOD);
         ui.type_text("x");
         // The session cannot be written: a folder is in its place.
         let sessions = dir.0.join("base/sessions");

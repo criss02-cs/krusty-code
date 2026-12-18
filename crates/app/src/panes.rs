@@ -253,7 +253,9 @@ impl App {
     /// state (scroll, focus).
     fn pane_view(&self, pane: PaneId, many: bool) -> Element<'_, Message> {
         let focused = pane == self.ws.pane();
-        let tabs = tabs::view(&self.ws, pane, focused, &self.theme)
+        // An empty pane has no tab (see `welcome.rs`).
+        let blank = self.is_blank(pane);
+        let tabs = tabs::view(&self.ws, pane, focused && !blank, blank, &self.theme)
             .map(move |msg| Message::Tab(pane, msg));
         // The bar works on the active view, and is shown over it.
         let bar: Element<'_, Message> = match &self.search {
@@ -284,13 +286,17 @@ impl App {
         };
         let content = column![
             tabs,
-            self.ws.active_in(pane).map(|id| self.breadcrumb(pane, id)),
+            self.ws
+                .active_in(pane)
+                .filter(|_| !blank)
+                .map(|id| self.breadcrumb(pane, id)),
             bar,
             // The rounded corners stay free.
             container(row![
                 stack![
                     self.editor(pane, focused),
                     self.compare_view(pane),
+                    self.welcome_view(pane),
                     self.settings_ui_view(pane),
                 ],
                 self.preview_side(pane),
