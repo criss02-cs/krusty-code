@@ -1111,8 +1111,9 @@ iced non permette.
 ### Server
 - `SERVERS` (`servers.rs`): `rust-analyzer` (Rust), `pyright-langserver --stdio`
   (Python), `typescript-language-server --stdio` (TypeScript, TSX → `typescriptreact`,
-  JavaScript, `.jsx` → `javascriptreact`), `csharp-ls` (C#; `dotnet tool install -g
-  csharp-ls`, mai provato: su questo PC non è installato). Aggiungere un server = una voce con il nome
+  JavaScript, `.jsx` → `javascriptreact`), `csharp-ls server --stdio` (C#; `dotnet tool
+  install -g csharp-ls`; le versioni senza il sottocomando `server` vogliono `args = []` in
+  `[languages.csharp] lsp`). Aggiungere un server = una voce con il nome
   del linguaggio di `editor-syntax` e il `languageId`.
 - Un server per (configurazione, radice del workspace), avviato al primo documento del
   linguaggio, oppure **all'apertura della cartella** (avvio e "Apri cartella"): `sync_lsp`
@@ -1482,6 +1483,10 @@ Da fare quando serve (non sono stub nel codice):
   un piccolo progetto cargo: firma, riferimenti tra file, rename su `util.rs` non
   aperto, `HashM` → `HashMap<>` con `use std::collections::HashMap;` aggiunto in
   cima, Ctrl+S formattato da rustfmt.
+- C# verificato a mano (Windows) con csharp-ls 0.30.0 su un `dotnet new console`: server
+  avviato aprendo la cartella, errore CS0029 in linea, hover con la documentazione `///`,
+  completamento dopo `Console.` con la documentazione. Se una delle origini NuGet configurate
+  non risponde, `dotnet tool install` fallisce: `--ignore-failed-sources`.
 - M4b con typescript-language-server 4.4.1 (la 6.x vuole Node ≥ 22.22) su un
   progetto Angular, senza salvare: completamento su `.` con documentazione, firma
   con parametro opzionale, 13 riferimenti in 7 file, rename di una classe in 7 file

@@ -52,7 +52,13 @@ pub fn defaults() -> Vec<ServerConfig> {
             ],
         ),
         // `dotnet tool install -g csharp-ls`
-        ServerConfig::new("csharp-ls", "csharp-ls", &[], &[("C#", "csharp")]),
+        // (versions without the `server` subcommand: `args = []` in the configuration)
+        ServerConfig::new(
+            "csharp-ls",
+            "csharp-ls",
+            &["server", "--stdio"],
+            &[("C#", "csharp")],
+        ),
     ]
 }
 
