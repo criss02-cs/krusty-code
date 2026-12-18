@@ -8,6 +8,8 @@ mod completion;
 mod crash;
 mod diagnostics;
 mod dialog;
+#[cfg(target_os = "macos")]
+mod dock_menu;
 mod file_tree;
 #[cfg(test)]
 mod files_test;
@@ -17,6 +19,8 @@ mod git;
 mod goto;
 mod hover;
 mod huge;
+#[cfg(windows)]
+mod jump_list;
 mod keymap;
 mod link;
 mod logs;
@@ -773,6 +777,10 @@ impl App {
             && let Err(e) = editor_config::save_last_folder(root)
         {
             tracing::warn!("ultima cartella non salvata: {e}");
+        }
+        #[cfg(windows)]
+        if !cfg!(test) {
+            jump_list::update(editor_config::recent_folders());
         }
     }
 
@@ -1697,6 +1705,19 @@ fn side_buttons() -> Task<Message> {
     Task::none()
 }
 
+/// On macOS the recent folders in the menu of the Dock (see [`dock_menu`]).
+#[cfg(target_os = "macos")]
+fn dock_folders() -> Task<Message> {
+    Task::run(dock_menu::listen(), |folder| {
+        Message::FolderPicked(Some(folder))
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn dock_folders() -> Task<Message> {
+    Task::none()
+}
+
 /// The application's name, in the window title.
 const APP_TITLE: &str = "Krusty Code";
 
@@ -1763,6 +1784,7 @@ fn main() -> ExitCode {
                 Task::done(Message::Started),
                 app.load_shell_path(),
                 side_buttons(),
+                dock_folders(),
                 app.sync_docs(),
             ]);
             (app, task)

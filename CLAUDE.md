@@ -159,6 +159,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   crash.rs        panic hook: avviso (altri thread) o resoconto e copie (UI)
   session.rs      istantanea dopo ogni messaggio, ripristino, cambio di cartella
   mac_menu.rs     macOS: toglie "Quit" dal menu di sistema (Cmd+Q passa dall'app)
+  dock_menu.rs    macOS: cartelle recenti nel menu del Dock (runtime ObjC, unsafe)
+  jump_list.rs    Windows: cartelle recenti nella jump list (COM, unsafe)
   frame_times.rs  tempi di disegno a schermo (comando `view.frame_times`)
   huge.rs         file enormi: quali sono, niente colori né LSP
   commands.rs     registro dei comandi: Cmd, id, etichetta, ambito, tasti di default
@@ -1304,6 +1306,19 @@ iced non permette.
   (finivano uno sopra l'altro).
 
 ### Varie
+- **Cartelle recenti sull'icona** (`editor_config::recent_folders`, al più 10). Windows
+  (`jump_list.rs`): categoria "Cartelle recenti" della jump list (`ICustomDestinationList`),
+  riscritta in un thread a ogni `remember_folder` (avvio e "Apri cartella"); ogni voce è un
+  collegamento a `krustycode.exe "<cartella>"`, quindi apre **un'altra finestra**. Le voci tolte
+  dall'utente non si riscrivono (la shell rifiuterebbe la categoria), ma solo quella volta. Il
+  titolo va in un `PROPVARIANT` allocato con `SHStrDupW` e liberato con `PropVariantClear`
+  (come `InitPropVariantFromString`): con un buffer nostro il property store lo liberava e il
+  processo finiva in `STATUS_HEAP_CORRUPTION`. Provato a mano (menu e clic). macOS
+  (`dock_menu.rs`): winit non gestisce il menu del Dock, quindi `applicationDockMenu:` e
+  l'azione delle voci si aggiungono alla classe del suo delegate con `class_addMethod`; il menu
+  si costruisce a ogni richiesta e la voce apre la cartella **nella stessa finestra**
+  (`FolderPicked`). Solo compilato (clippy con `--target aarch64-apple-darwin` su un crate di
+  prova con il solo modulo): mai provato.
 - Nome e icona: il pacchetto resta `editor` (`cargo run -p editor`), l'eseguibile è
   `krustycode`, il titolo "file — cartella — KrustyCode". Le icone vengono da
   un'immagine 1024×1024 ritagliata sul riquadro arrotondato (angoli trasparenti);
@@ -1530,9 +1545,10 @@ Da fare quando serve (non sono stub nel codice):
 ## Convenzioni
 - Niente `unwrap()` fuori dai test (lint `clippy::unwrap_used`, `allow` solo in
   `cfg(test)`); nessun `unwrap` sui percorsi di I/O.
-- `unsafe_code = "deny"` (non `forbid`, che non si può sbloccare localmente). Due sole
-  eccezioni, decise con l'utente: `crates/core/src/save/windows.rs` (Windows) e
-  `crates/app/src/swipe.rs` (macOS), con `#![allow(unsafe_code)]` e un commento
+- `unsafe_code = "deny"` (non `forbid`, che non si può sbloccare localmente). Quattro sole
+  eccezioni, decise con l'utente: `crates/core/src/save/windows.rs` e
+  `crates/app/src/jump_list.rs` (Windows), `crates/app/src/swipe.rs` e
+  `crates/app/src/dock_menu.rs` (macOS), con `#![allow(unsafe_code)]` e un commento
   `SAFETY` per ogni blocco. Non aggiungere altro `unsafe` senza chiedere.
 - Commenti brevi, solo dove la scelta non è ovvia. Doc e commenti in italiano o
   inglese, codice in inglese.

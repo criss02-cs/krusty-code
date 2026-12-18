@@ -35,11 +35,17 @@ trash = "5"
 [dev-dependencies]
 iced_runtime = "0.14"
 
-# Side buttons of the mouse (swipe.rs); the versions of arboard and rfd.
+# Side buttons of the mouse (swipe.rs) and menu of the Dock (dock_menu.rs);
+# the versions of arboard and rfd.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow", "block2", "objc2-core-foundation"] }
+
+# The jump list of the taskbar (jump_list.rs); the version of winit.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
 
 # Icon and version info of the .exe (rc.exe of the Windows SDK).
 [target.'cfg(windows)'.build-dependencies]

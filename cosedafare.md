@@ -13,6 +13,6 @@
 13. tab che fa vedere la lista degli errori e avvisi — FATTO
 14. shortcut per chiudere tutte le tab — FATTO
 15. gestione di altre codifiche oltre utf-8
-16. al tasto destro sull'icona (dock per macos o barra delle applicazioni) far vedere la lista delle cartelle recenti, come viene fatto in visual studio code
+16. al tasto destro sull'icona (dock per macos o barra delle applicazioni) far vedere la lista delle cartelle recenti, come viene fatto in visual studio code — FATTO (macOS da provare)
 17. installer dell'applicazione, che permetta di far aprire file e/o cartelle con il comando krustycode <nome>. e che aggiunga 'Apri con Krusty Code' sul tasto destro di windows e macos (se possibile)
 18. possibilità di fare commit e push (e anche pull) da git
