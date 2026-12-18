@@ -18,7 +18,7 @@ use crate::{App, Message, widget};
 
 /// Written when "Apri impostazioni" finds no file: every setting with its
 /// default, commented out.
-pub const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` davanti a una riga per cambiarla.
+pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` davanti a una riga per cambiarla.
 # Il file `.krustycode/config.toml` nella radice di un progetto vince su questo.
 
 # Tema: "Carapace", "Chiaro" o il nome di un tema nella cartella `themes` accanto a
@@ -173,6 +173,9 @@ impl App {
             self.settings.config.files.ignored == editor_config::Ignored::Hide;
         let (keymap, mut key_errors) = Keymap::new(&self.settings.config.keys);
         self.keymap = keymap;
+        if let Some(view) = &mut self.settings_ui {
+            view.refresh(self.ws.root());
+        }
         key_errors.extend(self.terminals.set_app_keys(&self.settings.config.terminal));
         errors.extend(key_errors.into_iter().map(|message| ConfigError {
             path: PathBuf::new(),
@@ -311,10 +314,14 @@ fn write_theme(path: &std::path::Path, name: &str) -> Result<(), String> {
         Err(e) => return Err(e.to_string()),
     };
     let text = set_theme(&text, name).map_err(|e| e.to_string())?;
+    write_config(path, &text).map_err(|e| e.to_string())
+}
+
+/// Writes a configuration file (its folder too), with a safe save.
+pub(crate) fn write_config(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     path.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| editor_core::save::save(path, |w| w.write_all(text.as_bytes())))
-        .map_err(|e| e.to_string())
 }
 
 /// `text` with its top-level `theme` set to `name`.

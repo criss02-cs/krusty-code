@@ -42,6 +42,7 @@ mod rename;
 mod search_bar;
 mod session;
 mod settings;
+mod settings_ui;
 mod signature;
 mod status_bar;
 #[cfg(target_os = "macos")]
@@ -158,6 +159,8 @@ struct App {
     project_search: project_search::ProjectSearch,
     terminals: terminal::Terminals,
     previews: preview::Previews,
+    /// The settings with controls, over the editor of a pane.
+    settings_ui: Option<settings_ui::SettingsUi>,
     git: git::Git,
     session: session::Session,
     frame_times: frame_times::FrameTimes,
@@ -244,6 +247,7 @@ enum Message {
     Term(terminal::Msg),
     Problems(problems::Msg),
     Preview(preview::Msg),
+    SettingsUi(settings_ui::Msg),
     Git(git::Msg),
     /// Changes on disk (file watcher).
     Fs(Vec<editor_project::watcher::FsEvent>),
@@ -322,6 +326,7 @@ impl App {
             project_search: project_search::ProjectSearch::default(),
             terminals: terminal::Terminals::default(),
             previews: preview::Previews::default(),
+            settings_ui: None,
             git: git::Git::default(),
             session: session::Session::default(),
             frame_times: frame_times::FrameTimes::default(),
@@ -356,6 +361,7 @@ impl App {
             | Message::Global(..)
             | Message::Key(..)
             | Message::Problems(_)
+            | Message::SettingsUi(_)
             | Message::CloseWindow => true,
             Message::Tree(msg) => !matches!(msg, file_tree::Msg::Scrolled { .. }),
             Message::ProjectSearch(msg) => !matches!(msg, project_search::Msg::Results(..)),
@@ -481,6 +487,12 @@ impl App {
                 return Task::none();
             }
         }
+        // The editor under the settings takes no input.
+        if let Message::Edit(pane, _) | Message::Pointer(pane, _) = &message
+            && self.settings_pane() == Some(*pane)
+        {
+            return Task::none();
+        }
         let before = (self.ws.active_id(), self.doc().revision());
         let compared = self.comparing(self.ws.pane());
         let searching = self.search.is_some();
@@ -558,6 +570,7 @@ impl App {
             Message::ProjectSearch(msg) => self.project_search_message(msg),
             Message::Problems(msg) => self.problem_message(msg),
             Message::Preview(msg) => self.preview_message(msg),
+            Message::SettingsUi(msg) => self.settings_ui_message(msg),
             Message::Fs(events) => {
                 self.fs_events(events);
                 Task::none()
@@ -848,6 +861,9 @@ impl App {
                 Task::none()
             }
             Global::Escape if self.rename_open() => self.close_rename(),
+            Global::Escape if self.settings_ui.is_some() => {
+                self.settings_ui_message(settings_ui::Msg::Close)
+            }
             // Captured: the search field had the focus (it handles Esc).
             Global::Escape if status == event::Status::Captured => self.close_search(),
             Global::Escape if self.comparing(self.ws.pane()).is_some() => {
@@ -1015,7 +1031,8 @@ impl App {
             Cmd::Quit => self.request_quit(),
             Cmd::OpenLog => self.open_log(false),
             Cmd::OpenLspLog => self.open_log(true),
-            Cmd::Settings => self.open_settings(false),
+            Cmd::Settings => self.toggle_settings_ui(),
+            Cmd::SettingsFile => self.open_settings(false),
             Cmd::ProjectSettings => self.open_settings(true),
             Cmd::Omnibar => self.open_omnibar(omnibar::Scope::All),
             Cmd::Palette => self.open_omnibar(omnibar::Scope::Commands),

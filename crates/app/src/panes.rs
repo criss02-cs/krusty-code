@@ -288,7 +288,11 @@ impl App {
             bar,
             // The rounded corners stay free.
             container(row![
-                stack![self.editor(pane, focused), self.compare_view(pane)],
+                stack![
+                    self.editor(pane, focused),
+                    self.compare_view(pane),
+                    self.settings_ui_view(pane),
+                ],
                 self.preview_side(pane),
             ])
             .padding(iced::Padding::ZERO.top(ui::GRID).bottom(GAP)),

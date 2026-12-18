@@ -212,7 +212,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   rename.rs       rename (F2): campo in linea, WorkspaceEdit su più file
   signature.rs    signature help: popup con il parametro attivo
   settings.rs     configurazione nell'app: caricamento, rientro per documento,
-                  server da config, "Apri impostazioni" (con file di esempio)
+                  server da config, "Apri il file delle impostazioni" (con file di esempio)
+  settings_ui.rs  impostazioni con controlli (Ctrl+,) sopra l'editor del pannello
 ```
 
 ## Core
@@ -241,7 +242,11 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   è `ReplaceFileW` (`save/windows.rs`), che conserva ACL esplicite, attributi
   (nascosto, sistema...), alternate data streams e data di creazione. Sui file system
   che non lo supportano (`ERROR_INVALID_FUNCTION`/`ERROR_NOT_SUPPORTED`: FAT, alcune
-  condivisioni di rete) si ripiega sul `rename`. Prima della sostituzione:
+  condivisioni di rete) si ripiega sul `rename`. Se l'originale è aperto da un altro
+  programma (antivirus, indicizzatore: succede subito dopo un salvataggio,
+  `ERROR_UNABLE_TO_REMOVE_REPLACED`) si riprova fino a 10 volte ogni 50 ms. Se si ferma a
+  metà (`ERROR_UNABLE_TO_MOVE_REPLACEMENT(_2)`: l'originale non c'è più e il testo nuovo è
+  solo nel temporaneo, che verrebbe cancellato) il temporaneo va al suo posto con `rename`. Prima della sostituzione:
   - i **symlink** sono risolti (anche relativi, catene e link pendenti, max 40 livelli):
     si salva sul file reale e il link resta un link;
   - si verifica che il file sia scrivibile aprendolo in scrittura senza troncarlo:
@@ -467,9 +472,20 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
 - Font: `widget::Font` passato a `EditorView::font`; se cambia, il widget rifà il
   `TextStyle` e svuota la `LineCache`. Una famiglia non installata ricade su
   quello incluso.
-- Menu File → "Impostazioni"/"Impostazioni del progetto": apre il file, creandolo
-  con `settings::EXAMPLE` (tutto commentato; un test verifica che resti valido
-  anche scommentato).
+- **Impostazioni con controlli** (`settings_ui.rs`, Ctrl+, = `settings.open`, anche nel
+  menu): sopra l'editor del pannello attivo (nello `stack` del pannello, come il confronto),
+  che intanto non riceve `Edit`/`Pointer`; Esc o Ctrl+, chiudono. Globali / Progetto: i
+  valori mostrati sono quelli che valgono in quell'ambito (il file globale da solo, oppure
+  unito al progetto). Ogni scelta (`segmented`) o campo (Invio) scrive **una chiave** nel
+  file dell'ambito con `toml_edit` (`set_key`: commenti e resto restano; un file mancante
+  nasce da `EXAMPLE`), dopo aver validato il risultato con `from_sources`: un errore resta
+  sotto il controllo e il file non cambia. Poi `load_settings` subito. ↺ toglie la chiave
+  dal file; nel globale una nota dice quali chiavi il progetto sovrascrive. Il tema apre
+  l'elenco dell'omnibar (sempre globale). Linguaggi, server e scorciatoie restano nel file
+  ("Apri il file").
+- "Apri il file delle impostazioni" (`settings.open_file`) e quello del progetto: aprono il
+  file, creandolo con `settings::EXAMPLE` (tutto commentato; un test verifica che resti
+  valido anche scommentato).
 
 ## Aspetto (`ui/`, temi, `docs/design/`)
 Regole per ogni vista nuova:

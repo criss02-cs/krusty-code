@@ -44,6 +44,7 @@ icons! {
     Case => "case-sensitive",
     Word => "whole-word",
     Regex => "regex",
+    Reset => "rotate-ccw",
 }
 
 impl Icon {

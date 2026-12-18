@@ -63,7 +63,6 @@ impl Menu {
                 separator(theme),
                 entry("Tutti i comandi…", Cmd::Palette),
                 entry("Impostazioni", Cmd::Settings),
-                entry("Impostazioni del progetto", Cmd::ProjectSettings),
                 entry("Tema…", Cmd::ThemeSelect),
                 separator(theme),
                 entry("Esci", Cmd::Quit),

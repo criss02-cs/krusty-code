@@ -19,6 +19,7 @@ pub enum Cmd {
     OpenLog,
     OpenLspLog,
     Settings,
+    SettingsFile,
     ProjectSettings,
     ThemeSelect,
     Omnibar,
@@ -234,13 +235,19 @@ pub static COMMANDS: &[Info] = &[
     app(
         Cmd::Settings,
         "settings.open",
-        "Preferenze: apri impostazioni",
+        "Preferenze: impostazioni",
         &["mod+,"],
+    ),
+    app(
+        Cmd::SettingsFile,
+        "settings.open_file",
+        "Preferenze: apri il file delle impostazioni",
+        &[],
     ),
     app(
         Cmd::ProjectSettings,
         "settings.open_project",
-        "Preferenze: apri impostazioni del progetto",
+        "Preferenze: apri il file delle impostazioni del progetto",
         &[],
     ),
     app(
