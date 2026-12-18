@@ -129,6 +129,7 @@ crates/project (editor-project) ignore, notify-debouncer-full; nessuna dipendenz
                   file temporanei dei salvataggi; `FsEvent::Git`)
   search.rs       ricerca nei file: overrides (include/escludi), search (ignore
                   parallelo + grep-searcher + Searcher del core), MAX_MATCHES
+  kind.rs         tipo di progetto dai file della radice (Cargo.toml, package.json...)
 crates/terminal (editor-terminal) portable-pty 0.9, alacritty_terminal 0.26; nessuna
                            dipendenza di UI
   lib.rs          Terminal: shell nel PTY, thread, avvisi (Notice), selezione, mouse
@@ -1111,7 +1112,13 @@ iced non permette.
   JavaScript, `.jsx` → `javascriptreact`). Aggiungere un server = una voce con il nome
   del linguaggio di `editor-syntax` e il `languageId`.
 - Un server per (configurazione, radice del workspace), avviato al primo documento del
-  linguaggio. `find_program` cerca nel PATH con PATHEXT (gli shim `.cmd` di npm); su
+  linguaggio, oppure **all'apertura della cartella** (avvio e "Apri cartella"): `sync_lsp`
+  chiede a `editor_project::kind::languages` il tipo di progetto (`Cargo.toml` → Rust;
+  `pyproject.toml`, `setup.py`, `requirements.txt`... → Python; `package.json`,
+  `tsconfig.json`, `deno.json`... → TypeScript, che è anche il server di JavaScript) e
+  `Manager::prepare` li avvia senza documenti, una volta per cartella (`Lsp::prepared`).
+  Solo la radice, non le sottocartelle; si avviano sempre, senza chiedere. Cambiando
+  cartella `stop_unused` spegne quelli della vecchia senza documenti. `find_program` cerca nel PATH con PATHEXT (gli shim `.cmd` di npm); su
   Windows i server partono con `CREATE_NO_WINDOW`.
 - **PATH** (`shell_env.rs`): un'app aperta dal Finder ha solo
   `/usr/bin:/bin:/usr/sbin:/sbin`. Su Unix, senza `TERM` (cioè non da un terminale),

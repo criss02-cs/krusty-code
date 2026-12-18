@@ -1,8 +1,10 @@
-//! Il progetto su disco: albero dei file, file watcher, ricerca nei file.
+//! Il progetto su disco: albero dei file, file watcher, ricerca nei file,
+//! tipo di progetto.
 //! Nessuna dipendenza di UI.
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+pub mod kind;
 pub mod search;
 pub mod tree;
 pub mod watcher;

@@ -556,3 +556,30 @@ async fn servers_of_another_folder_stop_with_their_last_document() {
     ));
     std::fs::remove_dir_all(other).unwrap();
 }
+
+#[tokio::test]
+async fn a_prepared_server_is_the_one_documents_use() {
+    let mut manager = Manager::with_registry(registry(&[])).unwrap();
+    let mut events = manager.take_events().unwrap();
+    let root = std::env::current_dir().unwrap();
+    assert!(
+        manager.prepare("Python", &root).is_none(),
+        "no server for it"
+    );
+    let start = manager.prepare("Rust", &root).expect("a server to start");
+    let result = start.init.await;
+    manager.initialized(start.server, start.process, result);
+    assert_eq!(manager.servers().len(), 1);
+    assert_eq!(manager.servers()[0].status, Status::Running);
+    assert!(manager.prepare("Rust", &root).is_none(), "already there");
+    // The first document goes to it, at once.
+    let doc = Document::from_text("fn main() {}\n");
+    assert!(
+        manager
+            .open(doc_id(), &file(), "Rust", doc.rope(), &root)
+            .is_none()
+    );
+    assert_eq!(manager.servers().len(), 1);
+    assert_eq!(published(&mut events).await.0, "fn main() {}\n");
+    manager.shutdown_all().await;
+}

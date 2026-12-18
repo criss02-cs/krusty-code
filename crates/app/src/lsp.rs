@@ -40,9 +40,11 @@ pub struct Lsp {
     /// The shell was asked for the `PATH`: no server starts until it
     /// answers.
     waiting_path: bool,
-    /// The path each document was attached with (to see "save as").
-    /// What each document was opened as on the servers.
+    /// What each document was opened as on the servers (to see "save as"
+    /// and a language that changes).
     paths: HashMap<DocId, (Option<PathBuf>, Option<&'static str>)>,
+    /// The folder whose servers were started when it was opened.
+    prepared: Option<PathBuf>,
     /// Work in progress (`$/progress`) of each server, oldest first.
     progress: HashMap<ServerId, Vec<(String, Progress)>>,
 }
@@ -108,6 +110,7 @@ impl Lsp {
             events: Events(Arc::new(Mutex::new(receiver))),
             waiting_path: false,
             paths: HashMap::new(),
+            prepared: None,
             progress: HashMap::new(),
         }
     }
@@ -291,6 +294,17 @@ impl App {
             }
         }
         if let Some(root) = ws.root() {
+            // A folder just opened: the servers of its kind of project start
+            // now, not with the first file.
+            if self.lsp.prepared.as_deref() != Some(root) {
+                self.lsp.prepared = Some(root.to_path_buf());
+                for language in editor_project::kind::languages(root) {
+                    if let Some(start) = manager.prepare(language, root) {
+                        tracing::info!("progetto {language}: avvio del server");
+                        tasks.push(started(start));
+                    }
+                }
+            }
             manager.stop_unused(root);
         }
         self.diagnostics

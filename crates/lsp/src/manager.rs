@@ -240,32 +240,7 @@ impl Manager {
         self.close(doc);
         let (config, language_id) = servers::for_language(&self.registry, language, &path)?;
         let uri = uri::from_path(&path)?;
-        let root = uri::normalize(root);
-        let existing = self
-            .servers
-            .iter()
-            .find(|s| Arc::ptr_eq(&s.config, &config) && s.root == root)
-            .map(|s| s.id);
-        let (server, start) = match existing {
-            Some(id) => (id, None),
-            None => {
-                let id = self.next_id;
-                self.next_id += 1;
-                self.servers.push(Server {
-                    id,
-                    config,
-                    root,
-                    status: Status::Stopped,
-                    process: 0,
-                    client: None,
-                    capabilities: None,
-                    encoding: Encoding::default(),
-                    sync: SyncOptions::from_capabilities(&ServerCapabilities::default()),
-                    watchers: Watchers::default(),
-                });
-                (id, self.start(id))
-            }
-        };
+        let (server, start) = self.server_for(config, root);
         self.docs.insert(
             doc,
             Doc {
@@ -284,6 +259,46 @@ impl Manager {
             self.did_open(doc);
         }
         start
+    }
+
+    /// Starts the server of `language` for `root` before any document needs
+    /// it (a project just opened), so that it is ready, or already indexing,
+    /// when the first one comes. `None` if it exists already or there is no
+    /// server for the language.
+    pub fn prepare(&mut self, language: &str, root: &Path) -> Option<Start> {
+        let config = self
+            .registry
+            .iter()
+            .find(|s| s.languages.iter().any(|(l, _)| l == language))?
+            .clone();
+        self.server_for(config, root).1
+    }
+
+    /// The server of `config` for `root`, created and started if missing.
+    fn server_for(&mut self, config: Arc<ServerConfig>, root: &Path) -> (ServerId, Option<Start>) {
+        let root = uri::normalize(root);
+        let existing = self
+            .servers
+            .iter()
+            .find(|s| Arc::ptr_eq(&s.config, &config) && s.root == root);
+        if let Some(server) = existing {
+            return (server.id, None);
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.servers.push(Server {
+            id,
+            config,
+            root,
+            status: Status::Stopped,
+            process: 0,
+            client: None,
+            capabilities: None,
+            encoding: Encoding::default(),
+            sync: SyncOptions::from_capabilities(&ServerCapabilities::default()),
+            watchers: Watchers::default(),
+        });
+        (id, self.start(id))
     }
 
     /// Spawns server `id`'s process and returns its `initialize`.
