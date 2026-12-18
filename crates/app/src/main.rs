@@ -168,10 +168,16 @@ struct App {
 }
 
 struct DocSyntax {
-    /// The path the language was detected from: "save as" may change it.
-    path: Option<PathBuf>,
+    /// The language detected: "save as" or a shebang may change it.
+    language: Option<&'static str>,
     /// None: no known language, or a huge file.
     syntax: Option<Syntax>,
+}
+
+/// The language of a document: from its file name, otherwise from its
+/// first or last lines (see `language::detect`).
+pub(crate) fn doc_language(doc: &Document) -> Option<&'static language::LanguageConfig> {
+    language::detect(doc.buffer().path(), doc.rope())
 }
 
 /// A finished background parse (taken once; `Message` must be `Clone`).
@@ -675,8 +681,8 @@ impl App {
             if changes.is_empty() {
                 continue;
             }
+            // A syntax of another language is replaced by `sync_syntax`.
             if let Some(entry) = self.syntaxes.get_mut(&id)
-                && entry.path.as_deref() == doc.buffer().path()
                 && let Some(syntax) = &mut entry.syntax
             {
                 syntax.edit(&editor_core::byte_edit::byte_edits(&changes));
@@ -710,19 +716,16 @@ impl App {
         let Some(doc) = self.ws.get(id) else {
             return Task::none();
         };
-        let path = doc.buffer().path().map(Path::to_path_buf);
+        let config = doc_language(doc).filter(|_| !self.huge.contains(id));
+        let language = config.map(|c| c.name);
         let entry = match self.syntaxes.get_mut(&id) {
-            Some(entry) if entry.path == path => entry,
+            Some(entry) if entry.language == language => entry,
             _ => {
                 // Edits made before this syntax existed are in its first parse.
-                let syntax = path
-                    .as_deref()
-                    .filter(|_| !self.huge.contains(id))
-                    .and_then(language::for_path)
-                    .and_then(Syntax::new);
+                let syntax = config.and_then(Syntax::new);
                 self.syntaxes
                     .entry(id)
-                    .insert_entry(DocSyntax { path, syntax })
+                    .insert_entry(DocSyntax { language, syntax })
                     .into_mut()
             }
         };
@@ -1568,11 +1571,7 @@ impl App {
             column += 1;
         }
         status_bar::Info {
-            language: doc
-                .buffer()
-                .path()
-                .and_then(language::for_path)
-                .map(|c| c.name),
+            language: doc_language(doc).map(|c| c.name),
             huge: self.huge.contains(self.ws.active_id()),
             line: line + 1,
             column,
@@ -1771,6 +1770,28 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_language_follows_the_content() {
+        use crate::ui_test::{TempDir, Ui};
+        let dir = TempDir::new("language");
+        // TOML: no language server starts.
+        let path = dir.write("config", "# -*- mode: toml -*-\nchiave = 1\n");
+        let mut ws = Workspace::new(&dir.0);
+        ws.open(&path).unwrap();
+        let mut ui = Ui::new(ws);
+        let id = ui.app.ws.active_id();
+        assert_eq!(ui.app.status_info().language, Some("TOML"));
+        assert_eq!(ui.app.syntaxes[&id].language, Some("TOML"));
+        // An untitled buffer takes it from a modeline as it is typed.
+        ui.chord("n", crate::ui_test::MOD);
+        let id = ui.app.ws.active_id();
+        assert_eq!(ui.app.status_info().language, None);
+        ui.type_text("# vim: ft=toml");
+        assert_eq!(ui.app.status_info().language, Some("TOML"));
+        assert_eq!(ui.app.syntaxes[&id].language, Some("TOML"));
+        assert!(ui.app.syntaxes[&id].syntax.is_some());
+    }
 
     #[test]
     fn the_disk_root_is_never_the_default_workspace() {

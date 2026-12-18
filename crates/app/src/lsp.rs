@@ -15,7 +15,6 @@ use editor_lsp::lsp_types::{InitializeResult, PublishDiagnosticsParams};
 use editor_lsp::manager::Start;
 use editor_lsp::{Event, Manager, ServerEvent, ServerId, Status};
 use editor_lsp::{shell_env, uri};
-use editor_syntax::language;
 use iced::futures::Stream;
 use iced::{Subscription, Task};
 use serde_json::Value;
@@ -42,7 +41,8 @@ pub struct Lsp {
     /// answers.
     waiting_path: bool,
     /// The path each document was attached with (to see "save as").
-    paths: HashMap<DocId, Option<PathBuf>>,
+    /// What each document was opened as on the servers.
+    paths: HashMap<DocId, (Option<PathBuf>, Option<&'static str>)>,
     /// Work in progress (`$/progress`) of each server, oldest first.
     progress: HashMap<ServerId, Vec<(String, Progress)>>,
 }
@@ -264,14 +264,21 @@ impl App {
         for id in ws.ids() {
             let Some(doc) = ws.get(id) else { continue };
             let path = doc.buffer().path();
-            if self.lsp.paths.get(&id).map(Option::as_deref) == Some(path) {
-                continue;
-            }
-            self.lsp.paths.insert(id, path.map(Path::to_path_buf));
             let language = path
                 .filter(|_| !self.huge.contains(id))
-                .and_then(language::for_path)
+                .and_then(|_| crate::doc_language(doc))
                 .map(|c| c.name);
+            if self
+                .lsp
+                .paths
+                .get(&id)
+                .is_some_and(|(p, l)| p.as_deref() == path && *l == language)
+            {
+                continue;
+            }
+            self.lsp
+                .paths
+                .insert(id, (path.map(Path::to_path_buf), language));
             match (path, language) {
                 (Some(path), Some(language)) => {
                     // No folder open: the file's own project.

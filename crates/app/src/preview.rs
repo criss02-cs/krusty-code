@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use editor_core::{DocId, PaneId};
+use editor_core::{DocId, Document, PaneId};
 use iced::alignment::Horizontal;
 use iced::font::{Style, Weight};
 use iced::widget::scrollable::RelativeOffset;
@@ -310,13 +310,9 @@ fn id(pane: PaneId) -> iced::widget::Id {
     iced::widget::Id::from(format!("preview-{pane:?}"))
 }
 
-/// A file that has a preview.
-pub fn is_markdown(path: Option<&Path>) -> bool {
-    path.and_then(Path::extension)
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| {
-            ["md", "markdown", "mdown", "mkd"].contains(&e.to_ascii_lowercase().as_str())
-        })
+/// A document that has a preview.
+pub fn is_markdown(doc: &Document) -> bool {
+    crate::doc_language(doc).is_some_and(|c| c.name == "Markdown")
 }
 
 impl App {
@@ -324,7 +320,7 @@ impl App {
     pub(crate) fn toggle_preview(&mut self) -> Task<Message> {
         let pane = self.ws.pane();
         if !self.previews.shown.remove(&pane) {
-            if !is_markdown(self.doc().buffer().path()) {
+            if !is_markdown(self.doc()) {
                 self.notice = Some("L'anteprima è per i file Markdown".to_owned());
                 return Task::none();
             }
@@ -377,7 +373,7 @@ impl App {
             return None;
         }
         let id = self.ws.active_in(pane)?;
-        is_markdown(self.ws.get(id)?.buffer().path()).then_some(id)
+        is_markdown(self.ws.get(id)?).then_some(id)
     }
 
     fn preview_blocks(&self, id: DocId) -> Rc<Vec<Block>> {
@@ -777,9 +773,18 @@ mod tests {
 
     #[test]
     fn only_markdown_files() {
-        assert!(is_markdown(Some(Path::new("a/README.md"))));
-        assert!(is_markdown(Some(Path::new("x.MARKDOWN"))));
-        assert!(!is_markdown(Some(Path::new("a.rs"))));
-        assert!(!is_markdown(None));
+        let file = |path: &str, text: &str| {
+            let mut buffer = editor_core::Buffer::from_text(text);
+            buffer.set_path(PathBuf::from(path));
+            Document::from_buffer(buffer)
+        };
+        assert!(is_markdown(&file("a/README.md", "")));
+        assert!(is_markdown(&file("x.MARKDOWN", "")));
+        assert!(!is_markdown(&file("a.rs", "<!-- vim: ft=markdown -->")));
+        assert!(!is_markdown(&Document::from_text("# Titolo")));
+        // Without an extension, a modeline says it.
+        assert!(is_markdown(&Document::from_text(
+            "# Titolo\n<!-- vim: ft=markdown -->"
+        )));
     }
 }

@@ -525,6 +525,13 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
 - Aggiungere un linguaggio = una voce in `LANGUAGES` (nome, estensioni, nomi di file,
   `fn() -> Language`, query concatenate). Query compilata alla prima apertura
   (`OnceLock`); se non compila, errore su stderr e nessun highlighting.
+- **Rilevamento** (`language::detect`, nell'app `doc_language`): nome del file o estensione,
+  altrimenti il contenuto: shebang della prima riga (`python3.12`, `env -S node`, `deno` →
+  TypeScript) o modeline di vim (`vim: ft=`) o Emacs (`-*- mode: x -*-`) nelle prime o ultime
+  5 righe (solo i primi 512 char). Lo usano syntax, LSP, barra di stato, rientro, formattazione
+  e anteprima, e si ricalcola dopo ogni messaggio: un buffer senza nome prende il linguaggio
+  appena compare una modeline o uno shebang. `DocSyntax` è legata al linguaggio, non al
+  percorso. Niente rilevamento "statistico" (JSON incollato in un buffer senza nome resta testo).
 - TypeScript/TSX: query di TS **prima** di quelle di JS (e JSX): vince il primo pattern.
 - Markdown: grammatica dei blocchi più quella inline (`LanguageConfig::with_inline`): un
   secondo albero analizzato solo nei nodi `inline` (`set_included_ranges`) dopo ogni parse

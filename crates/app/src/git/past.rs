@@ -57,7 +57,7 @@ impl Past {
 
 fn highlighted(text: &str, path: &Path) -> (Rope, Highlighted) {
     let rope = Rope::from_str(text);
-    let syntax = language::for_path(path)
+    let syntax = language::detect(Some(path), &rope)
         .filter(|_| !crate::huge::is_huge(&rope))
         .and_then(Syntax::new);
     let syntax = syntax.map(|mut syntax| {

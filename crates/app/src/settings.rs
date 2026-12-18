@@ -80,7 +80,7 @@ pub struct Settings {
     /// Bumped at every load: documents take their indentation again.
     generation: u64,
     /// The generation and path each document's prefs were computed for.
-    applied: HashMap<DocId, (u64, Option<PathBuf>)>,
+    applied: HashMap<DocId, (u64, Option<PathBuf>, Option<&'static str>)>,
     /// Built-in and user themes.
     pub themes: Vec<editor_config::theme::Theme>,
 }
@@ -98,9 +98,8 @@ impl Settings {
         loaded.errors
     }
 
-    /// The indentation the configuration asks for files of `path`.
-    pub fn prefs(&self, path: Option<&Path>) -> Prefs {
-        let language = path.and_then(language::for_path).map(|l| l.name);
+    /// The indentation the configuration asks for files of `language`.
+    pub fn prefs(&self, language: Option<&str>) -> Prefs {
         let (tab_size, spaces) = self.config.indent(language);
         Prefs::new(tab_size, spaces, self.config.editor.detect_indentation)
     }
@@ -252,11 +251,16 @@ impl App {
             let Some(doc) = self.ws.get_mut(id) else {
                 continue;
             };
-            let key = (generation, doc.buffer().path().map(Path::to_path_buf));
+            let language = crate::doc_language(doc).map(|c| c.name);
+            let key = (
+                generation,
+                doc.buffer().path().map(Path::to_path_buf),
+                language,
+            );
             if self.settings.applied.get(&id) == Some(&key) {
                 continue;
             }
-            doc.set_prefs(self.settings.prefs(key.1.as_deref()));
+            doc.set_prefs(self.settings.prefs(language));
             self.settings.applied.insert(id, key);
         }
     }

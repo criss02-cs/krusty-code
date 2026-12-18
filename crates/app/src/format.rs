@@ -14,7 +14,6 @@ use editor_lsp::lsp_types::request::Formatting;
 use editor_lsp::lsp_types::{
     DocumentFormattingParams, FormattingOptions, TextDocumentIdentifier, TextEdit,
 };
-use editor_syntax::language;
 use iced::Task;
 
 use crate::{App, Message};
@@ -76,8 +75,7 @@ impl App {
     /// Ctrl+S: formats first if the language wants it and the server can,
     /// then saves. `None`: save at once.
     pub(crate) fn format_before_save(&mut self, doc: DocId) -> Option<Task<Message>> {
-        let path = self.ws.get(doc)?.buffer().path()?;
-        let name = language::for_path(path)?.name;
+        let name = crate::doc_language(self.ws.get(doc)?)?.name;
         if !self.settings.config.format_on_save(name) || !self.can_format(doc) {
             return None;
         }

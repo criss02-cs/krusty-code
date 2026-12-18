@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
+use editor_core::ropey::Rope;
 use tree_sitter::{Language, Query};
 
 use crate::highlight::Highlight;
@@ -149,15 +150,15 @@ pub static LANGUAGES: [LanguageConfig; 8] = [
     LanguageConfig::new(
         "TOML",
         &["toml"],
-        &["Cargo.lock"],
+        &["Cargo.lock", "Pipfile", "poetry.lock", "uv.lock"],
         || tree_sitter_toml_ng::LANGUAGE.into(),
         &[tree_sitter_toml_ng::HIGHLIGHTS_QUERY],
         &[outline::TOML],
     ),
     LanguageConfig::new(
         "JSON",
-        &["json"],
-        &[],
+        &["json", "jsonc"],
+        &[".babelrc", ".eslintrc", ".prettierrc", "flake.lock"],
         || tree_sitter_json::LANGUAGE.into(),
         &[tree_sitter_json::HIGHLIGHTS_QUERY],
         &[outline::JSON],
@@ -166,7 +167,7 @@ pub static LANGUAGES: [LanguageConfig; 8] = [
     // in each paragraph.
     LanguageConfig::new(
         "Markdown",
-        &["md", "markdown"],
+        &["md", "markdown", "mdown", "mkd"],
         &[],
         || tree_sitter_md::LANGUAGE.into(),
         &[tree_sitter_md::HIGHLIGHT_QUERY_BLOCK],
@@ -237,6 +238,103 @@ pub fn for_path(path: &Path) -> Option<&'static LanguageConfig> {
         .find(|c| c.extensions.contains(&ext.as_str()))
 }
 
+/// The language of a document: its file name or extension, otherwise its
+/// content (a shebang on the first line, or a vim or Emacs modeline in the
+/// first or last lines). Only the edges of the text are read.
+pub fn detect(path: Option<&Path>, rope: &Rope) -> Option<&'static LanguageConfig> {
+    path.and_then(for_path).or_else(|| for_content(rope))
+}
+
+/// How many lines at each end may hold a modeline (as in vim).
+const MODELINE_LINES: usize = 5;
+/// The longest prefix of a line looked at.
+const LINE_PREFIX: usize = 512;
+
+fn for_content(rope: &Rope) -> Option<&'static LanguageConfig> {
+    let line = |i: usize| -> String { rope.line(i).chars().take(LINE_PREFIX).collect() };
+    let lines = rope.len_lines();
+    let first = line(0);
+    if let Some(language) = first.strip_prefix("#!").and_then(shebang) {
+        return Some(language);
+    }
+    let head = 0..lines.min(MODELINE_LINES);
+    let tail = lines.saturating_sub(MODELINE_LINES).max(head.end)..lines;
+    head.chain(tail).find_map(|i| modeline(&line(i)))
+}
+
+/// The interpreter of a shebang (without `#!`): `/usr/bin/python3`,
+/// `/usr/bin/env -S node --flag`.
+fn shebang(line: &str) -> Option<&'static LanguageConfig> {
+    let mut words = line.split_whitespace();
+    let mut program = base_name(words.next()?);
+    if program == "env" {
+        // The first word that is neither an option nor a variable.
+        program = base_name(words.find(|w| !w.starts_with('-') && !w.contains('='))?);
+    }
+    // python3, python3.12, pypy3
+    let program = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let name = match program {
+        "python" | "pypy" => "Python",
+        "node" | "nodejs" | "bun" | "qjs" => "JavaScript",
+        "deno" | "ts-node" | "tsx" => "TypeScript",
+        _ => return None,
+    };
+    by_name(name)
+}
+
+fn base_name(word: &str) -> &str {
+    word.rsplit(['/', '\\']).next().unwrap_or(word)
+}
+
+/// `vim: set ft=python:`, `vi: filetype=rust`, `-*- mode: python -*-`,
+/// `-*- python -*-`.
+fn modeline(line: &str) -> Option<&'static LanguageConfig> {
+    if let Some(start) = line.find("-*-") {
+        let rest = &line[start + 3..];
+        let inner = &rest[..rest.find("-*-")?];
+        let mode = if inner.contains(':') {
+            inner.split(';').find_map(|part| {
+                let (key, value) = part.split_once(':')?;
+                key.trim().eq_ignore_ascii_case("mode").then_some(value)
+            })?
+        } else {
+            inner
+        };
+        return alias(mode.trim());
+    }
+    let start = ["vim:", "vi:", "ex:"].iter().find_map(|tag| {
+        let at = line.find(tag)?;
+        // `vi:` must start the line or follow a blank (not `navi:`).
+        let blank = at == 0 || line[..at].ends_with(char::is_whitespace);
+        blank.then_some(at + tag.len())
+    })?;
+    line[start..]
+        .split([' ', '\t', ':'])
+        .find_map(|option| {
+            let (key, value) = option.split_once('=')?;
+            matches!(key, "ft" | "filetype" | "syntax").then_some(value)
+        })
+        .and_then(alias)
+}
+
+/// The language a modeline names (vim and Emacs names).
+fn alias(name: &str) -> Option<&'static LanguageConfig> {
+    let name = name.trim().to_ascii_lowercase();
+    let name = name.strip_suffix("-mode").unwrap_or(&name);
+    let canonical = match name {
+        "rust" | "rs" => "Rust",
+        "toml" => "TOML",
+        "json" | "jsonc" => "JSON",
+        "markdown" | "md" | "gfm" => "Markdown",
+        "python" | "py" => "Python",
+        "javascript" | "js" | "javascriptreact" | "jsx" | "js2" => "JavaScript",
+        "typescript" | "ts" => "TypeScript",
+        "typescriptreact" | "tsx" => "TSX",
+        _ => return None,
+    };
+    by_name(canonical)
+}
+
 /// The language called `name` (case-insensitive).
 pub fn by_name(name: &str) -> Option<&'static LanguageConfig> {
     LANGUAGES.iter().find(|c| c.name.eq_ignore_ascii_case(name))
@@ -273,5 +371,60 @@ mod tests {
         assert_eq!(name("Makefile"), None);
         assert_eq!(name("notes.txt"), None);
         assert_eq!(by_name("python").map(|c| c.name), Some("Python"));
+    }
+
+    fn detected(path: Option<&str>, text: &str) -> Option<&'static str> {
+        detect(path.map(Path::new), &Rope::from_str(text)).map(|c| c.name)
+    }
+
+    #[test]
+    fn content_names_the_language() {
+        let py = Some("Python");
+        assert_eq!(
+            detected(Some("script"), "#!/usr/bin/python3\nprint(1)\n"),
+            py
+        );
+        assert_eq!(detected(None, "#!/usr/bin/env python3.12\n"), py);
+        assert_eq!(
+            detected(None, "#!/usr/bin/env -S PYTHONPATH=. python -u\n"),
+            py
+        );
+        assert_eq!(
+            detected(None, "#! /usr/local/bin/node\n"),
+            Some("JavaScript")
+        );
+        assert_eq!(
+            detected(None, "#!/usr/bin/env -S deno run\n"),
+            Some("TypeScript")
+        );
+        assert_eq!(detected(None, "#!/bin/sh\n"), None);
+        // Modelines, in the first or last lines.
+        assert_eq!(
+            detected(None, "# -*- mode: python; coding: utf-8 -*-\n"),
+            py
+        );
+        assert_eq!(detected(None, "// -*- rust -*-\n"), Some("Rust"));
+        let tail = format!("{}# vim: set ft=toml:\n", "x\n".repeat(50));
+        assert_eq!(detected(None, &tail), Some("TOML"));
+        assert_eq!(
+            detected(None, "/* vi:filetype=typescriptreact */"),
+            Some("TSX")
+        );
+        let middle = format!("{0}// vim: ft=rust\n{0}", "x\n".repeat(20));
+        assert_eq!(detected(None, &middle), None);
+        assert_eq!(detected(None, "navi: ft=rust\n"), None);
+        assert_eq!(detected(None, "plain text"), None);
+        assert_eq!(detected(None, ""), None);
+    }
+
+    #[test]
+    fn the_file_name_wins_over_the_content() {
+        assert_eq!(detected(Some("a.rs"), "#!/usr/bin/python\n"), Some("Rust"));
+        assert_eq!(
+            detected(Some("notes.txt"), "#!/usr/bin/python\n"),
+            Some("Python")
+        );
+        assert_eq!(detected(Some("Pipfile"), ""), Some("TOML"));
+        assert_eq!(detected(Some("x.mkd"), ""), Some("Markdown"));
     }
 }
