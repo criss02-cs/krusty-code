@@ -217,6 +217,12 @@ insert_spaces = false
         .config;
         assert!(!c.format_on_save("Rust"));
         assert!(c.format_on_save("TypeScript"));
+        // C# is also `csharp`.
+        for table in ["csharp", "\"C#\""] {
+            let text = format!("[languages.{table}]\nformat_on_save = true");
+            let c = sources(&[("g.toml", &text)]).config;
+            assert!(c.format_on_save("C#"), "{table}");
+        }
     }
 
     #[test]

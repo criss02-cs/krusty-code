@@ -3,7 +3,7 @@
 3. sistemare shortcut ctrl/cmd + k per conflitti — FATTO
 4. rilevare in automatico il linguaggio del file aperto — FATTO
 5. avvio del server all'apertura di un progetto (sotto richiesta), con conseguente rilevamento del tipo di progetto — FATTO (in automatico)
-6. progetti C#
+6. progetti C# — FATTO (manca la prova con csharp-ls)
 7. ui delle impostazioni, per non far modificare il file a mano
 8. all'avvio dare una pagina di benvenuto, che però si può chiudere, lasciando vuoto l'editor... senza forzare ad avere un file 'untitled'
 9. fare comparazione con vscode in termini di prestazioni — FATTO

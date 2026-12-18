@@ -51,6 +51,8 @@ pub fn defaults() -> Vec<ServerConfig> {
                 ("JavaScript", "javascript"),
             ],
         ),
+        // `dotnet tool install -g csharp-ls`
+        ServerConfig::new("csharp-ls", "csharp-ls", &[], &[("C#", "csharp")]),
     ]
 }
 

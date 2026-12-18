@@ -39,7 +39,8 @@ pub const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` davanti a 
 # Formattazione al salvataggio (di default solo per Rust).
 # format_on_save = false
 
-# Per linguaggio (il nome come nella barra di stato, maiuscole ignorate).
+# Per linguaggio (il nome come nella barra di stato, maiuscole ignorate;
+# C# si scrive anche csharp).
 # [languages.python]
 # tab_size = 4
 # format_on_save = true

@@ -170,10 +170,14 @@ const FORMAT_ON_SAVE: &[&str] = &["rust"];
 
 impl Config {
     /// The settings of `language` (a name of `editor-syntax`, any case).
+    /// The table of `language` in `[languages]`: case is ignored, and `#`
+    /// may be written `sharp` (`[languages.csharp]` for C#).
     pub fn language(&self, language: &str) -> Option<&Language> {
+        let key = |s: &str| s.to_ascii_lowercase().replace('#', "sharp");
+        let language = key(language);
         self.languages
             .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(language))
+            .find(|(name, _)| key(name) == language)
             .map(|(_, l)| l)
     }
 

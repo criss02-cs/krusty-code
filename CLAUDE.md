@@ -462,6 +462,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   `[languages.x] lsp = { command, args }` messi **prima** dei default
   (`servers::defaults()`, ora `ServerConfig` di proprietà in `Arc`); i server già
   avviati con la stessa configurazione restano (`Manager::set_registry`).
+- `Config::language` ignora le maiuscole e accetta `sharp` per `#`: `[languages.csharp]`
+  vale per C# (altrimenti servirebbe `[languages."C#"]`).
 - Font: `widget::Font` passato a `EditorView::font`; se cambia, il widget rifà il
   `TextStyle` e svuota la `LineCache`. Una famiglia non installata ricade su
   quello incluso.
@@ -519,7 +521,7 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
 ### Linguaggi (`language.rs`)
 - Versioni: `tree-sitter 0.27`, grammatiche `tree-sitter-rust 0.24`, `-toml-ng 0.7`
   (`tree-sitter-toml` è ferma a una versione vecchia), `-json 0.24`, `-md 0.5`,
-  `-python 0.25`, `-javascript 0.25`, `-typescript 0.23`. Le grammatiche dipendono
+  `-python 0.25`, `-javascript 0.25`, `-typescript 0.23`, `-c-sharp 0.25`. Le grammatiche dipendono
   solo da `tree-sitter-language`: sono compatibili se la loro ABI (14 o 15) è in
   `MIN_COMPATIBLE_LANGUAGE_VERSION..=LANGUAGE_VERSION` (13..=15). Il test
   `every_language_loads` lo verifica.
@@ -1109,13 +1111,15 @@ iced non permette.
 ### Server
 - `SERVERS` (`servers.rs`): `rust-analyzer` (Rust), `pyright-langserver --stdio`
   (Python), `typescript-language-server --stdio` (TypeScript, TSX → `typescriptreact`,
-  JavaScript, `.jsx` → `javascriptreact`). Aggiungere un server = una voce con il nome
+  JavaScript, `.jsx` → `javascriptreact`), `csharp-ls` (C#; `dotnet tool install -g
+  csharp-ls`, mai provato: su questo PC non è installato). Aggiungere un server = una voce con il nome
   del linguaggio di `editor-syntax` e il `languageId`.
 - Un server per (configurazione, radice del workspace), avviato al primo documento del
   linguaggio, oppure **all'apertura della cartella** (avvio e "Apri cartella"): `sync_lsp`
   chiede a `editor_project::kind::languages` il tipo di progetto (`Cargo.toml` → Rust;
   `pyproject.toml`, `setup.py`, `requirements.txt`... → Python; `package.json`,
-  `tsconfig.json`, `deno.json`... → TypeScript, che è anche il server di JavaScript) e
+  `tsconfig.json`, `deno.json`... → TypeScript, che è anche il server di JavaScript;
+  `*.sln`, `*.slnx`, `*.csproj` → C#) e
   `Manager::prepare` li avvia senza documenti, una volta per cartella (`Lsp::prepared`).
   Solo la radice, non le sottocartelle; si avviano sempre, senza chiedere. Cambiando
   cartella `stop_unused` spegne quelli della vecchia senza documenti. `find_program` cerca nel PATH con PATHEXT (gli shim `.cmd` di npm); su

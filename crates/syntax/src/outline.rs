@@ -177,6 +177,20 @@ pub const JAVASCRIPT: &str = r"
 (variable_declarator name: (identifier) @name value: [(arrow_function) (function_expression)]) @function
 ";
 
+pub const C_SHARP: &str = r"
+(namespace_declaration name: (_) @name) @module
+(file_scoped_namespace_declaration name: (_) @name) @module
+(class_declaration name: (_) @name) @struct
+(struct_declaration name: (_) @name) @struct
+(record_declaration name: (_) @name) @struct
+(interface_declaration name: (_) @name) @interface
+(enum_declaration name: (_) @name) @enum
+(delegate_declaration name: (_) @name) @function
+(method_declaration name: (_) @name) @function
+(constructor_declaration name: (_) @name) @function
+(local_function_statement name: (_) @name) @function
+";
+
 /// Besides those of JavaScript.
 pub const TYPESCRIPT: &str = r"
 (abstract_class_declaration name: (_) @name) @struct
@@ -247,6 +261,19 @@ mod tests {
         assert_eq!(
             outline("TSX", "interface I {}\nenum E { A }\n"),
             ["Interface I", "Enum E"]
+        );
+        let cs = "namespace N;\npublic class A {\n    public A() {}\n    int F(int x) => x;\n}\ninterface I {}\nenum E { X }\nrecord R(int X);\n";
+        assert_eq!(
+            outline("C#", cs),
+            [
+                "Module N",
+                "  Struct A",
+                "    Function A",
+                "    Function F",
+                "  Interface I",
+                "  Enum E",
+                "  Struct R"
+            ]
         );
     }
 }

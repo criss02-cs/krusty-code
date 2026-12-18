@@ -138,7 +138,7 @@ impl LanguageConfig {
 /// I linguaggi noti. Le grammatiche dipendono solo da `tree-sitter-language`:
 /// vanno bene se la loro ABI (14 o 15) è tra quelle accettate da tree-sitter
 /// (`MIN_COMPATIBLE_LANGUAGE_VERSION..=LANGUAGE_VERSION`, 13..=15 nella 0.27).
-pub static LANGUAGES: [LanguageConfig; 8] = [
+pub static LANGUAGES: [LanguageConfig; 9] = [
     LanguageConfig::new(
         "Rust",
         &["rs"],
@@ -224,6 +224,14 @@ pub static LANGUAGES: [LanguageConfig; 8] = [
         ],
         &[outline::JAVASCRIPT, outline::TYPESCRIPT],
     ),
+    LanguageConfig::new(
+        "C#",
+        &["cs", "csx"],
+        &[],
+        || tree_sitter_c_sharp::LANGUAGE.into(),
+        &[tree_sitter_c_sharp::HIGHLIGHTS_QUERY],
+        &[outline::C_SHARP],
+    ),
 ];
 
 /// The language of `path`, from its file name or extension.
@@ -277,6 +285,7 @@ fn shebang(line: &str) -> Option<&'static LanguageConfig> {
         "python" | "pypy" => "Python",
         "node" | "nodejs" | "bun" | "qjs" => "JavaScript",
         "deno" | "ts-node" | "tsx" => "TypeScript",
+        "dotnet-script" => "C#",
         _ => return None,
     };
     by_name(name)
@@ -330,6 +339,7 @@ fn alias(name: &str) -> Option<&'static LanguageConfig> {
         "javascript" | "js" | "javascriptreact" | "jsx" | "js2" => "JavaScript",
         "typescript" | "ts" => "TypeScript",
         "typescriptreact" | "tsx" => "TSX",
+        "cs" | "csharp" | "c#" => "C#",
         _ => return None,
     };
     by_name(canonical)
