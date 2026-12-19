@@ -51,9 +51,26 @@ $env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # log LSP con i
   `git tag -a vX.Y.Z -m "Krusty Code X.Y.Z"` e `git push origin main --tags`. Il workflow
   `.github/workflows/release.yml` controlla che tag e versione coincidano, compila macOS
   arm64 e x86_64 (`cargo bundle`, `--target` sullo stesso runner: zip dell'`.app` e `.dmg`)
-  e Windows x64 (zip dell'exe), poi pubblica la release con le note generate dai commit.
+  e Windows x64 (zip dell'exe e installer), poi pubblica la release con le note generate dai commit.
   Lanciato a mano (Run workflow) lascia solo gli artifact. App non firmate: Gatekeeper e
   SmartScreen avvisano. Linux non è compreso (mai provato).
+- **Installer di Windows** (`packaging/windows/krustycode.iss`, Inno Setup 6): `cargo build
+  --release -p editor`, poi `iscc /DAppVersion=X.Y.Z packaging\windows\krustycode.iss` →
+  `dist\KrustyCode-setup.exe` (`dist/` è ignorata). Per l'utente senza amministratore
+  (`%LOCALAPPDATA%\Programs\Krusty Code`), o per tutti dal dialogo iniziale (`HKA`). Opzioni:
+  `krustycode` nel PATH (codice Pascal nello script: aggiunge e alla disinstallazione toglie la
+  cartella), "Apri con Krusty Code" nel menu di file (`*\shell`), cartelle e sfondo delle
+  cartelle (`Directory\shell`, `Directory\Background\shell`), "Apri con" per ~70 estensioni
+  (`OpenWithProgids` → `KrustyCode.File`, più `Applications\krustycode.exe`). Su Windows 11 le
+  voci sono sotto "Mostra altre opzioni": il menu nuovo vuole un pacchetto MSIX firmato. Provato
+  qui (installazione silenziosa, verbo del menu su cartella e file). I test di un'installazione
+  vanno lanciati nel terminale vero: dentro l'app di Claude registro HKCU e `%LOCALAPPDATA%`
+  sono una copia privata.
+- **macOS**: "Apri con" del Finder per file e cartelle da `packaging/macos/document-types.plist`
+  (`osx_info_plist_exts` di cargo-bundle, che inserisce il **frammento** così com'è nel `<dict>`
+  dell'Info.plist: niente intestazione). I file arrivano con `application:openURLs:`
+  (`dock_menu.rs`); il comando "Shell: installa il comando krustycode" scrive
+  `/usr/local/bin/krustycode` (`shell_command.rs`; password chiesta con `osascript` se serve).
 - `cargo test`/`cargo clippy` **non** aggiornano `target\debug\krustycode.exe`: prima di
   provare l'app a mano serve `cargo build -p editor` (o `cargo run`).
 - Su Windows un `krustycode.exe` in esecuzione blocca la ricompilazione di quel profilo
@@ -67,6 +84,8 @@ $env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # log LSP con i
 
 ```
 Cargo.toml                 workspace (resolver 3, edition 2024, lint condivisi)
+packaging/windows/krustycode.iss  installer di Windows (Inno Setup: PATH, menu, "Apri con")
+packaging/macos/document-types.plist  tipi di documento per l'Info.plist ("Apri con" del Finder)
 crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segmentation,
                            unicode-width
   buffer.rs       Buffer: Rope + path + LineEnding; open, serializzazione
@@ -162,7 +181,9 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   crash.rs        panic hook: avviso (altri thread) o resoconto e copie (UI)
   session.rs      istantanea dopo ogni messaggio, ripristino, cambio di cartella
   mac_menu.rs     macOS: toglie "Quit" dal menu di sistema (Cmd+Q passa dall'app)
-  dock_menu.rs    macOS: cartelle recenti nel menu del Dock (runtime ObjC, unsafe)
+  dock_menu.rs    macOS: cartelle recenti nel menu del Dock e file aperti dal Finder
+                  (`application:openURLs:`; runtime ObjC, unsafe)
+  shell_command.rs  il comando `krustycode` su macOS (script in /usr/local/bin)
   jump_list.rs    Windows: cartelle recenti nella jump list (COM, unsafe)
   frame_times.rs  tempi di disegno a schermo (comando `view.frame_times`)
   huge.rs         file enormi: quali sono, niente colori né LSP
@@ -1364,6 +1385,17 @@ iced non permette.
   si costruisce a ogni richiesta e la voce apre la cartella **nella stessa finestra**
   (`FolderPicked`). Solo compilato (clippy con `--target aarch64-apple-darwin` su un crate di
   prova con il solo modulo): mai provato.
+- **File aperti dal Finder** (macOS, `dock_menu.rs`): "Apri con" e il trascinamento sull'icona
+  non passano argomenti ma `application:openURLs:` al delegate, aggiunto come il menu del Dock.
+  Va aggiunto prima che AppKit finisca l'avvio (è lì che arrivano i file con cui l'app è stata
+  aperta): `dock_folders()` è chiamata in `boot`, che iced esegue dopo aver creato l'event loop
+  e prima di farlo girare. Una cartella diventa la cartella della finestra, un file una tab.
+  Lanciata da "Apri con", l'app apre prima l'ultima cartella (avvio dal Finder) e poi il file.
+  Solo compilato (stesso crate di prova): mai provato.
+- **Comando `krustycode` su macOS** (`shell_command.rs`): uno script `sh` che rende assoluto il
+  percorso (l'app parte in `/`) e fa `open -n -a "<app>" --args`, quindi una finestra nuova a
+  ogni chiamata; senza argomenti la cartella corrente. Solo da un `.app`. Un test esegue lo
+  script con un `open` finto (anche con lo `sh` di Git per Windows). Mai provato su macOS.
 - Nome e icona: il pacchetto resta `editor` (`cargo run -p editor`), l'eseguibile è
   `krustycode`, il titolo "file — cartella — KrustyCode". Le icone vengono da
   un'immagine 1024×1024 ritagliata sul riquadro arrotondato (angoli trasparenti);
@@ -1531,6 +1563,9 @@ Da fare quando serve (non sono stub nel codice):
 - Omnibar: al più 200 righe per elenco; riscansione dei file a ogni apertura (aperta, non vede i
   file creati nel frattempo); file fuori dalla radice non compaiono; rust-analyzer in
   `workspace/symbol` dà di norma solo i tipi, non le funzioni.
+- Installazione: ogni `krustycode` (comando, menu, "Apri con") apre una finestra nuova, anche
+  con l'editor già aperto (niente istanza unica); più file selezionati in Esplora file = una
+  finestra per file. Niente firma del codice né aggiornamenti automatici; su Linux niente.
 - Finestra senza decorazioni: provata solo su macOS. Su Windows e Linux da verificare
   ridimensionamento, snap, menu di sistema e ombra.
 - File watcher: i file aperti fuori dalla radice non sono osservati; un file

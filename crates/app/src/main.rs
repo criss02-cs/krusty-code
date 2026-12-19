@@ -47,6 +47,7 @@ mod search_bar;
 mod session;
 mod settings;
 mod settings_ui;
+mod shell_command;
 mod signature;
 mod status_bar;
 #[cfg(target_os = "macos")]
@@ -1072,6 +1073,7 @@ impl App {
             Cmd::Quit => self.request_quit(),
             Cmd::OpenLog => self.open_log(false),
             Cmd::OpenLspLog => self.open_log(true),
+            Cmd::InstallShellCommand => self.install_shell_command(),
             Cmd::Settings => self.toggle_settings_ui(),
             Cmd::SettingsFile => self.open_settings(false),
             Cmd::ProjectSettings => self.open_settings(true),
@@ -1738,11 +1740,17 @@ fn side_buttons() -> Task<Message> {
     Task::none()
 }
 
-/// On macOS the recent folders in the menu of the Dock (see [`dock_menu`]).
+/// On macOS the recent folders in the menu of the Dock and what the Finder
+/// opens with the app (see [`dock_menu`]): a folder becomes the folder of the
+/// window, a file a tab.
 #[cfg(target_os = "macos")]
 fn dock_folders() -> Task<Message> {
-    Task::run(dock_menu::listen(), |folder| {
-        Message::FolderPicked(Some(folder))
+    Task::run(dock_menu::listen(), |path| {
+        if path.is_dir() {
+            Message::FolderPicked(Some(path))
+        } else {
+            Message::OpenPicked(Some(path))
+        }
     })
 }
 

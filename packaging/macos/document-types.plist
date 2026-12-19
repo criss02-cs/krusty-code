@@ -1,0 +1,33 @@
+  <!-- Inserito così com'è nel <dict> dell'Info.plist da cargo-bundle (osx_info_plist_exts):
+       Krusty Code compare in "Apri con" del Finder per file e cartelle, come alternativa
+       (mai l'app predefinita). Solo il frammento: niente intestazione né <plist>. -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Cartella</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.folder</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>File di testo</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.text</string>
+                <string>public.source-code</string>
+                <string>public.script</string>
+                <string>public.data</string>
+            </array>
+        </dict>
+    </array>

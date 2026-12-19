@@ -1,5 +1,6 @@
 # Release: a ogni tag `v*` (es. `v0.2.0`) compila per macOS (Apple Silicon e Intel) e
-# Windows e pubblica una release di GitHub con i file da scaricare e le note generate dai
+# Windows (zip e installer di Inno Setup, `packaging/windows`) e pubblica una release di
+# GitHub con i file da scaricare e le note generate dai
 # commit. Il tag deve coincidere con `version` del Cargo.toml del workspace.
 # Si può lanciare anche a mano (Actions → Release → Run workflow): compila e lascia i file
 # negli artifact del run, senza pubblicare niente.
@@ -79,12 +80,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Compila
         run: cargo build --release -p editor
-      - name: Pacchetto
+      - name: Pacchetti (zip e installer)
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
           Compress-Archive -Path target/release/krustycode.exe `
             -DestinationPath "dist/KrustyCode-$env:GITHUB_REF_NAME-windows-x64.zip"
+          # Inno Setup 6 è nell'immagine del runner; altrimenti da Chocolatey.
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & $iscc /Q "/DAppVersion=$version" "/FKrustyCode-$env:GITHUB_REF_NAME-windows-x64-setup" packaging/windows/krustycode.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64

@@ -1,9 +1,12 @@
 //! macOS: le cartelle recenti nel menu del Dock (tasto destro sull'icona). Una
-//! voce apre la cartella in questa finestra, come "Apri cartella".
+//! voce apre la cartella in questa finestra, come "Apri cartella". Anche i file
+//! e le cartelle aperti dal Finder ("Apri con", trascinati sull'icona): AppKit
+//! li manda al delegate con `application:openURLs:`, non come argomenti.
 //!
-//! winit non gestisce il menu del Dock: due metodi si aggiungono alla classe del
-//! suo delegate (`applicationDockMenu:` e l'azione delle voci) con il runtime di
-//! Objective-C. Quarta eccezione a `unsafe_code`, decisa con l'utente.
+//! winit non gestisce né l'uno né l'altro: tre metodi si aggiungono alla classe
+//! del suo delegate (`applicationDockMenu:`, l'azione delle voci e
+//! `application:openURLs:`) con il runtime di Objective-C. Quarta eccezione a
+//! `unsafe_code`, decisa con l'utente.
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
@@ -15,10 +18,12 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
-use objc2_foundation::NSString;
+use objc2_foundation::{NSArray, NSString, NSURL};
 
 type DockMenu = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> *mut NSMenu;
 type OpenFolder = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut NSMenuItem);
+type OpenUrls =
+    unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut NSApplication, *mut NSArray<NSURL>);
 
 /// At most this many folders.
 const MAX: usize = 10;
@@ -37,9 +42,12 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::default();
 }
 
-/// Adds the menu, for the whole life of the app: the folders chosen come from
-/// the stream. To be called on the main thread once winit has set its delegate
-/// (it does when the event loop is created); elsewhere the stream is empty.
+/// Adds the menu and the files opened from the Finder, for the whole life of
+/// the app: the folders chosen and the paths opened come from the stream. To be
+/// called on the main thread once winit has set its delegate (it does when the
+/// event loop is created) and before AppKit finishes launching, which is when
+/// the files the app was launched with arrive: in `boot`, which iced calls
+/// before running the event loop. Elsewhere the stream is empty.
 pub fn listen() -> UnboundedReceiver<PathBuf> {
     let (tx, rx) = unbounded();
     let Some(mtm) = MainThreadMarker::new() else {
@@ -64,6 +72,11 @@ pub fn listen() -> UnboundedReceiver<PathBuf> {
             sel!(krustyOpenFolder:),
             std::mem::transmute::<OpenFolder, Imp>(open_folder),
             c"v@:@",
+        ) && add_method(
+            class,
+            sel!(application:openURLs:),
+            std::mem::transmute::<OpenUrls, Imp>(open_urls),
+            c"v@:@@",
         )
     };
     if added {
@@ -134,6 +147,34 @@ unsafe extern "C-unwind" fn open_folder(_this: *mut AnyObject, _cmd: Sel, sender
         let folder = usize::try_from(tag).ok().and_then(|i| state.folders.get(i));
         if let (Some(tx), Some(folder)) = (&state.tx, folder) {
             let _ = tx.unbounded_send(folder.clone());
+        }
+    });
+}
+
+/// `application:openURLs:` of the delegate: the files and folders opened from
+/// the Finder.
+unsafe extern "C-unwind" fn open_urls(
+    _this: *mut AnyObject,
+    _cmd: Sel,
+    _app: *mut NSApplication,
+    urls: *mut NSArray<NSURL>,
+) {
+    // SAFETY: AppKit passes the array of the URLs, alive during the call.
+    let Some(urls) = (unsafe { urls.as_ref() }) else {
+        return;
+    };
+    let paths: Vec<PathBuf> = urls
+        .to_vec()
+        .iter()
+        .filter(|url| url.isFileURL())
+        .filter_map(|url| url.path())
+        .map(|path| PathBuf::from(path.to_string()))
+        .collect();
+    STATE.with_borrow(|state| {
+        if let Some(tx) = &state.tx {
+            for path in paths {
+                let _ = tx.unbounded_send(path);
+            }
         }
     });
 }

@@ -40,7 +40,7 @@ iced_runtime = "0.14"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow", "block2", "objc2-core-foundation"] }
 
 # The jump list of the taskbar (jump_list.rs); the version of winit.
@@ -60,6 +60,8 @@ identifier = "it.cristianoaloigi.krustycode.editor"
 icon = ["crates/app/assets/icon.png"]
 category = "public.app-category.developer-tools"
 short_description = "Editor di codice"
+# "Apri con" del Finder per file e cartelle (CFBundleDocumentTypes).
+osx_info_plist_exts = ["packaging/macos/document-types.plist"]
 copyright = "© 2026"
 
 [package.metadata.bundle.osx]

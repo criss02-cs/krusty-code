@@ -22,6 +22,7 @@ pub enum Cmd {
     Quit,
     OpenLog,
     OpenLspLog,
+    InstallShellCommand,
     Settings,
     SettingsFile,
     Welcome,
@@ -246,6 +247,12 @@ pub static COMMANDS: &[Info] = &[
     app(Cmd::Quit, "app.quit", "Esci", QUIT),
     app(Cmd::OpenLog, "log.open", "Apri log", &[]),
     app(Cmd::OpenLspLog, "log.open_lsp", "Apri log LSP", &[]),
+    app(
+        Cmd::InstallShellCommand,
+        "shell.install_command",
+        "Shell: installa il comando krustycode",
+        &[],
+    ),
     app(
         Cmd::Settings,
         "settings.open",

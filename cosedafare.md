@@ -14,7 +14,7 @@
 14. shortcut per chiudere tutte le tab — FATTO
 15. gestione di altre codifiche oltre utf-8
 16. al tasto destro sull'icona (dock per macos o barra delle applicazioni) far vedere la lista delle cartelle recenti, come viene fatto in visual studio code — FATTO (macOS da provare)
-17. installer dell'applicazione, che permetta di far aprire file e/o cartelle con il comando krustycode <nome>. e che aggiunga 'Apri con Krusty Code' sul tasto destro di windows e macos (se possibile)
+17. installer dell'applicazione, che permetta di far aprire file e/o cartelle con il comando krustycode <nome>. e che aggiunga 'Apri con Krusty Code' sul tasto destro di windows e macos (se possibile) — FATTO
 18. possibilità di fare commit e push (e anche pull) da git — FATTO
 19. possibilità di eliminare un file con canc (e possibilità di revertare con ctrl + z) — FATTO
 20. nei file .md facendo tasto destro sull'albero dei file avere la possibilità di aprire direttamente la preview — FATTO
