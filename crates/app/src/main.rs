@@ -1534,7 +1534,7 @@ impl App {
                 (None, _) => file_tree::Sidebar::no_folder(&self.theme),
                 (Some(_), file_tree::Mode::Files) => {
                     let tree = self.sidebar.view(active, &self.git, &self.theme);
-                    column![tree.map(Message::Tree), self.outline_view()].into()
+                    self.with_outline(tree.map(Message::Tree))
                 }
                 (Some(root), file_tree::Mode::Search) => self
                     .project_search

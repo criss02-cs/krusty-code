@@ -198,7 +198,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   widget/mod.rs   EditorView: widget custom (disegno, input, scroll, IME)
   widget/long.rs  Piece: il layout di una riga, o del solo pezzo visibile se è lunghissima
   widget/diff.rs  DiffView: due testi affiancati in sola lettura (confronto di git)
-  widget/fold.rs  Fold: la parte sotto un titolo si apre e chiude con un'animazione
+  widget/fold.rs  Fold: la parte sotto un titolo si apre e chiude con un'animazione (commit, struttura)
   widget/terminal.rs TerminalView: disegno della griglia, tasti e mouse → TermEvent
   widget/layout.rs TextStyle (font, metriche, shaping colorato), LineLayout, LineCache
   lsp.rs          Lsp: Manager, eventi dei server, progress, messaggi; sync_lsp
@@ -508,7 +508,7 @@ Regole per ogni vista nuova:
   `no_color_is_written_by_hand`; le conversioni stanno solo in `app/src/theme.rs`.
 - **Solo componenti del kit** (`ui::`): `action`, `icon_button`, `pill`, `chip`, `segmented`,
   `tab`, `field`, `list_row`, `kbd`, `badge`, `caption`, `matched`, `pane`, `popover`,
-  `divider`, `scrim`, `tip`, `clipped`; le liste che scorrono usano `list_bar` (la barra accanto alle
+  `divider`, `scrim`, `tip`, `clipped`, `fold_title`; le liste che scorrono usano `list_bar` (la barra accanto alle
   righe, non sopra). Se manca qualcosa si aggiunge al kit, non nella vista.
 - **Spazi multipli di `GRID` (4 px)** o della sua metà; `GAP` (8) tra i gusci e intorno. Raggi: 8
   comandi, 12 gusci e popup, 16 omnibar, pillole. Ombre solo su ciò che galleggia.
@@ -526,7 +526,7 @@ winit non ridimensiona quelle senza bordi. Il menu File si apre dal logo.
 
 Struttura (`outline.rs`): `documentSymbol` del server, altrimenti la query di tree-sitter; i simboli
 seguono le modifiche fino alla risposta dopo. L'elenco costruisce solo le righe visibili (`Outline::top`,
-aggiornato da `on_scroll`): con migliaia di simboli costava ~6 ms per frame. Barra laterale STRUTTURA e breadcrumb. Messaggi delle
+aggiornato da `on_scroll`): con migliaia di simboli costava ~6 ms per frame. Barra laterale STRUTTURA (sotto l'albero; il titolo la chiude con `Fold::below`, che limita la parte sotto invece di quella sopra, e la stessa animazione dei commit) e breadcrumb. Messaggi delle
 diagnostiche a fine riga: `[editor] inline_diagnostics`.
 
 ## Temi (`config/src/theme.rs`, `app/src/theme.rs`)

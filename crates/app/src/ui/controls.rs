@@ -404,6 +404,23 @@ pub fn list_row<'a, M: Clone + 'a>(
     .style(move |_, status| row_style(&ui, state, status))
 }
 
+/// The title of a part that opens and closes (see `widget::Fold`): a click
+/// sends the message.
+pub fn fold_title<'a, M: Clone + 'a>(words: &str, open: bool, theme: &AppTheme) -> Button<'a, M> {
+    let arrow = if open {
+        super::Icon::ChevronDown
+    } else {
+        super::Icon::ChevronRight
+    };
+    let words = iced::widget::row![
+        super::icon(arrow, 12.0, color(theme.ui.muted)),
+        super::caption(words, theme)
+    ]
+    .spacing(1.5 * GRID)
+    .align_y(Alignment::Center);
+    list_row(words, RowState::Normal, theme)
+}
+
 /// A text field; the ring shows that it has the keyboard.
 pub fn field<'a, M: Clone + 'a>(
     placeholder: &str,

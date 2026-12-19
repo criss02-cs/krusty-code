@@ -19,11 +19,18 @@ pub struct Fold<'a, Message> {
     /// Above, title, below.
     children: [Element<'a, Message>; 3],
     open: bool,
-    /// Of the part above, at most, when the other is open.
-    max_top: f32,
+    limit: Limit,
+}
+
+/// Which part has a maximum height when both are shown: the other takes the rest.
+#[derive(Debug, Clone, Copy)]
+enum Limit {
+    Top(f32),
+    Bottom(f32),
 }
 
 impl<'a, Message> Fold<'a, Message> {
+    /// The part above is at most `max_top` tall when the other is open.
     pub fn new(
         top: impl Into<Element<'a, Message>>,
         title: impl Into<Element<'a, Message>>,
@@ -34,7 +41,22 @@ impl<'a, Message> Fold<'a, Message> {
         Self {
             children: [top.into(), title.into(), bottom.into()],
             open,
-            max_top,
+            limit: Limit::Top(max_top),
+        }
+    }
+
+    /// The part below is at most `max_bottom` tall, the one above takes the rest.
+    pub fn below(
+        top: impl Into<Element<'a, Message>>,
+        title: impl Into<Element<'a, Message>>,
+        bottom: impl Into<Element<'a, Message>>,
+        open: bool,
+        max_bottom: f32,
+    ) -> Self {
+        Self {
+            children: [top.into(), title.into(), bottom.into()],
+            open,
+            limit: Limit::Bottom(max_bottom),
         }
     }
 }
@@ -126,7 +148,11 @@ impl<Message> Widget<Message, Theme, Renderer> for Fold<'_, Message> {
         let title = child(1, 0.0, size.height);
         let height = title.size().height;
         let free = (size.height - height).max(0.0);
-        let opened = child(0, 0.0, free.min(self.max_top)).size().height;
+        // The height of the part above when the other is open.
+        let opened = match self.limit {
+            Limit::Top(max) => child(0, 0.0, free.min(max)).size().height,
+            Limit::Bottom(max) => free - child(2, 0.0, free.min(max)).size().height,
+        };
         // Up: a missing fraction of a pixel would show a scrollbar.
         let top = (free + (opened - free) * progress).ceil().min(free);
         let above = child(0, top, top);

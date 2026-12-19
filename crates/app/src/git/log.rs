@@ -89,18 +89,7 @@ impl History {
 
     /// The title of the list: a click hides it or shows it.
     pub fn title<'a>(&self, theme: &AppTheme) -> Element<'a, Msg> {
-        let arrow = if self.collapsed {
-            Icon::ChevronRight
-        } else {
-            Icon::ChevronDown
-        };
-        let words = row![
-            ui::icon(arrow, 12.0, color(theme.ui.muted)),
-            ui::caption("Commit", theme)
-        ]
-        .spacing(1.5 * GRID)
-        .align_y(Alignment::Center);
-        ui::list_row(words, RowState::Normal, theme)
+        ui::fold_title("Commit", !self.collapsed, theme)
             .on_press(Msg::ToggleCommits)
             .into()
     }

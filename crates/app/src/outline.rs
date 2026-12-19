@@ -21,6 +21,7 @@ use iced::{Alignment, Color, Element, Length, Padding, Task};
 
 use crate::theme::{AppTheme, color};
 use crate::ui::{self, GRID, RowState};
+use crate::widget::fold::Fold;
 use crate::{App, Message, background};
 
 const DELAY: Duration = Duration::from_millis(400);
@@ -150,6 +151,8 @@ pub enum Msg {
     Reveal(PaneId, PathBuf),
     /// The list moved: its top, in pixels.
     Scrolled(f32),
+    /// The title: the list opens or closes.
+    Toggle,
 }
 
 #[derive(Default)]
@@ -161,6 +164,7 @@ pub struct Outline {
     shown: Option<usize>,
     /// Where the list is scrolled to: only the rows around are built.
     top: f32,
+    pub collapsed: bool,
 }
 
 impl Outline {
@@ -367,6 +371,7 @@ impl App {
             }
             Msg::Jump(at) => return self.go_to(at),
             Msg::Scrolled(top) => self.outline.top = top,
+            Msg::Toggle => self.outline.collapsed = !self.outline.collapsed,
             Msg::Reveal(pane, path) => {
                 self.focus_pane(pane);
                 self.sidebar.reveal(&path);
@@ -397,8 +402,24 @@ impl App {
         )
     }
 
-    /// STRUTTURA, below the file tree; nothing for a text without symbols.
-    pub(crate) fn outline_view(&self) -> Option<Element<'_, Message>> {
+    /// The file tree with STRUTTURA below, which opens and closes.
+    pub(crate) fn with_outline<'a>(&'a self, tree: Element<'a, Message>) -> Element<'a, Message> {
+        let Some(list) = self.outline_view() else {
+            return tree;
+        };
+        let theme = &self.theme;
+        let open = !self.outline.collapsed;
+        let title =
+            ui::fold_title("Struttura", open, theme).on_press(Message::Outline(Msg::Toggle));
+        let title = column![
+            ui::divider(theme),
+            container(title).padding([GRID, 1.5 * GRID])
+        ];
+        Fold::below(tree, title, list, open, HEIGHT).into()
+    }
+
+    /// The list of STRUTTURA; nothing for a text without symbols.
+    fn outline_view(&self) -> Option<Element<'_, Message>> {
         let theme = &self.theme;
         let symbols = self.outline.of(self.ws.active_id());
         if symbols.is_empty() {
@@ -438,16 +459,7 @@ impl App {
             .direction(ui::list_bar())
             .style(ui::scroll_style(theme.ui))
             .width(Length::Fill);
-        let title = container(ui::caption("Struttura", theme))
-            .padding(Padding::from([1.5 * GRID, 4.0 * GRID]).top(3.0 * GRID));
-        Some(
-            column![
-                ui::divider(theme),
-                title,
-                container(list).max_height(HEIGHT)
-            ]
-            .into(),
-        )
+        Some(container(list).max_height(HEIGHT).into())
     }
 
     /// The path of the document and the symbols around the cursor.
@@ -543,6 +555,18 @@ mod tests {
         assert_eq!(names(&ui.app).last().unwrap(), "Uno");
         ui.wait("di nuovo", |app| app.outline.symbols.len() == 4);
         assert!(names(&ui.app).contains(&"Nuovo".to_owned()));
+        // The title closes the list: its rows get no clicks, the title does.
+        let row = ui.find("Uno").center();
+        ui.click_on("STRUTTURA");
+        assert!(ui.app.outline.collapsed);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        ui.frame();
+        ui.shot("outline-collapsed");
+        let before = ui.app.primary().head;
+        ui.click(row.x, row.y);
+        assert_eq!(ui.app.primary().head, before);
+        ui.click_on("STRUTTURA");
+        assert!(!ui.app.outline.collapsed);
         // The folder in the breadcrumb.
         ui.app.sidebar.visible = false;
         ui.frame();
