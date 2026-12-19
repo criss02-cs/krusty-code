@@ -541,6 +541,10 @@ impl App {
                 operation::focus(widget::EDITOR_ID)
             }
             Message::Tab(pane, tabs::Msg::Close(id)) => self.request_close(vec![(pane, id)], false),
+            Message::Tab(pane, tabs::Msg::Show(show)) => {
+                self.focus_pane(pane);
+                self.show_preview(pane, show)
+            }
             Message::Tab(pane, tabs::Msg::Menu) => {
                 self.focus_pane(pane);
                 return self.update(Message::OpenMenu(menu::Which::Pane));

@@ -1223,7 +1223,10 @@ iced non permette.
   conserva il suo stato e non riceve `Edit`/`Pointer`, come sotto la pagina di benvenuto),
   solo mentre la tab attiva è un file Markdown; il modo è del pannello, non della tab.
   `Only` arriva da "Apri l'anteprima" nel menu dell'albero (solo sui file Markdown) e dal
-  comando "Markdown: apri l'anteprima". `pulldown-cmark` (tabelle, barrato, caselle)
+  comando "Markdown: apri l'anteprima". Sulla barra delle tab, a destra e solo per i file
+  Markdown, la scelta come in VS Code (`tabs::show_choice`, un `segmented` con le icone
+  Testo / Testo e anteprima / Anteprima, `tabs::Msg::Show`); tornando al testo l'editor
+  riprende la tastiera. `pulldown-cmark` (tabelle, barrato, caselle)
   → `Block` (titoli, paragrafi, voci con profondità, citazioni, codice colorato con
   `markdown::highlight`, tabelle, immagini, righe), rifatti per `(revision, generazione del
   tema)` e disegnati con `rich_text`. Lo scroll segue l'editor **in proporzione**

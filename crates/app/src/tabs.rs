@@ -5,6 +5,7 @@ use editor_core::{DocId, Document, PaneId, Workspace};
 use iced::widget::{container, hover, mouse_area, row, scrollable, space};
 use iced::{Alignment, Element, Length, Padding, mouse};
 
+use crate::preview::Show;
 use crate::theme::{AppTheme, color};
 use crate::ui::{self, GRID, Icon};
 
@@ -14,17 +15,21 @@ pub enum Msg {
     Close(DocId),
     /// What can be done with the pane.
     Menu,
+    /// The text or the preview of a Markdown document.
+    Show(Show),
 }
 
 pub const HEIGHT: f32 = 44.0;
 
 /// The tabs of `pane`. With several panes only the `focused` one has the
-/// rust line under its active tab.
+/// rust line under its active tab. `preview`: the active document is Markdown,
+/// shown that way (a choice on the right, as in VS Code).
 pub fn view<'a>(
     ws: &'a Workspace,
     pane: PaneId,
     focused: bool,
     blank: bool,
+    preview: Option<Show>,
     theme: &AppTheme,
 ) -> Element<'a, Msg> {
     let active = ws.active_in(pane);
@@ -55,6 +60,7 @@ pub fn view<'a>(
     .width(Length::Fill);
     row![
         bar,
+        preview.map(|shown| show_choice(shown, theme)),
         ui::small_icon_button(Icon::More, false, theme).on_press(Msg::Menu),
     ]
     .spacing(2.0 * GRID)
@@ -62,6 +68,29 @@ pub fn view<'a>(
     .height(HEIGHT)
     .align_y(Alignment::Center)
     .into()
+}
+
+/// Text, both, preview.
+fn show_choice<'a>(shown: Show, theme: &AppTheme) -> Element<'a, Msg> {
+    let ui = theme.ui;
+    let segment = |which: Icon, words: &'static str, show: Show| {
+        let tint = if shown == show {
+            ui.foreground
+        } else {
+            ui.muted
+        };
+        let glyph = ui::icon(which, 14.0, color(tint));
+        let content = ui::tip(glyph, words, iced::widget::tooltip::Position::Bottom, theme);
+        (content, shown == show, Msg::Show(show))
+    };
+    let segments = [
+        segment(Icon::Code, "Testo", Show::Text),
+        segment(Icon::Split, "Testo e anteprima", Show::Side),
+        segment(Icon::Eye, "Anteprima", Show::Only),
+    ];
+    container(ui::segmented(segments, theme))
+        .width(3.0 * 8.0 * GRID)
+        .into()
 }
 
 fn tab<'a>(

@@ -255,8 +255,21 @@ impl App {
         let focused = pane == self.ws.pane();
         // An empty pane has no tab (see `welcome.rs`).
         let blank = self.is_blank(pane);
-        let tabs = tabs::view(&self.ws, pane, focused && !blank, blank, &self.theme)
-            .map(move |msg| Message::Tab(pane, msg));
+        let markdown = self
+            .ws
+            .active_in(pane)
+            .and_then(|id| self.ws.get(id))
+            .is_some_and(crate::preview::is_markdown);
+        let preview = (markdown && !blank).then(|| self.preview_mode(pane));
+        let tabs = tabs::view(
+            &self.ws,
+            pane,
+            focused && !blank,
+            blank,
+            preview,
+            &self.theme,
+        )
+        .map(move |msg| Message::Tab(pane, msg));
         // The bar works on the active view, and is shown over it.
         let bar: Element<'_, Message> = match &self.search {
             Some(bar) if focused => bar

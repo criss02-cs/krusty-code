@@ -45,6 +45,8 @@ icons! {
     Word => "whole-word",
     Regex => "regex",
     Reset => "rotate-ccw",
+    Code => "code",
+    Eye => "eye",
 }
 
 impl Icon {

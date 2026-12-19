@@ -854,6 +854,13 @@ mod tests {
         // The text cannot be changed under the preview.
         ui.type_text("x");
         assert!(!ui.app.doc().is_modified());
+        // The choice on the tab bar.
+        ui.send(Message::Tab(pane, crate::tabs::Msg::Show(Show::Side)));
+        assert_eq!(ui.app.previewing(pane), Some(ui.app.ws.active_id()));
+        ui.shot("preview-choice");
+        ui.send(Message::Tab(pane, crate::tabs::Msg::Show(Show::Text)));
+        assert_eq!(ui.app.preview_mode(pane), Show::Text);
+        assert!(!ui.app.editor_hidden(pane));
         // Not for other files.
         let other = dir.write("a.txt", "");
         ui.send(Message::Tree(crate::file_tree::Msg::RightClick(Some(
