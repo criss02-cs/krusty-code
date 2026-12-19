@@ -1,7 +1,10 @@
 //! Barra laterale con l'albero dei file (Ctrl+B): ridimensionabile, cartelle
 //! lette quando si aprono, file ignorati in grigio o nascosti, file attivo
 //! evidenziato, tastiera (↑/↓, ←/→, Invio, F2, Esc), menu contestuale (nuovo
-//! file o cartella, rinomina, elimina nel cestino, copia percorso).
+//! file o cartella, rinomina, elimina nel cestino, copia percorso). Canc
+//! elimina senza chiedere e Ctrl+Z ripristina (`undo.rs`).
+
+mod undo;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,6 +25,10 @@ use crate::{App, Message, widget};
 /// The field of a new name (new file, rename).
 pub const INPUT_ID: Id = Id::new("tree-input");
 const SCROLL_ID: Id = Id::new("tree-scroll");
+/// No widget has it: focusing it takes the keyboard from the editor. A click
+/// on the tree does not reach the editor, which would let it go (iced's
+/// `stack` stops an event that a widget before it has captured).
+const KEYBOARD_ID: Id = Id::new("tree-keyboard");
 const MIN_WIDTH: f32 = 200.0;
 const MAX_WIDTH: f32 = 600.0;
 const INDENT: f32 = 12.0;
@@ -138,6 +145,8 @@ pub struct Sidebar {
     folded: bool,
     /// The list's scroll and height, to keep the selection in view.
     scroll: (f32, f32),
+    /// Deletions that Ctrl+Z undoes.
+    trash: undo::Trash,
 }
 
 impl Sidebar {
@@ -153,6 +162,7 @@ impl Sidebar {
             editing: None,
             folded: false,
             scroll: (0.0, 0.0),
+            trash: undo::Trash::default(),
         }
     }
 
@@ -457,12 +467,11 @@ impl App {
                 sidebar.tree.selected = Some(path.clone());
                 if path.is_dir() {
                     sidebar.tree.toggle(&path);
-                    Task::none()
                 } else {
                     // The tree keeps the keyboard.
                     self.open_file(&path);
-                    Task::none()
                 }
+                operation::focus(KEYBOARD_ID)
             }
             Msg::RightClick(path) => {
                 let path = path.unwrap_or_else(|| sidebar.tree.root().to_path_buf());
@@ -470,7 +479,7 @@ impl App {
                 sidebar.editing = None;
                 sidebar.tree.selected = Some(path.clone());
                 sidebar.menu = Some(ContextMenu { path, at: cursor() });
-                Task::none()
+                operation::focus(KEYBOARD_ID)
             }
             Msg::Fold => {
                 sidebar.folded = !sidebar.folded;
@@ -658,20 +667,67 @@ impl App {
 
     /// The delete was confirmed.
     pub(crate) fn delete_file(&mut self, path: &Path) -> Task<Message> {
-        match trash::delete(path) {
-            Ok(()) => {
-                if let Some(parent) = path.parent() {
-                    self.sidebar.tree.refresh(parent);
-                }
-            }
-            Err(e) => {
-                self.show_modal(Modal::Error {
-                    title: "Impossibile spostare nel cestino".to_owned(),
-                    details: format!("{}\n{e}", path.display()),
-                });
-            }
+        self.trash_path(path, undo::Deleted::read(path))
+    }
+
+    /// Into the trash; with a copy Ctrl+Z (in the tree) brings it back.
+    fn trash_path(&mut self, path: &Path, copy: Option<undo::Deleted>) -> Task<Message> {
+        let rows = self.sidebar.tree.rows();
+        let index = rows.iter().position(|r| r.entry.path == path);
+        if let Err(e) = undo::to_trash(path) {
+            self.show_modal(Modal::Error {
+                title: "Impossibile spostare nel cestino".to_owned(),
+                details: format!("{}\n{e}", path.display()),
+            });
+            return Task::none();
         }
-        Task::none()
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let tree = &mut self.sidebar.tree;
+        if let Some(parent) = path.parent() {
+            tree.refresh(parent);
+        }
+        // The row that took its place, as in VS Code.
+        let rows = tree.rows();
+        tree.selected = index
+            .and_then(|i| rows.get(i.min(rows.len().saturating_sub(1))))
+            .map(|r| r.entry.path.clone());
+        self.notice = Some(match copy {
+            Some(copy) => {
+                self.sidebar.trash.push(copy);
+                let undo = self
+                    .keymap
+                    .shortcut(crate::commands::Cmd::Undo)
+                    .map_or_else(String::new, |k| format!(" ({k} per ripristinarlo)"));
+                format!("«{name}» nel cestino{undo}")
+            }
+            None => format!("«{name}» nel cestino"),
+        });
+        self.sidebar.scroll_to_selected()
+    }
+
+    /// Ctrl+Z in the tree: the last deletion comes back.
+    fn undo_delete(&mut self) -> Task<Message> {
+        let Some(deleted) = self.sidebar.trash.pop() else {
+            return Task::none();
+        };
+        if let Err(e) = deleted.restore() {
+            self.show_modal(Modal::Error {
+                title: "Impossibile ripristinare".to_owned(),
+                details: e.to_string(),
+            });
+            return Task::none();
+        }
+        self.after_create(&deleted.path);
+        self.sidebar.tree.selected = Some(deleted.path.clone());
+        let name = deleted.path.file_name().map_or_else(
+            || deleted.path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        self.notice = Some(format!("«{name}» ripristinato"));
+        self.sidebar.scroll_to_selected()
     }
 
     /// Opens `path` in a tab without moving the keyboard to the editor.
@@ -722,6 +778,18 @@ impl App {
                 let selected = sidebar.tree.selected.clone()?;
                 self.tree_action(MenuAction::Rename, selected)
             }
+            TreeKey::Delete => {
+                let selected = sidebar.tree.selected.clone()?;
+                if selected == sidebar.tree.root() {
+                    return Some(Task::none());
+                }
+                match undo::Deleted::read(&selected) {
+                    Some(copy) => self.trash_path(&selected, Some(copy)),
+                    // Too large to undo: as from the menu, it asks.
+                    None => self.tree_action(MenuAction::Delete, selected),
+                }
+            }
+            TreeKey::Undo => self.undo_delete(),
             TreeKey::Escape => {
                 sidebar.focused = false;
                 operation::focus(widget::EDITOR_ID)
@@ -754,6 +822,8 @@ pub enum TreeKey {
     Side { right: bool },
     Enter,
     Rename,
+    Delete,
+    Undo,
     Escape,
 }
 
@@ -767,4 +837,51 @@ fn create_file(path: &Path) -> std::io::Result<()> {
         .create_new(true)
         .open(path)
         .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use editor_core::Workspace;
+    use iced::keyboard::Modifiers;
+    use iced::keyboard::key::Named;
+
+    use crate::ui_test::{MOD, TempDir, Ui};
+
+    #[test]
+    fn delete_and_undo_in_the_tree() {
+        let dir = TempDir::new("tree-delete");
+        dir.write("cartella/dentro.txt", "uno");
+        dir.write("nota.txt", "due");
+        let aperto = dir.write("aperto.md", "tre");
+        let mut ws = Workspace::new(&dir.0);
+        ws.open(aperto).unwrap();
+        let mut ui = Ui::new(ws);
+        ui.click_on("nota.txt");
+        assert!(ui.app.sidebar.focused);
+        ui.key(Named::Delete, Modifiers::empty());
+        assert!(!dir.0.join("nota.txt").exists());
+        // The editor kept its text.
+        assert_eq!(ui.app.doc().rope().to_string(), "due");
+        // Ctrl+Z with the editor would undo text: the tree has the keyboard.
+        ui.click_on("cartella");
+        ui.key(Named::Delete, Modifiers::empty());
+        assert!(!dir.0.join("cartella").exists());
+        ui.chord("z", MOD);
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join("cartella/dentro.txt")).unwrap(),
+            "uno"
+        );
+        assert_eq!(
+            ui.app.sidebar.tree.selected.as_deref(),
+            Some(dir.0.join("cartella").as_path())
+        );
+        ui.chord("z", MOD);
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join("nota.txt")).unwrap(),
+            "due"
+        );
+        // Nothing left: nothing happens.
+        ui.chord("z", MOD);
+        assert!(ui.app.modal.is_none());
+    }
 }

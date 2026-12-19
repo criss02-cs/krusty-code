@@ -16,3 +16,15 @@
 16. al tasto destro sull'icona (dock per macos o barra delle applicazioni) far vedere la lista delle cartelle recenti, come viene fatto in visual studio code — FATTO (macOS da provare)
 17. installer dell'applicazione, che permetta di far aprire file e/o cartelle con il comando krustycode <nome>. e che aggiunga 'Apri con Krusty Code' sul tasto destro di windows e macos (se possibile)
 18. possibilità di fare commit e push (e anche pull) da git — FATTO
+19. possibilità di eliminare un file con canc (e possibilità di revertare con ctrl + z) — FATTO
+20. nei file .md facendo tasto destro sull'albero dei file avere la possibilità di aprire direttamente la preview
+21. quando si apre un file .md in alto a destra inserire la scelta tra: texteditor e preview. come viene fatto su visual studio code
+22. possibilità di revertare le modifiche git e context menù su ogni file modificato con tutte le opzioni che ha presente vscode
+    a. Open Changes
+    b. Open file
+    c. Open File (HEAD)
+    d. Discard changes
+    e. Stage Changes
+    f. Add to .gitignore
+    g. Reveal in File Explorer/Finder
+    h. Reveal in Explorer View

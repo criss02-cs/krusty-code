@@ -67,6 +67,8 @@ pub enum Global {
     Side {
         right: bool,
     },
+    /// Canc (Cmd+Backspace on macOS, as in the Finder): the file tree.
+    Delete,
     /// Any other key press (it cancels a pending chord, closes the menu).
     Other,
 }
@@ -298,6 +300,10 @@ pub fn fixed(key: &Key, m: Modifiers) -> Option<Global> {
             Some(Global::Side {
                 right: *arrow == Named::ArrowRight,
             })
+        }
+        Key::Named(Named::Delete) if m.is_empty() => Some(Global::Delete),
+        Key::Named(Named::Backspace) if cfg!(target_os = "macos") && m == Modifiers::LOGO => {
+            Some(Global::Delete)
         }
         Key::Named(Named::Control | Named::Shift | Named::Alt | Named::Super) => None,
         _ => Some(Global::Other),

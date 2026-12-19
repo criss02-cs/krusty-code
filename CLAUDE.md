@@ -189,6 +189,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
                   anteprima della sostituzione, Sostituisci tutto
   file_tree.rs    barra laterale: albero, splitter, menu contestuale, operazioni
                   sui file (nuovo, rinomina, cestino, copia percorso)
+  file_tree/undo.rs  copia di un file eliminato, per Ctrl+Z
   dialog.rs       dialoghi di file rfd asincroni con la finestra come parent
   modal.rs        modale disegnato dall'app: conferma di chiusura, errori, resoconti
   menu.rs         menu disegnati dall'app (logo, progetto, "⋯" dei pannelli)
@@ -876,12 +877,21 @@ iced non permette.
   tolto da un click nell'editor, Esc, Ctrl+F/P...). I tasti arrivano come
   `Global` (↑/↓, ←/→ = `Global::Side`, Invio, F2 = `Cmd::Rename`, Esc) solo se
   nessun campo li ha usati (`Status::Ignored`); Invio apre il file e passa
-  all'editor, il click apre il file e lascia la tastiera all'albero.
+  all'editor, il click apre il file e lascia la tastiera all'albero. Il click sull'albero
+  toglie il focus all'editor con `focus(KEYBOARD_ID)` (un id che nessun widget ha): lo
+  `stack` di iced ferma un evento già catturato, e il click non arriverebbe all'editor.
+- **Canc** (Cmd+Backspace su macOS, `Global::Delete`) manda nel cestino senza chiedere e
+  **Ctrl+Z** (con l'albero che ha la tastiera: `App::key` trasforma l'undo dell'editor in
+  `TreeKey::Undo`) lo ripristina (`file_tree/undo.rs`): prima del cestino si legge una copia
+  in memoria (file o cartella intera, al più 64 MB, niente link), che Ctrl+Z riscrive se al
+  suo posto non c'è niente; le ultime 20. Oltre i 64 MB Canc chiede come il menu. Il cestino
+  tiene comunque la sua copia (su macOS il crate `trash` non dice dove la mette). Nei test
+  `to_trash` cancella e basta, per non toccare il cestino dell'utente.
 - Menu contestuale (click destro su una riga o sul vuoto = radice): overlay dello
   `stack` alla posizione del mouse, che la subscription salva in un `AtomicU64`
   (un messaggio per ogni movimento ricostruirebbe la vista). Nuovo file/cartella
   (campo nella cartella, anche `a/b.rs`), Rinomina (campo al posto della riga,
-  anche F2), Elimina (modale, poi `trash::delete`), copia percorso assoluto o
+  anche F2), Elimina (modale, poi nel cestino, annullabile come Canc), copia percorso assoluto o
   relativo.
 - Rinomina: `fs::rename` (rifiutato se la destinazione esiste, a meno che sia
   lo stesso file scritto con altre maiuscole: `is_same_entry`),
@@ -1507,7 +1517,8 @@ Da fare quando serve (non sono stub nel codice):
   nessuna ricarica dei `.editorconfig` modificati.
 - Albero dei file: niente `workspace/willRenameFiles` (le modifiche che il server
   proporrebbe prima di un rename, es. i `mod` di Rust), niente trascinamento di file,
-  niente selezione multipla, eliminazione senza annullamento (resta il cestino).
+  niente selezione multipla; Ctrl+Z ripristina solo le eliminazioni (non rinomina né
+  creazioni), e i permessi e le date dei file ripristinati non sono quelli di prima.
   Il crate `trash` è segnato "unmaintained" su crates.io (scelto con l'utente:
   l'alternativa era codice COM `unsafe` nostro).
 - Barra delle tab: nessun riordino, nessun menu; con molte tab si scorre in

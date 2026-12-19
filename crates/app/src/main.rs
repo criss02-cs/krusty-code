@@ -824,6 +824,13 @@ impl App {
                 self.menu = None;
                 None
             }
+            // Ctrl+Z is the editor's, but with the tree it undoes a deletion.
+            Resolved::None
+                if self.sidebar.focused
+                    && self.keymap.editor_command(&chord) == Some(Cmd::Undo) =>
+            {
+                Some(Global::Run(Cmd::Undo))
+            }
             Resolved::None => keymap::fixed(&press.key, press.modifiers),
         }
     }
@@ -842,6 +849,7 @@ impl App {
             Global::Other
                 | Global::Arrow { .. }
                 | Global::Side { .. }
+                | Global::Delete
                 | Global::Enter { .. }
                 | Global::EnterAside
                 | Global::Tab { .. }
@@ -862,6 +870,8 @@ impl App {
                 Global::Enter { shift: false } => Some(file_tree::TreeKey::Enter),
                 Global::Escape => Some(file_tree::TreeKey::Escape),
                 Global::Run(Cmd::Rename) => Some(file_tree::TreeKey::Rename),
+                Global::Delete => Some(file_tree::TreeKey::Delete),
+                Global::Run(Cmd::Undo) => Some(file_tree::TreeKey::Undo),
                 _ => None,
             };
             if let Some(task) = tree_key.and_then(|k| self.tree_key(k)) {
@@ -923,6 +933,7 @@ impl App {
             | Global::Tab { .. }
             | Global::Arrow { .. }
             | Global::Side { .. }
+            | Global::Delete
             | Global::Other => Task::none(),
         }
     }
