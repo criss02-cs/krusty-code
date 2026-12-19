@@ -808,7 +808,7 @@ iced non permette.
   nell'editor o una modifica. Colori: `[git]` nei temi.
 
 - Vista **GIT** della barra laterale (Ctrl+Shift+G, `view.git`; `Git::view`): i file diversi
-  dall'ultimo commit (`Snapshot::changes`; N nuovo, M modificato, E eliminato, ! conflitto),
+  dall'ultimo commit (`Snapshot::changes`; A aggiunto, U non tracciato, M modificato, D eliminato, ! conflitto),
   il loro numero nell'etichetta. Click = confronto affiancato (un file nuovo si apre e
   basta).
 - **Commit, push e pull** (`git/remote.rs`, `editor_git::{commit, push, pull}`): in cima alla

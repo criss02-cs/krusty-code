@@ -366,7 +366,7 @@ fn status_color(status: Status, theme: &AppTheme) -> Color {
 fn status_letter(status: Status) -> &'static str {
     match status {
         Status::New => "A",
-        Status::Untracked => "?",
+        Status::Untracked => "U",
         Status::Modified => "M",
         Status::Deleted => "D",
         Status::Conflict => "!",
@@ -1256,7 +1256,7 @@ mod tests {
         let letters =
             |app: &App| [&a, &b, &new, &log].map(|p| app.git.letter(p, &app.theme).map(|l| l.0));
         ui.wait("lettere", |app| {
-            letters(app) == [Some("M"), None, Some("?"), None]
+            letters(app) == [Some("M"), None, Some("U"), None]
         });
         ui.shot("git-colors");
 
