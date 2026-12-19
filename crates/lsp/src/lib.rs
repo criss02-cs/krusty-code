@@ -4,6 +4,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod client;
+pub mod install;
 pub mod jsonrpc;
 pub mod log;
 pub mod manager;

@@ -91,8 +91,13 @@ impl App {
         self.watch.global = !extra.is_empty();
         let slot = Arc::downgrade(&self.watch.watcher);
         let root = self.ws.root().map(Path::to_path_buf);
-        // On macOS inside the configuration folder: we write there all the time.
-        let ours = [editor_config::backup_dir(), editor_config::log_dir()];
+        // On macOS inside the configuration folder: we write there all the time
+        // (and npm writes thousands of files while installing a server).
+        let ours = [
+            editor_config::backup_dir(),
+            editor_config::log_dir(),
+            editor_config::servers_dir(),
+        ];
         // Starting reads the whole root: seconds or minutes if it is huge.
         background::start("watcher", move || {
             let git_dirs = root.as_deref().map(editor_git::git_dirs);

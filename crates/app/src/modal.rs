@@ -54,6 +54,14 @@ pub enum Modal {
         files: usize,
         replacement: String,
     },
+    /// "Install the language server `name`?", with the command line that
+    /// will run.
+    ConfirmInstall {
+        name: String,
+        /// The server's program (`ServerConfig::command`).
+        command: String,
+        line: String,
+    },
     /// The editor crashed: "Restore the last session?", with the number of
     /// its unsaved documents.
     Restore {
@@ -85,7 +93,8 @@ impl Modal {
             | Self::ConfirmDiscard { .. }
             | Self::DiskConflict { .. }
             | Self::Restore { .. }
-            | Self::ConfirmReplace { .. } => Choice::Save,
+            | Self::ConfirmReplace { .. }
+            | Self::ConfirmInstall { .. } => Choice::Save,
             // Reloading can be undone, overwriting cannot.
             Self::SaveConflict { .. } => Choice::Discard,
             Self::Error { .. } | Self::Info { .. } => Choice::Dismiss,
@@ -158,6 +167,21 @@ impl Modal {
                     space::horizontal(),
                     action("Annulla", Choice::Dismiss, Kind::Secondary),
                     action("Sostituisci", Choice::Save, Kind::Primary),
+                ]
+                .spacing(2.0 * GRID)
+                .into(),
+            ),
+            Self::ConfirmInstall { name, line, .. } => (
+                "Installa il server",
+                format!(
+                    "Per completamento, errori e definizioni serve {name}, che non è \
+                     installato. Krusty Code eseguirà:\n\n{line}\n\nServe la rete; può volerci \
+                     qualche minuto."
+                ),
+                row![
+                    space::horizontal(),
+                    action("Annulla", Choice::Dismiss, Kind::Secondary),
+                    action("Installa", Choice::Save, Kind::Primary),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),

@@ -22,6 +22,7 @@ pub enum Cmd {
     Quit,
     OpenLog,
     OpenLspLog,
+    InstallServer,
     InstallShellCommand,
     Settings,
     SettingsFile,
@@ -247,6 +248,12 @@ pub static COMMANDS: &[Info] = &[
     app(Cmd::Quit, "app.quit", "Esci", QUIT),
     app(Cmd::OpenLog, "log.open", "Apri log", &[]),
     app(Cmd::OpenLspLog, "log.open_lsp", "Apri log LSP", &[]),
+    app(
+        Cmd::InstallServer,
+        "lsp.install",
+        "LSP: installa il server del linguaggio",
+        &[],
+    ),
     app(
         Cmd::InstallShellCommand,
         "shell.install_command",

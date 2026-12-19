@@ -646,6 +646,7 @@ impl App {
                 Task::none()
             }
             Message::Lsp(msg) => self.lsp_message(msg),
+            Message::Status(status_bar::Msg::Install(id)) => self.install_server(id),
             Message::Status(status_bar::Msg::Restart(id)) => {
                 self.lsp_message(lsp::Msg::Restart(id))
             }
@@ -1073,6 +1074,7 @@ impl App {
             Cmd::Quit => self.request_quit(),
             Cmd::OpenLog => self.open_log(false),
             Cmd::OpenLspLog => self.open_log(true),
+            Cmd::InstallServer => self.install_active_server(),
             Cmd::InstallShellCommand => self.install_shell_command(),
             Cmd::Settings => self.toggle_settings_ui(),
             Cmd::SettingsFile => self.open_settings(false),
@@ -1482,6 +1484,12 @@ impl App {
                 self.resolve_conflict(id, hash, true);
             }
             return operation::focus(widget::EDITOR_ID);
+        }
+        if let Modal::ConfirmInstall { command, .. } = modal {
+            return match choice {
+                Choice::Save => self.install_confirmed(command),
+                _ => Task::none(),
+            };
         }
         if let Modal::ConfirmReplace { .. } = modal {
             return match choice {

@@ -32,6 +32,7 @@ pub struct Info<'a> {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
+    Install(editor_lsp::ServerId),
     Restart(editor_lsp::ServerId),
     DismissMessage,
     Run(Cmd),
@@ -69,9 +70,10 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
             ui::small(shorten(&server.text))
         ];
         let content = content.spacing(1.5 * GRID).align_y(Alignment::Center);
-        let (message, explain) = match server.restart {
-            Some(id) => (Msg::Restart(id), "Riavvia il server"),
-            None => (Msg::Run(Cmd::OpenLspLog), "Apri il log del server"),
+        let (message, explain) = match (server.install, server.restart) {
+            (Some(id), _) => (Msg::Install(id), "Installa il server"),
+            (None, Some(id)) => (Msg::Restart(id), "Riavvia il server"),
+            (None, None) => (Msg::Run(Cmd::OpenLspLog), "Apri il log del server"),
         };
         let pill = ui::pill(content, PillTone::Normal, Some(message), theme);
         left = left.push(tip(pill, explain));

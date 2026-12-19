@@ -13,14 +13,15 @@ use editor_core::workspace::find_root;
 use editor_core::{AppliedTxn, DocId};
 use editor_lsp::lsp_types::{InitializeResult, PublishDiagnosticsParams};
 use editor_lsp::manager::Start;
-use editor_lsp::{Event, Manager, ServerEvent, ServerId, Status};
-use editor_lsp::{shell_env, uri};
+use editor_lsp::{Event, Manager, Server, ServerEvent, ServerId, Status};
+use editor_lsp::{install, shell_env, uri};
 use iced::futures::Stream;
 use iced::{Subscription, Task};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::{App, Message, diagnostics};
+use crate::modal::Modal;
+use crate::{App, Message, background, diagnostics};
 
 /// The receiver of the servers' events, handed once to the subscription.
 #[derive(Clone)]
@@ -47,6 +48,8 @@ pub struct Lsp {
     prepared: Option<PathBuf>,
     /// Work in progress (`$/progress`) of each server, oldest first.
     progress: HashMap<ServerId, Vec<(String, Progress)>>,
+    /// The program of the server being installed (one at a time).
+    installing: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -83,6 +86,9 @@ pub struct ServerStatus {
     pub text: String,
     /// The server stopped on its own: the bar offers to restart it.
     pub restart: Option<ServerId>,
+    /// The server is not installed, and we know how: the bar offers to
+    /// install it (see `install_server`).
+    pub install: Option<ServerId>,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +101,8 @@ pub enum Msg {
         Box<Result<InitializeResult, editor_lsp::Error>>,
     ),
     Restart(ServerId),
+    /// The installation of the server whose program is the first field ended.
+    Installed(String, Result<(), String>),
     /// The `PATH` of the login shell, if it could be read.
     ShellPath(Option<String>),
 }
@@ -105,6 +113,9 @@ impl Lsp {
             .inspect_err(|e| tracing::error!("LSP non disponibile: {e}"))
             .ok();
         let receiver = manager.as_mut().and_then(Manager::take_events);
+        if let (Some(manager), Some(dir)) = (&mut manager, editor_config::servers_dir()) {
+            manager.set_servers_dir(dir);
+        }
         Self {
             manager,
             events: Events(Arc::new(Mutex::new(receiver))),
@@ -112,6 +123,7 @@ impl Lsp {
             paths: HashMap::new(),
             prepared: None,
             progress: HashMap::new(),
+            installing: None,
         }
     }
 
@@ -143,6 +155,16 @@ impl Lsp {
     pub fn status(&self, doc: DocId) -> Option<ServerStatus> {
         let server = self.manager.as_ref()?.server_of(doc)?;
         let name = &server.config.name;
+        let command = &server.config.command;
+        if self.installing.as_ref() == Some(command) {
+            return Some(ServerStatus {
+                state: State::Busy,
+                text: format!("{name}: installazione…"),
+                restart: None,
+                install: None,
+            });
+        }
+        let install = missing(server).then_some(server.id);
         let state = match &server.status {
             Status::Starting => State::Busy,
             Status::Running if self.progress.get(&server.id).is_some_and(|p| !p.is_empty()) => {
@@ -157,8 +179,12 @@ impl Lsp {
                 Some((_, p)) => (format!("{name}: {}", p.text()), None),
                 None => (name.clone(), None),
             },
-            Status::NotFound => (
-                format!("{name} non trovato ({} nel PATH)", server.config.command),
+            Status::NotFound if install.is_some() => {
+                (format!("{name} non installato: clic per installarlo"), None)
+            }
+            Status::NotFound => (format!("{name} non trovato ({command} nel PATH)"), None),
+            Status::Failed(_) if install.is_some() => (
+                format!("{name} non installato in rustup: clic per installarlo"),
                 None,
             ),
             Status::Failed(why) => (format!("{name} si è fermato: {why}"), Some(server.id)),
@@ -168,6 +194,7 @@ impl Lsp {
             text,
             state,
             restart,
+            install,
         })
     }
 
@@ -209,6 +236,18 @@ impl Lsp {
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::run_with(self.events.clone(), stream)
     }
+}
+
+/// `server` could not start because its program is not installed, and we
+/// know how to install it.
+fn missing(server: &Server) -> bool {
+    let command = &server.config.command;
+    install::recipe(command).is_some()
+        && match &server.status {
+            Status::NotFound => true,
+            Status::Failed(why) => install::component_missing(command, why),
+            _ => false,
+        }
 }
 
 fn stream(events: &Events) -> impl Stream<Item = Message> + use<> {
@@ -344,6 +383,27 @@ impl App {
                     return started(start);
                 }
             }
+            Msg::Installed(command, result) => {
+                self.lsp.installing = None;
+                let name = manager
+                    .servers()
+                    .iter()
+                    .find(|s| s.config.command == command)
+                    .map_or_else(|| command.clone(), |s| s.config.name.clone());
+                return match result {
+                    Ok(()) => {
+                        self.notice = Some(format!("{name} installato"));
+                        Task::batch(manager.retry(&command).into_iter().map(started))
+                    }
+                    Err(details) => {
+                        self.show_modal(Modal::Error {
+                            title: format!("Installazione di {name} non riuscita"),
+                            details,
+                        });
+                        Task::none()
+                    }
+                };
+            }
             Msg::Event(e) if manager.is_stale(e.server, e.process) => {}
             Msg::Event(ServerEvent { server, event, .. }) => match event {
                 Event::Closed { expected, status } => {
@@ -395,6 +455,96 @@ impl App {
         Task::none()
     }
 
+    /// "LSP: install the language server": the one of the active document.
+    pub(crate) fn install_active_server(&mut self) -> Task<Message> {
+        let id = self.ws.active_id();
+        let server = self.lsp.manager().and_then(|m| m.server_of(id));
+        match server {
+            Some(server) if missing(server) => self.install_server(server.id),
+            Some(server) => {
+                self.notice = Some(match install::recipe(&server.config.command) {
+                    Some(_) => format!("{} è già installato", server.config.name),
+                    None => format!("{}: installazione non prevista", server.config.name),
+                });
+                Task::none()
+            }
+            None => {
+                self.notice = Some("Nessun server per questo documento".to_owned());
+                Task::none()
+            }
+        }
+    }
+
+    /// Asks before installing server `id`; or says what is missing to
+    /// install it.
+    pub(crate) fn install_server(&mut self, id: ServerId) -> Task<Message> {
+        if let Some(command) = &self.lsp.installing {
+            self.notice = Some(format!("Installazione di {command} in corso"));
+            return Task::none();
+        }
+        let Some(manager) = self.lsp.manager() else {
+            return Task::none();
+        };
+        let Some(server) = manager.server(id) else {
+            return Task::none();
+        };
+        let command = server.config.command.clone();
+        let Some(recipe) = install::recipe(&command) else {
+            return Task::none();
+        };
+        let name = server.config.name.clone();
+        let modal = match (
+            editor_lsp::servers::find_program(recipe.tool(), manager.path()),
+            manager.servers_dir(),
+        ) {
+            (None, _) => {
+                let (provider, url) = recipe.provider();
+                Modal::Info {
+                    title: format!("Serve {provider}"),
+                    details: format!(
+                        "{name} si installa con {tool}, che non è nel PATH. Installa {provider} \
+                         da {url}, poi riavvia Krusty Code e riprova.",
+                        tool = recipe.tool()
+                    ),
+                }
+            }
+            (Some(_), None) => Modal::Error {
+                title: format!("Installazione di {name}"),
+                details: "Cartella dei dati dell'utente non disponibile".to_owned(),
+            },
+            (Some(_), Some(base)) => Modal::ConfirmInstall {
+                line: recipe.command_line(&install::dir(base, &command)),
+                name,
+                command,
+            },
+        };
+        self.show_modal(modal);
+        Task::none()
+    }
+
+    /// Runs the installation confirmed in the modal, in a thread.
+    pub(crate) fn install_confirmed(&mut self, command: String) -> Task<Message> {
+        let Some(manager) = self.lsp.manager() else {
+            return Task::none();
+        };
+        let (Some(recipe), Some(base)) = (install::recipe(&command), manager.servers_dir()) else {
+            return Task::none();
+        };
+        let (base, path) = (base.to_path_buf(), manager.path().map(str::to_owned));
+        self.lsp.installing = Some(command.clone());
+        let work = {
+            let command = command.clone();
+            background::run("install", move || {
+                install::install(recipe, &base, &command, path.as_deref())
+            })
+        };
+        Task::perform(work, move |result| {
+            let result =
+                result.unwrap_or_else(|| Err("L'installazione si è interrotta".to_owned()));
+            Message::Lsp(Msg::Installed(command, result))
+        })
+    }
+
     /// Shuts the servers down, then quits.
     pub(crate) fn quit(&mut self) -> Task<Message> {
         self.quitting = true;
@@ -402,5 +552,108 @@ impl App {
             Some(manager) => Task::future(manager.shutdown_all()).then(|()| iced::exit()),
             None => iced::exit(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use editor_core::Workspace;
+    use editor_lsp::servers::ServerConfig;
+
+    use super::*;
+    use crate::modal::Choice;
+    use crate::ui_test::{TempDir, Ui};
+
+    /// A fake `npm` that puts `program` where the real one would (with
+    /// `--prefix`): a script that exits at once, not a server.
+    fn fake_npm(dir: &Path, program: &str) {
+        #[cfg(windows)]
+        std::fs::write(
+            dir.join("npm.cmd"),
+            format!(
+                "@echo off\r\nmkdir \"%~3\\node_modules\\.bin\"\r\n\
+                 echo @echo off> \"%~3\\node_modules\\.bin\\{program}.cmd\"\r\n"
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file = dir.join("npm");
+            std::fs::write(
+                &file,
+                format!(
+                    "#!/bin/sh\nmkdir -p \"$3/node_modules/.bin\"\n\
+                     printf '#!/bin/sh\\n' > \"$3/node_modules/.bin/{program}\"\n\
+                     chmod +x \"$3/node_modules/.bin/{program}\"\n"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_missing_server_is_installed_from_the_status_bar() {
+        let dir = TempDir::new("install");
+        let file = dir.write("a.toml", "x = 1\n");
+        let tools = dir.0.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        let mut ws = Workspace::new(&dir.0);
+        ws.open(&file).unwrap();
+        let mut ui = Ui::new(ws);
+        let doc = ui.app.ws.active_id();
+        // pyright's program for TOML files: nothing installed, nothing in
+        // the PATH, our folder in the test's.
+        let command = "pyright-langserver";
+        let manager = ui.app.lsp.manager_mut().unwrap();
+        manager.set_registry(vec![ServerConfig::new(
+            "pyright",
+            command,
+            &[],
+            &[("TOML", "toml")],
+        )]);
+        manager.set_path(tools.to_str().unwrap().to_owned());
+        manager.set_servers_dir(dir.0.join("servers"));
+        ui.app.lsp.forget(doc);
+        ui.send(Message::Status(crate::status_bar::Msg::DismissMessage));
+        ui.settle();
+        let status = ui.app.lsp.status(doc).unwrap();
+        assert!(status.text.contains("non installato"), "{}", status.text);
+        let id = status.install.unwrap();
+
+        // Without npm: what to install first.
+        ui.send(Message::Status(crate::status_bar::Msg::Install(id)));
+        ui.settle();
+        assert!(
+            matches!(&ui.app.modal, Some(Modal::Info { title, .. }) if title.contains("Node.js"))
+        );
+        ui.send(Message::Modal(Choice::Dismiss));
+
+        fake_npm(&tools, command);
+        ui.send(Message::Status(crate::status_bar::Msg::Install(id)));
+        ui.settle();
+        let Some(Modal::ConfirmInstall { line, .. }) = &ui.app.modal else {
+            panic!("{:?}", ui.app.modal);
+        };
+        assert!(line.starts_with("npm install --prefix"), "{line}");
+        ui.send(Message::Modal(Choice::Save));
+        ui.wait("l'installazione", |app| app.lsp.installing.is_none());
+        assert_eq!(ui.app.notice.as_deref(), Some("pyright installato"));
+        assert!(ui.app.modal.is_none());
+        // Found in our folder and started (the fake is not a server: it
+        // stops at once, but it was found).
+        let status = ui
+            .app
+            .lsp
+            .manager()
+            .unwrap()
+            .server(id)
+            .unwrap()
+            .status
+            .clone();
+        assert_ne!(status, Status::NotFound);
     }
 }

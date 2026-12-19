@@ -200,6 +200,57 @@ async fn missing_program_is_reported_and_nothing_breaks() {
     );
 }
 
+/// A server installed by the editor (here: the fake one where npm would
+/// put pyright) is found after the `PATH`, and `retry` starts it.
+#[tokio::test]
+async fn installed_servers_are_found_and_retried() {
+    let tmp = std::env::temp_dir().join(format!("krusty-installed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let empty = tmp.join("path");
+    std::fs::create_dir_all(&empty).unwrap();
+    let command = "pyright-langserver";
+    let registry = vec![ServerConfig::new(
+        "pyright",
+        command,
+        &[],
+        &[("Rust", "rust")],
+    )];
+    let mut manager = Manager::with_registry(registry).unwrap();
+    // Not in the `PATH` (even if this machine has it), nothing installed.
+    manager.set_path(empty.to_str().unwrap().to_owned());
+    let base = tmp.join("servers");
+    manager.set_servers_dir(base.clone());
+    let doc = Document::from_text("x");
+    let root = std::env::current_dir().unwrap();
+    assert!(
+        manager
+            .open(doc_id(), &file(), "Rust", doc.rope(), &root)
+            .is_none()
+    );
+    assert_eq!(manager.servers()[0].status, Status::NotFound);
+
+    let recipe = editor_lsp::install::recipe(command).unwrap();
+    let bin = recipe
+        .bin(&editor_lsp::install::dir(&base, command))
+        .unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let exe = format!("{command}{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-lsp"), bin.join(exe)).unwrap();
+
+    let mut starts = manager.retry(command);
+    assert_eq!(starts.len(), 1);
+    let start = starts.remove(0);
+    let result = start.init.await;
+    manager.initialized(start.server, start.process, result);
+    assert_eq!(manager.servers()[0].status, Status::Running);
+    // The document attached while it was missing is open on it.
+    assert!(manager.target(doc_id()).is_some());
+    // Running: nothing to retry.
+    assert!(manager.retry(command).is_empty());
+    let _ = manager.shutdown_all().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[tokio::test]
 async fn watched_files_go_to_servers_that_registered() {
     let mut manager = Manager::with_registry(registry(&["--watch"])).unwrap();

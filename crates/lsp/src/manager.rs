@@ -32,6 +32,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
 use crate::client::{self, Client, Error, EventSender, ServerEvent, ServerId};
+use crate::install;
 use crate::log::Log;
 use crate::position::{Encoding, to_lsp};
 use crate::servers::{self, ServerConfig};
@@ -118,6 +119,10 @@ pub struct Manager {
     registry: Vec<Arc<ServerConfig>>,
     /// The `PATH` to find the servers and to give them, if not ours.
     path: Option<String>,
+    /// Where the servers installed by the editor are (see [`install`]).
+    ///
+    /// [`install`]: crate::install
+    servers_dir: Option<PathBuf>,
 }
 
 impl Manager {
@@ -138,6 +143,7 @@ impl Manager {
             log: Log::from_env(),
             registry: servers::defaults().into_iter().map(Arc::new).collect(),
             path: None,
+            servers_dir: None,
         })
     }
 
@@ -169,6 +175,16 @@ impl Manager {
     /// The `PATH` of the servers started from now on.
     pub fn set_path(&mut self, path: String) {
         self.path = Some(path);
+    }
+
+    /// The folder of the servers installed by the editor, searched after
+    /// the `PATH`.
+    pub fn set_servers_dir(&mut self, dir: PathBuf) {
+        self.servers_dir = Some(dir);
+    }
+
+    pub fn servers_dir(&self) -> Option<&Path> {
+        self.servers_dir.as_deref()
     }
 
     /// The `PATH` of the login shell, once known (see `shell_env`): also
@@ -305,11 +321,15 @@ impl Manager {
     fn start(&mut self, id: ServerId) -> Option<Start> {
         let rt = self.rt.as_ref()?.handle().clone();
         let (events, log, path) = (self.events.clone(), self.log.clone(), self.path.clone());
+        let servers_dir = self.servers_dir.clone();
         let server = self.server_mut(id)?;
         server.capabilities = None;
         server.process += 1;
         let process = server.process;
-        let Some(program) = servers::find_program(&server.config.command, path.as_deref()) else {
+        let command = &server.config.command;
+        let program = servers::find_program(command, path.as_deref())
+            .or_else(|| install::find_installed(servers_dir.as_deref()?, command));
+        let Some(program) = program else {
             server.status = Status::NotFound;
             tracing::warn!("{} non trovato nel PATH", server.config.command);
             if let Some(log) = &log {
@@ -626,6 +646,19 @@ impl Manager {
             return None;
         }
         self.start(id)
+    }
+
+    /// Starts again every server of program `command` that could not start
+    /// (just installed); their documents are opened once initialized.
+    pub fn retry(&mut self, command: &str) -> Vec<Start> {
+        let ids: Vec<ServerId> = self
+            .servers
+            .iter()
+            .filter(|s| s.config.command == command)
+            .filter(|s| matches!(s.status, Status::NotFound | Status::Failed(_)))
+            .map(|s| s.id)
+            .collect();
+        ids.into_iter().filter_map(|id| self.start(id)).collect()
     }
 
     /// Where requests about `doc` go: `None` without a running server or

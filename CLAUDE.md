@@ -131,6 +131,7 @@ crates/lsp   (editor-lsp) lsp-types 0.97, serde_json, tokio (runtime proprio)
   shell_env.rs    PATH della shell di login (app avviata dal Finder)
   watch.rs        Watchers: registrazioni di didChangeWatchedFiles (globset)
   servers.rs      registro SERVERS (comando, linguaggi → languageId), find_program
+  install.rs      installazione guidata dei server (rustup, npm, dotnet), find_installed
   manager.rs      Manager: un server per linguaggio e radice, documenti aperti, stato
   bin/fake-lsp.rs server finto per i test (e per provare l'app a mano): anche
                   completamento, firma, formattazione, riferimenti, rename
@@ -1220,6 +1221,22 @@ iced non permette.
 - Programma mancante → stato `NotFound` (nessun nuovo tentativo, l'editor funziona);
   crash → `Failed(messaggio)` con "Riavvia" nella barra di stato, che riapre tutti i
   documenti di quel server.
+- **Installazione guidata** (`install.rs`, nell'app `lsp.rs`): per i server predefiniti
+  (`install::recipe`, per programma: un percorso nella configurazione non ce l'ha) la barra di
+  stato dice "non installato: clic per installarlo", e così il comando "LSP: installa il
+  server del linguaggio" (`lsp.install`). Anche un proxy di rustup senza il componente
+  (`Failed` con "is not installed for the toolchain"/"rustup component add",
+  `component_missing`). La installano i programmi che li distribuiscono, mai un download
+  nostro: `rustup component add rust-analyzer`; `npm install --prefix <dir>` (typescript e
+  typescript-language-server, pyright); `dotnet tool install --tool-path <dir> csharp-ls`.
+  `<dir>` = `editor_config::servers_dir()/<programma>` (`data_local_dir()/servers`, non
+  osservata da `watch.rs`); `Manager::start` cerca lì dopo il `PATH`
+  (`install::find_installed`: `node_modules/.bin` o la cartella stessa). Strumento mancante →
+  modale con cosa installare (Node.js, rustup, .NET SDK) e dove; altrimenti
+  `Modal::ConfirmInstall` con la riga di comando, poi un thread (`background::run`), uno alla
+  volta (`Lsp::installing`, "installazione…" nella barra). Riuscita → `Manager::retry`
+  riavvia i server di quel programma (`NotFound`/`Failed`), che riaprono i loro documenti;
+  errore → le ultime righe dello strumento in un modale.
 - `lsp.log`: `err` stderr, `log` `window/logMessage`, `!!` avvii, chiusure ed errori; con il
   traffico anche `-->` inviato e `<--` ricevuto (vedi Log).
 - Test: `fake-lsp` è un `[[bin]]` del crate (`test = false`), usato da
@@ -1486,6 +1503,11 @@ Da fare quando serve (non sono stub nel codice):
   `max_line_length` sono ignorati. La larghezza visiva della tabulazione resta 4
   (`TAB_WIDTH`) anche con `tab_width` diverso. Shift+Tab fuori da uno snippet non
   toglie rientro.
+- Installazione dei server: niente download diretti (senza Node.js, rustup o .NET SDK si
+  spiega solo cosa installare), niente aggiornamenti né disinstallazione, niente scadenza
+  (un npm bloccato dalla rete resta "installazione…"); npm prende l'ultima
+  typescript-language-server, che può volere un Node più nuovo di quello installato. Provata
+  dai test con un npm finto e un server finto, non a mano con i programmi veri.
 - LSP: nessuna risposta a `workspace/configuration` (null: impostazioni di default
   del server); `applyEdit` rifiutato; documenti fuori dalla radice usano comunque il
   server della radice; il popup

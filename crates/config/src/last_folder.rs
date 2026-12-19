@@ -16,6 +16,12 @@ pub fn backup_dir() -> Option<PathBuf> {
     file().map(|f| f.with_file_name("backup"))
 }
 
+/// Where the language servers installed by the editor are (see
+/// `editor_lsp::install`).
+pub fn servers_dir() -> Option<PathBuf> {
+    file().map(|f| f.with_file_name("servers"))
+}
+
 /// Where the logs are.
 pub fn log_dir() -> Option<PathBuf> {
     file().map(|f| f.with_file_name("log"))
