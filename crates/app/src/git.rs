@@ -355,8 +355,7 @@ impl Git {
 fn status_color(status: Status, theme: &AppTheme) -> Color {
     let git = &theme.git;
     color(match status {
-        Status::New => git.added,
-        Status::Untracked => theme.ui.muted,
+        Status::New | Status::Untracked => git.added,
         Status::Modified => git.modified,
         Status::Deleted => git.removed,
         Status::Conflict => git.conflict,
