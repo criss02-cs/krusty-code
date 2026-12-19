@@ -295,6 +295,7 @@ impl App {
             container(row![
                 stack![
                     self.editor(pane, focused),
+                    self.preview_only(pane),
                     self.compare_view(pane),
                     self.welcome_view(pane),
                     self.settings_ui_view(pane),

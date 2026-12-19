@@ -87,7 +87,9 @@ impl App {
 
     /// The editor of the pane takes no input (covered, or not shown).
     pub(crate) fn editor_hidden(&self, pane: PaneId) -> bool {
-        self.welcome_shown(pane) || self.is_blank(pane)
+        self.welcome_shown(pane)
+            || self.is_blank(pane)
+            || self.preview_mode(pane) == crate::preview::Show::Only
     }
 
     pub(crate) fn welcome_message(&mut self, msg: Msg) -> Task<Message> {

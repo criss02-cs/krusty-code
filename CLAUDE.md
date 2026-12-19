@@ -891,7 +891,8 @@ iced non permette.
   `stack` alla posizione del mouse, che la subscription salva in un `AtomicU64`
   (un messaggio per ogni movimento ricostruirebbe la vista). Nuovo file/cartella
   (campo nella cartella, anche `a/b.rs`), Rinomina (campo al posto della riga,
-  anche F2), Elimina (modale, poi nel cestino, annullabile come Canc), copia percorso assoluto o
+  anche F2), Elimina (modale, poi nel cestino, annullabile come Canc), "Apri l'anteprima" sui
+  file Markdown, copia percorso assoluto o
   relativo.
 - Rinomina: `fs::rename` (rifiutato se la destinazione esiste, a meno che sia
   lo stesso file scritto con altre maiuscole: `is_same_entry`),
@@ -1217,8 +1218,12 @@ iced non permette.
   con l'encoding del server). Click = salto, con la posizione di partenza nella cronologia.
   Niente tastiera, filtri né raggruppamenti chiudibili; al più 1000 righe.
 - **Anteprima del Markdown** (`preview.rs`, Ctrl+K Ctrl+V, "Markdown: anteprima a lato", anche
-  nel menu "⋯"): per pannello (`Previews::shown`), a destra dell'editor dentro il pannello,
-  solo mentre la tab attiva è un file Markdown. `pulldown-cmark` (tabelle, barrato, caselle)
+  nel menu "⋯"): per pannello (`Previews::shown`, un `Show`), a destra dell'editor dentro il
+  pannello (`Side`) o al suo posto (`Only`: un livello dello `stack` sopra l'editor, che
+  conserva il suo stato e non riceve `Edit`/`Pointer`, come sotto la pagina di benvenuto),
+  solo mentre la tab attiva è un file Markdown; il modo è del pannello, non della tab.
+  `Only` arriva da "Apri l'anteprima" nel menu dell'albero (solo sui file Markdown) e dal
+  comando "Markdown: apri l'anteprima". `pulldown-cmark` (tabelle, barrato, caselle)
   → `Block` (titoli, paragrafi, voci con profondità, citazioni, codice colorato con
   `markdown::highlight`, tabelle, immagini, righe), rifatti per `(revision, generazione del
   tema)` e disegnati con `rich_text`. Lo scroll segue l'editor **in proporzione**

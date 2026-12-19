@@ -977,6 +977,7 @@ impl App {
             Cmd::GitPush => self.git_command(git::Op::Push),
             Cmd::GitPull => self.git_command(git::Op::Pull),
             Cmd::MarkdownPreview => self.toggle_preview(),
+            Cmd::MarkdownOpenPreview => self.show_preview(self.ws.pane(), preview::Show::Only),
             Cmd::NewTerminal => self.new_terminal(),
             Cmd::TerminalCopy => {
                 self.terminal_copy();

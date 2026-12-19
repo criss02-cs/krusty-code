@@ -79,6 +79,8 @@ pub enum MenuAction {
     Delete,
     CopyPath,
     CopyRelativePath,
+    /// A Markdown file: opened as its preview.
+    OpenPreview,
 }
 
 /// The view of the side panel.
@@ -406,10 +408,18 @@ impl Sidebar {
             ui::list_row(ui::label(label), RowState::Normal, theme).on_press(Msg::Menu(action))
         };
         let separator = || container(ui::divider(theme)).padding([GRID, 0.0]);
-        let mut items = column![
-            entry("Nuovo file", MenuAction::NewFile),
-            entry("Nuova cartella", MenuAction::NewFolder),
-        ];
+        let markdown = editor_syntax::language::for_path(&menu.path)
+            .is_some_and(|l| l.name == "Markdown")
+            && !menu.path.is_dir();
+        let mut items = Column::new();
+        if markdown {
+            items = items
+                .push(entry("Apri l'anteprima", MenuAction::OpenPreview))
+                .push(separator());
+        }
+        items = items
+            .push(entry("Nuovo file", MenuAction::NewFile))
+            .push(entry("Nuova cartella", MenuAction::NewFolder));
         if !is_root {
             items = items
                 .push(separator())
@@ -566,6 +576,11 @@ impl App {
                 );
                 self.show_modal(Modal::ConfirmDelete { path, name });
                 Task::none()
+            }
+            MenuAction::OpenPreview => {
+                let task = self.open(path);
+                let pane = self.ws.pane();
+                Task::batch([task, self.show_preview(pane, crate::preview::Show::Only)])
             }
             MenuAction::CopyPath | MenuAction::CopyRelativePath => {
                 let text = if action == MenuAction::CopyPath {

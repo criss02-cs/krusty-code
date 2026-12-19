@@ -1,11 +1,11 @@
 //! L'anteprima del Markdown, a lato dell'editor nello stesso pannello
-//! (Ctrl+K Ctrl+V): il testo del documento in blocchi (`parse`), ricalcolati a
+//! (Ctrl+K Ctrl+V) o al suo posto (`Show::Only`): il testo del documento in blocchi (`parse`), ricalcolati a
 //! ogni revisione, disegnati con `rich_text`. Segue lo scroll dell'editor in
 //! proporzione; i link si aprono nel browser (o nell'editor, se sono file),
 //! le immagini locali si vedono.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -299,10 +299,22 @@ pub enum Msg {
 /// The blocks of a document for one revision and theme.
 type Cached = (u64, u64, Rc<Vec<Block>>);
 
+/// What a pane shows of its Markdown document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Show {
+    #[default]
+    Text,
+    /// The preview on the right of the editor.
+    Side,
+    /// Only the preview, over the editor (which keeps its state).
+    Only,
+}
+
 #[derive(Default)]
 pub struct Previews {
-    /// The panes that show the preview of their Markdown document.
-    pub shown: HashSet<PaneId>,
+    /// The panes that show the preview of their Markdown document (absent:
+    /// the text).
+    pub shown: HashMap<PaneId, Show>,
     cache: RefCell<HashMap<DocId, Cached>>,
 }
 
@@ -317,16 +329,52 @@ pub fn is_markdown(doc: &Document) -> bool {
 
 impl App {
     /// Ctrl+K Ctrl+V: shows or hides the preview in the active pane.
+    /// Ctrl+K Ctrl+V: the preview on the side, or the text alone.
     pub(crate) fn toggle_preview(&mut self) -> Task<Message> {
         let pane = self.ws.pane();
-        if !self.previews.shown.remove(&pane) {
-            if !is_markdown(self.doc()) {
-                self.notice = Some("L'anteprima è per i file Markdown".to_owned());
-                return Task::none();
-            }
-            self.previews.shown.insert(pane);
+        let show = if self.preview_mode(pane) == Show::Side {
+            Show::Text
+        } else {
+            Show::Side
+        };
+        self.show_preview(pane, show)
+    }
+
+    /// What `pane` shows of its Markdown document.
+    pub(crate) fn show_preview(&mut self, pane: PaneId, show: Show) -> Task<Message> {
+        let markdown = self
+            .ws
+            .active_in(pane)
+            .and_then(|id| self.ws.get(id))
+            .is_some_and(is_markdown);
+        if !markdown && show != Show::Text {
+            self.notice = Some("L'anteprima è per i file Markdown".to_owned());
+            return Task::none();
+        }
+        if show == Show::Text {
+            self.previews.shown.remove(&pane);
+        } else {
+            self.previews.shown.insert(pane, show);
+        }
+        // Back to the text: it gets the keyboard.
+        if show == Show::Text && pane == self.ws.pane() {
+            return operation::focus(crate::widget::EDITOR_ID);
         }
         Task::none()
+    }
+
+    /// What `pane` shows; `Text` if its document is not Markdown.
+    pub(crate) fn preview_mode(&self, pane: PaneId) -> Show {
+        let markdown = || {
+            self.ws
+                .active_in(pane)
+                .and_then(|id| self.ws.get(id))
+                .is_some_and(is_markdown)
+        };
+        match self.previews.shown.get(&pane) {
+            Some(show) if markdown() => *show,
+            _ => Show::Text,
+        }
     }
 
     pub(crate) fn preview_message(&mut self, msg: Msg) -> Task<Message> {
@@ -368,12 +416,29 @@ impl App {
     }
 
     /// Whether `pane` shows a preview now: its document is Markdown.
+    /// The document whose preview is on the side of the editor.
     pub(crate) fn previewing(&self, pane: PaneId) -> Option<DocId> {
-        if !self.previews.shown.contains(&pane) {
-            return None;
+        (self.preview_mode(pane) == Show::Side)
+            .then(|| self.ws.active_in(pane))
+            .flatten()
+    }
+
+    /// The preview in place of the editor (nothing otherwise): always a
+    /// child of the pane's stack, so the editor keeps its state.
+    pub(crate) fn preview_only(&self, pane: PaneId) -> Element<'_, Message> {
+        let id = self.ws.active_in(pane);
+        match id {
+            Some(id) if self.preview_mode(pane) == Show::Only => {
+                let bg = color(self.theme.ui.panel);
+                iced::widget::opaque(
+                    container(self.preview_view(pane, id))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(move |_| container::background(bg)),
+                )
+            }
+            _ => space().into(),
         }
-        let id = self.ws.active_in(pane)?;
-        is_markdown(self.ws.get(id)?).then_some(id)
     }
 
     fn preview_blocks(&self, id: DocId) -> Rc<Vec<Block>> {
@@ -769,6 +834,32 @@ mod tests {
         ui.chord("k", MOD);
         ui.chord("v", MOD);
         assert_eq!(ui.app.previewing(pane), None);
+    }
+
+    #[test]
+    fn the_tree_opens_the_preview_in_place_of_the_text() {
+        use crate::ui_test::{TempDir, Ui};
+        let dir = TempDir::new("preview-only");
+        let path = dir.write("nota.md", "# Titolo\n\nUna **riga**.\n");
+        let mut ui = Ui::new(editor_core::Workspace::new(&dir.0));
+        ui.send(Message::Tree(crate::file_tree::Msg::RightClick(Some(
+            path.clone(),
+        ))));
+        ui.click_on("Apri l'anteprima");
+        assert_eq!(ui.app.doc().buffer().path(), Some(path.as_path()));
+        let pane = ui.app.ws.pane();
+        assert_eq!(ui.app.preview_mode(pane), Show::Only);
+        assert!(ui.app.editor_hidden(pane));
+        ui.shot("preview-only");
+        // The text cannot be changed under the preview.
+        ui.type_text("x");
+        assert!(!ui.app.doc().is_modified());
+        // Not for other files.
+        let other = dir.write("a.txt", "");
+        ui.send(Message::Tree(crate::file_tree::Msg::RightClick(Some(
+            other,
+        ))));
+        assert!(ui.find_all("Apri l'anteprima").is_empty());
     }
 
     #[test]
