@@ -60,6 +60,38 @@ pub fn pull(folder: &Path, path: Option<&OsStr>) -> Result<(), String> {
 }
 
 /// Runs git in `folder`, never asking on a terminal that is not there.
+/// `file` as git wants it: relative to `folder`, with `/`.
+fn relative(folder: &Path, file: &Path) -> Result<String, String> {
+    let rel = file.strip_prefix(folder).unwrap_or(file);
+    rel.to_str()
+        .map(|r| r.replace('\\', "/"))
+        .ok_or_else(|| format!("{}: percorso non UTF-8", file.display()))
+}
+
+/// `git add -A` of one file (a deleted one too).
+pub fn stage(folder: &Path, file: &Path, path: Option<&OsStr>) -> Result<(), String> {
+    let rel = relative(folder, file)?;
+    ok("git add", run(folder, &["add", "-A", "--", &rel], path)?).map(drop)
+}
+
+/// `file` back as in the last commit, in the index and on disk. A file the
+/// last commit does not have only leaves the index: false, and removing it
+/// from the disk is up to the caller.
+pub fn discard(folder: &Path, file: &Path, path: Option<&OsStr>) -> Result<bool, String> {
+    let rel = relative(folder, file)?;
+    let object = format!("HEAD:{rel}");
+    let in_head = run(folder, &["cat-file", "-e", &object], path)?
+        .status
+        .success();
+    let args: &[&str] = if in_head {
+        &["checkout", "HEAD", "--", &rel]
+    } else {
+        &["rm", "--cached", "-q", "--ignore-unmatch", "--", &rel]
+    };
+    ok("git", run(folder, args, path)?)?;
+    Ok(in_head)
+}
+
 pub(crate) fn run(folder: &Path, args: &[&str], path: Option<&OsStr>) -> Result<Output, String> {
     let mut command = Command::new("git");
     command
@@ -166,6 +198,39 @@ mod tests {
         // Nothing to commit: what git says.
         git(&dir, &["checkout", "--", "b.txt"]);
         assert!(commit(&dir, "vuoto", None).is_err());
+    }
+
+    #[test]
+    fn stage_and_discard_one_file() {
+        let tmp = temp("discard");
+        let dir = tmp.0.join("repo");
+        repo(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/a.txt"), "a\n").unwrap();
+        commit(&dir, "primo", None).unwrap();
+        std::fs::write(dir.join("sub/a.txt"), "cambiato\n").unwrap();
+        std::fs::write(dir.join("nuovo.txt"), "n\n").unwrap();
+        stage(&dir, &dir.join("sub/a.txt"), None).unwrap();
+        stage(&dir, &dir.join("nuovo.txt"), None).unwrap();
+        let status = git(&dir, &["status", "--porcelain"]);
+        assert!(
+            status.contains("M  sub/a.txt") && status.contains("A  nuovo.txt"),
+            "{status}"
+        );
+        // Staged or not, it goes back to the commit.
+        assert!(discard(&dir, &dir.join("sub/a.txt"), None).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("sub/a.txt")).unwrap(),
+            "a\n"
+        );
+        // Not in the commit: out of the index, still on disk.
+        assert!(!discard(&dir, &dir.join("nuovo.txt"), None).unwrap());
+        assert_eq!(git(&dir, &["status", "--porcelain"]).trim(), "?? nuovo.txt");
+        // A deletion is staged and discarded too.
+        std::fs::remove_file(dir.join("sub/a.txt")).unwrap();
+        stage(&dir, &dir.join("sub/a.txt"), None).unwrap();
+        assert!(discard(&dir, &dir.join("sub/a.txt"), None).unwrap());
+        assert!(dir.join("sub/a.txt").is_file());
     }
 
     #[test]

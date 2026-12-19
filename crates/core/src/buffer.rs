@@ -16,6 +16,9 @@ pub struct Buffer {
     /// Hash of the file's bytes as we last read or wrote them: a change on
     /// disk with this hash is ours (a save) or no change at all.
     disk: Option<u64>,
+    /// Without a path: the text of this file at another time (its name in
+    /// the tab, its language), with what that time is ("HEAD").
+    version_of: Option<(PathBuf, String)>,
 }
 
 /// FNV-1a over the file's bytes, fed in pieces: only to notice changes.
@@ -73,7 +76,23 @@ impl Buffer {
             path: None,
             line_ending: LineEnding::detect(text),
             disk: None,
+            version_of: None,
         }
+    }
+
+    /// `text` as `path` was at `when` (e.g. "HEAD"): no file of its own.
+    pub fn version(text: &str, path: PathBuf, when: &str) -> Self {
+        Self {
+            version_of: Some((path, when.to_owned())),
+            ..Self::from_text(text)
+        }
+    }
+
+    /// The file this is an older text of, and when.
+    pub fn version_of(&self) -> Option<(&Path, &str)> {
+        self.version_of
+            .as_ref()
+            .map(|(path, when)| (path.as_path(), when.as_str()))
     }
 
     /// `text` is taken as it is: it was in memory, not in a file.
@@ -88,6 +107,7 @@ impl Buffer {
             path,
             line_ending,
             disk,
+            version_of: None,
         }
     }
 
@@ -188,6 +208,12 @@ impl Buffer {
 
     /// File name for display, or `"untitled"`.
     pub fn display_name(&self) -> String {
+        if self.path.is_none()
+            && let Some((path, when)) = &self.version_of
+        {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            return format!("{name} ({when})");
+        }
         self.path
             .as_deref()
             .and_then(Path::file_name)

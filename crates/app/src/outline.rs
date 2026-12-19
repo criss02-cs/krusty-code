@@ -485,7 +485,14 @@ impl App {
                     parts.push(ui::crumb(name, muted, message, theme));
                 }
             }
-            (None, _) => parts.push(ui::crumb("Senza nome".to_owned(), muted, None, theme)),
+            (None, _) => {
+                // An old text of a file has its name ("a.rs (HEAD)").
+                let doc = self.ws.get(id);
+                let name = doc
+                    .filter(|d| d.buffer().version_of().is_some())
+                    .map_or_else(|| "Senza nome".to_owned(), |d| d.buffer().display_name());
+                parts.push(ui::crumb(name, muted, None, theme));
+            }
         }
         if pane == self.ws.pane() && self.outline.doc == Some(id) {
             for i in self.outline.around(self.primary().head) {

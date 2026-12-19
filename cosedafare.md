@@ -19,7 +19,7 @@
 19. possibilità di eliminare un file con canc (e possibilità di revertare con ctrl + z) — FATTO
 20. nei file .md facendo tasto destro sull'albero dei file avere la possibilità di aprire direttamente la preview — FATTO
 21. quando si apre un file .md in alto a destra inserire la scelta tra: texteditor e preview. come viene fatto su visual studio code — FATTO
-22. possibilità di revertare le modifiche git e context menù su ogni file modificato con tutte le opzioni che ha presente vscode
+22. possibilità di revertare le modifiche git e context menù su ogni file modificato con tutte le opzioni che ha presente vscode — FATTO
     a. Open Changes
     b. Open file
     c. Open File (HEAD)

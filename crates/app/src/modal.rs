@@ -27,6 +27,13 @@ pub enum Modal {
         path: std::path::PathBuf,
         name: String,
     },
+    /// "Discard the changes to `name`?" (the GIT view); a file git does not
+    /// track goes to the trash.
+    ConfirmDiscard {
+        path: std::path::PathBuf,
+        name: String,
+        untracked: bool,
+    },
     /// The file changed on disk and here: "Reload" (undoable) or "Keep mine".
     DiskConflict {
         id: editor_core::DocId,
@@ -75,6 +82,7 @@ impl Modal {
         match self {
             Self::ConfirmClose { .. }
             | Self::ConfirmDelete { .. }
+            | Self::ConfirmDiscard { .. }
             | Self::DiskConflict { .. }
             | Self::Restore { .. }
             | Self::ConfirmReplace { .. } => Choice::Save,
@@ -185,6 +193,34 @@ impl Modal {
                     space::horizontal(),
                     action("Annulla", Choice::Dismiss, Kind::Secondary),
                     action("Sposta nel cestino", Choice::Save, Kind::Danger),
+                ]
+                .spacing(2.0 * GRID)
+                .into(),
+            ),
+            Self::ConfirmDiscard {
+                name, untracked, ..
+            } => (
+                "Scarta le modifiche",
+                if *untracked {
+                    format!("{name} non è in git: spostarlo nel cestino?")
+                } else {
+                    format!(
+                        "Riportare {name} a com'era nell'ultimo commit? Le modifiche, anche \
+                         quelle in staging, andranno perse."
+                    )
+                },
+                row![
+                    space::horizontal(),
+                    action("Annulla", Choice::Dismiss, Kind::Secondary),
+                    action(
+                        if *untracked {
+                            "Sposta nel cestino"
+                        } else {
+                            "Scarta le modifiche"
+                        },
+                        Choice::Save,
+                        Kind::Danger,
+                    ),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),

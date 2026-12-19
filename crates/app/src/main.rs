@@ -186,7 +186,10 @@ struct DocSyntax {
 /// The language of a document: from its file name, otherwise from its
 /// first or last lines (see `language::detect`).
 pub(crate) fn doc_language(doc: &Document) -> Option<&'static language::LanguageConfig> {
-    language::detect(doc.buffer().path(), doc.rope())
+    let path = doc.buffer().path();
+    // An old text of a file: the file's language.
+    let path = path.or_else(|| doc.buffer().version_of().map(|(p, _)| p));
+    language::detect(path, doc.rope())
 }
 
 /// A finished background parse (taken once; `Message` must be `Clone`).
@@ -1484,6 +1487,15 @@ impl App {
                 _ => Task::none(),
             };
         }
+        if let Modal::ConfirmDiscard {
+            path, untracked, ..
+        } = modal
+        {
+            return match choice {
+                Choice::Save => self.discard_confirmed(path, untracked),
+                _ => Task::none(),
+            };
+        }
         if let Modal::ConfirmDelete { path, .. } = &modal {
             return match choice {
                 Choice::Save => self.delete_file(path),
@@ -1578,6 +1590,8 @@ impl App {
             layer
         } else if let Some(menu) = self.sidebar.menu_layer(&self.theme) {
             menu.map(Message::Tree)
+        } else if let Some(menu) = self.git.menu_layer(&self.theme) {
+            menu.map(Message::Git)
         } else {
             space().into()
         };

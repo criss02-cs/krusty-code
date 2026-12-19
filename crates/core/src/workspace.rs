@@ -143,6 +143,14 @@ impl Workspace {
                 self.add(doc)
             }
         };
+        self.show(id);
+        self.touch_recent(path);
+        Ok(id)
+    }
+
+    /// `id` in the focused pane, activated: in place of an untouched empty
+    /// buffer, otherwise after the active tab.
+    fn show(&mut self, id: DocId) {
         let pristine = self.active_doc().is_pristine();
         let pane = &mut self.panes[self.focused];
         if pane.position(id).is_none() {
@@ -156,8 +164,14 @@ impl Workspace {
             }
         }
         self.activate(id);
-        self.touch_recent(path);
-        Ok(id)
+    }
+
+    /// A document without a file of its own (an old text of a file) in a new
+    /// tab, activated; it replaces an untouched empty buffer, like `open`.
+    pub fn add_tab(&mut self, doc: Document) -> DocId {
+        let id = self.add(doc);
+        self.show(id);
+        id
     }
 
     /// Opens `path` in a new last tab without activating it (edits to files
@@ -569,6 +583,7 @@ impl Workspace {
     fn name(&self, e: &Entry) -> String {
         match e.doc.buffer().path() {
             Some(_) => e.doc.buffer().display_name(),
+            None if e.doc.buffer().version_of().is_some() => e.doc.buffer().display_name(),
             None if e.untitled <= 1 => "untitled".to_owned(),
             None => format!("untitled-{}", e.untitled),
         }
@@ -590,7 +605,7 @@ impl Workspace {
     /// Adds a document, still without a tab.
     fn add(&mut self, doc: Document) -> DocId {
         // The smallest number not used by an open untitled buffer.
-        let untitled = if doc.buffer().path().is_none() {
+        let untitled = if doc.buffer().path().is_none() && doc.buffer().version_of().is_none() {
             (1..)
                 .find(|n| self.entries.iter().all(|e| e.untitled != *n))
                 .unwrap_or(1)

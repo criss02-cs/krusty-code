@@ -141,7 +141,8 @@ crates/git   (editor-git) gix 0.91 (sola lettura), similar; nessuna dipendenza d
   lib.rs          Snapshot (branch, stato dei file), base (testo di riferimento), git_dirs
   diff.rs         Hunk: differenze per righe; revert
   log.rs          Log: ultimi commit con branch, tag e colonne del grafo
-  remote.rs       commit, push, pull e l'esecuzione del programma `git` (anche per switch)
+  remote.rs       commit, push, pull, stage e discard di un file, l'esecuzione del
+                  programma `git` (anche per switch)
   commit.rs       CommitFiles: file cambiati da un commit e i loro due testi
 crates/session (editor-session) serde_json; nessuna dipendenza di UI
   lib.rs          Session (formato di session.json), Snapshot (sessione + testi)
@@ -182,6 +183,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   git/past.rs     confronto di un file di un commit con il genitore
   git/branch.rs   cambio di branch: elenco nell'omnibar, `git switch` in un thread
   git/remote.rs   commit (messaggio e pulsante nella vista GIT), push e pull
+  git/menu.rs     menu di un file modificato nella vista GIT (scarta, staging, HEAD...)
   watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
   problems.rs     tab "Problemi" del pannello in basso: diagnostiche di tutti i file
   preview.rs      anteprima del Markdown a lato (Ctrl+K Ctrl+V): blocchi, link, immagini
@@ -823,6 +825,16 @@ iced non permette.
   con la configurazione dell'utente (merge o rebase). Uno alla volta (`Git::busy`), in un
   thread; errore = le parole di git in un modale, poi si rileggono stato e commit. Provati a
   mano su Windows (comando, Invio, push su un remoto locale).
+- **Menu di un file** (`git/menu.rs`, click destro su una riga delle modifiche; voci di VS
+  Code): Apri le modifiche (il confronto), Apri il file, Apri il file (HEAD) (il testo
+  dell'ultimo commit in una tab: `Buffer::version`, un documento senza file che si chiama
+  "nome (HEAD)" e prende il linguaggio dal percorso; `Workspace::add_tab`), Scarta le
+  modifiche (conferma `Modal::ConfirmDiscard`, poi `editor_git::discard`: `checkout HEAD --`,
+  o `rm --cached` per un file che l'ultimo commit non ha, che poi va nel cestino come Canc
+  nell'albero, annullabile con Ctrl+Z lì), Metti in staging (`git add -A -- file`), Aggiungi a
+  .gitignore (`/percorso` in fondo a quello della radice; solo non tracciati), Mostra in
+  Esplora file / nel Finder (`explorer /select,`, `open -R`; su Linux la cartella), Mostra
+  nell'albero. Le voci che non valgono per lo stato del file non ci sono.
 - **Commit** (`git/log.rs`), sotto le modifiche (al più 280 px, poi scorrono): quelli del
   branch attuale e del remoto che segue, per data (gli ordinamenti topologici leggono prima
   tutta la storia), 200 alla volta ("Mostra altri"). Letti solo con la vista aperta, di nuovo
@@ -1487,7 +1499,8 @@ Da fare quando serve (non sono stub nel codice):
 - Git: stato e branch solo del repository che contiene la cartella aperta (non di quelli in
   sottocartelle); senza cartella, o per file di altri repository, la base si legge
   all'apertura e non segue i commit. I colori dei file seguono il disco, non le modifiche non salvate.
-  Il confronto di un commit non ha una tab sua; nell'elenco dei commit niente altri branch.
+  Il confronto di un commit non ha una tab sua; la tab "(HEAD)" si può modificare (non si
+  salva: Ctrl+S chiede un nome) e non torna al riavvio come versione; nell'elenco dei commit niente altri branch.
   Nel confronto non si scrive, non si seleziona e non si cerca; niente barra di scroll
   orizzontale (trackpad, Shift+rotella, ←/→). Un file con modifiche solo in staging non ha
   segni nel gutter. Niente filtri (`working-tree-encoding`, LFS).

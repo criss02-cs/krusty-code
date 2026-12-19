@@ -5,6 +5,7 @@
 
 mod branch;
 mod log;
+mod menu;
 mod past;
 mod remote;
 
@@ -82,6 +83,15 @@ pub enum Msg {
     Run(remote::Op),
     /// A commit, push or pull ended: what to say, or what git said.
     Done(remote::Op, Option<Result<String, String>>),
+    /// The menu of a changed file.
+    RightClick(PathBuf, Status),
+    Menu(menu::Action),
+    CloseMenu,
+    /// The text of a file in the last commit (None: it has none).
+    Head(Option<(PathBuf, String)>),
+    /// A discard (true) or `git add` ended; for a discard, whether the file
+    /// is in the last commit.
+    FileDone(PathBuf, bool, Option<Result<bool, String>>),
 }
 
 /// None: no highlighting for this language.
@@ -170,6 +180,8 @@ pub struct Git {
     message: String,
     /// A commit, push or pull running.
     busy: Option<remote::Op>,
+    /// The menu of a changed file (right click).
+    menu: Option<menu::FileMenu>,
 }
 
 impl Default for Git {
@@ -188,6 +200,7 @@ impl Default for Git {
             history: log::History::default(),
             message: String::new(),
             busy: None,
+            menu: None,
         }
     }
 }
@@ -293,13 +306,17 @@ impl Git {
         }
         let mut rows = Column::new().push(title("Modifiche", theme));
         for (path, status) in files.iter().take(MAX_FILES) {
-            rows = rows.push(file_row(
+            let row = file_row(
                 (path, *status, None),
                 root,
                 active == Some(path.as_path()),
                 Msg::Open(path.clone()),
                 theme,
-            ));
+            );
+            rows = rows.push(
+                iced::widget::mouse_area(row)
+                    .on_right_press(Msg::RightClick(path.clone(), *status)),
+            );
         }
         if files.len() > MAX_FILES {
             rows = rows.push(note(format!("… altri {} file", files.len() - MAX_FILES)));
@@ -640,6 +657,13 @@ impl App {
             Msg::FocusMessage => return iced::widget::operation::focus(remote::MESSAGE_ID),
             Msg::Run(op) => return self.git_run(op),
             Msg::Done(op, result) => self.git_done(op, result),
+            Msg::RightClick(path, status) => self.git_menu(path, status),
+            Msg::Menu(action) => return self.git_menu_action(action),
+            Msg::CloseMenu => self.git.menu = None,
+            Msg::Head(read) => self.head_read(read),
+            Msg::FileDone(path, discard, result) => {
+                return self.git_file_done(path, discard, result);
+            }
         }
         Task::none()
     }
@@ -981,6 +1005,7 @@ mod tests {
     use iced::keyboard::{Modifiers, key::Named};
 
     use super::*;
+    use crate::modal::Modal;
     use crate::ui_test::{MOD, TempDir, Ui};
 
     fn git(dir: &TempDir, args: &[&str]) {
@@ -1273,5 +1298,71 @@ mod tests {
         ui.send(Message::Fs(vec![FsEvent::Git]));
         ui.wait("branch", |app| app.git.branch().as_deref() == Some("altro"));
         assert_eq!(letters(&ui.app), [None; 4]);
+    }
+
+    #[test]
+    fn the_menu_of_a_changed_file() {
+        let (dir, mut ui) = repo("git-menu");
+        let b = dir.0.join("sub/b.txt");
+        dir.write("sub/b.txt", "cambiato\n");
+        let new = dir.write("nuovo.txt", "n\n");
+        ui.send(Message::Fs(vec![FsEvent::Changed(b.clone())]));
+        ui.chord("g", MOD | Modifiers::SHIFT);
+        ui.wait("elenco", |app| app.git.files().len() == 2);
+        let right_click = |ui: &mut Ui, path: &PathBuf| {
+            let status = ui.app.git.snapshot.as_ref().unwrap().status(path).unwrap();
+            ui.send(Message::Git(Msg::RightClick(path.clone(), status)));
+        };
+        // The text of the last commit, in a tab named after it.
+        right_click(&mut ui, &b);
+        ui.shot("git-menu");
+        ui.click_on("Apri il file (HEAD)");
+        ui.wait("HEAD", |app| app.doc().buffer().version_of().is_some());
+        assert_eq!(ui.app.doc().rope().to_string().trim_end(), "b");
+        let labels = ui.app.ws.labels(ui.app.ws.pane());
+        assert!(
+            labels.iter().any(|(_, l)| l == "b.txt (HEAD)"),
+            "{labels:?}"
+        );
+        // Discard: back to the commit.
+        right_click(&mut ui, &b);
+        ui.click_on("Scarta le modifiche");
+        assert!(matches!(ui.app.modal, Some(Modal::ConfirmDiscard { .. })));
+        ui.key(Named::Enter, Modifiers::empty());
+        ui.wait("scartato", |app| {
+            app.notice
+                .as_deref()
+                .is_some_and(|n| n.contains("ultimo commit"))
+        });
+        assert_eq!(std::fs::read_to_string(&b).unwrap().trim_end(), "b");
+        // An untracked file: ignored, or staged.
+        right_click(&mut ui, &new);
+        ui.click_on("Aggiungi a .gitignore");
+        let ignore = std::fs::read_to_string(dir.0.join(".gitignore")).unwrap();
+        assert!(ignore.ends_with("/nuovo.txt\n"), "{ignore}");
+        let other = dir.write("altro.txt", "o\n");
+        ui.send(Message::Fs(vec![FsEvent::Created(other.clone())]));
+        ui.wait("altro", |app| {
+            app.git
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.status(&other).is_some())
+        });
+        right_click(&mut ui, &other);
+        ui.click_on("Metti in staging");
+        ui.wait("staging", |app| {
+            app.notice.as_deref().is_some_and(|n| n.contains("staging"))
+        });
+        ui.wait("aggiunto", |app| {
+            app.git.snapshot.as_ref().and_then(|s| s.status(&other)) == Some(Status::New)
+        });
+        // In the tree.
+        right_click(&mut ui, &other);
+        ui.click_on("Mostra nell'albero");
+        assert_eq!(ui.app.sidebar.mode, crate::file_tree::Mode::Files);
+        assert_eq!(
+            ui.app.sidebar.tree.selected.as_deref(),
+            Some(other.as_path())
+        );
     }
 }
