@@ -37,6 +37,22 @@ const RECIPES: &[(&str, Recipe)] = &[
     ),
     ("pyright-langserver", Recipe::Npm(&["pyright"])),
     ("csharp-ls", Recipe::DotnetTool("csharp-ls")),
+    (
+        "vscode-html-language-server",
+        Recipe::Npm(&["vscode-langservers-extracted"]),
+    ),
+    (
+        "vscode-css-language-server",
+        Recipe::Npm(&["vscode-langservers-extracted"]),
+    ),
+    (
+        "yaml-language-server",
+        Recipe::Npm(&["yaml-language-server"]),
+    ),
+    (
+        "bash-language-server",
+        Recipe::Npm(&["bash-language-server"]),
+    ),
 ];
 
 /// How to install the server whose program is `command`; `None` for the

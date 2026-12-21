@@ -38,6 +38,7 @@ piccolo Zed/Lapce). Si lavora per milestone.
 - **Inlay hint (fatto):** tipi e nomi dei parametri del server in mezzo al codice (vedi Inlay hint).
 - **Semantic tokens (fatto):** i nomi colorati secondo il server (vedi Semantic tokens).
 - **Impostazioni dei server (fatto):** `[lsp.<nome>]` nella configurazione (vedi Impostazioni dei server).
+- **Nuovi linguaggi (fatto):** HTML (con script e stili), CSS, SCSS, YAML, shell (vedi Linguaggi).
 - Da fare: debug (DAP).
 
 ## Comandi
@@ -126,6 +127,7 @@ crates/syntax (editor-syntax) tree-sitter 0.27 + grammatiche
   outline.rs      simboli di un file con una query per linguaggio
   language.rs     registro LANGUAGES (estensioni, grammatica, query), for_path
   highlight.rs    NAMES, Highlight (capture → nome con fallback), Span
+  template.rs     espressioni nell'HTML (`{{ }}`, `@if`, binding) colorate come TypeScript
   syntax.rs       Syntax: edit, parse (budget), ParseJob, highlight_lines,
                   bracket_pair
   tests.rs        incrementale = parse da zero dopo ogni tipo di modifica
@@ -485,6 +487,9 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   inserite dall'editor sono in `View::auto_closed` finché il cursore resta prima di loro sulla
   riga: solo quelle si saltano scrivendole e si cancellano con Backspace. Con tutte le
   selezioni non vuote la coppia le circonda. `[editor] auto_close_brackets`.
+- Tag (`Editing::tags`, HTML): `>` che chiude un tag di apertura inserisce anche quello di chiusura
+  (non per `br`, `input`..., né se è già sulla riga); Invio dopo un tag rientra, e tra i due tag va
+  su tre righe. Dipende da `auto_close_brackets`, tranne il rientro.
 - I comandi sulle righe lavorano su `blocks` (righe toccate, blocchi adiacenti uniti; una
   selezione che finisce a inizio riga non la tocca), una transazione e un undo. Tab rientra se
   la selezione tocca più righe, altrimenti la sostituisce; Shift+Tab (`BackTab`) fuori da uno
@@ -616,8 +621,9 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
 ### Linguaggi (`language.rs`)
 - Versioni: `tree-sitter 0.27`, grammatiche `tree-sitter-rust 0.24`, `-toml-ng 0.7`
   (`tree-sitter-toml` è ferma a una versione vecchia), `-json 0.24`, `-md 0.5`,
-  `-python 0.25`, `-javascript 0.25`, `-typescript 0.23`, `-c-sharp 0.25`. Le grammatiche dipendono
-  solo da `tree-sitter-language`: sono compatibili se la loro ABI (14 o 15) è in
+  `-python 0.25`, `-javascript 0.25`, `-typescript 0.23`, `-c-sharp 0.25`, `-html 0.23`, `-css 0.25`,
+  `-scss 1.0`, `-yaml 0.7`, `-bash 0.25`. Le grammatiche dipendono solo da `tree-sitter-language`
+  (tranne `-scss`, che dipende da `tree-sitter`: aggiornandolo ce ne deve restare una sola versione): sono compatibili se la loro ABI (14 o 15) è in
   `MIN_COMPATIBLE_LANGUAGE_VERSION..=LANGUAGE_VERSION` (13..=15). Il test
   `every_language_loads` lo verifica.
 - Aggiungere un linguaggio = una voce in `LANGUAGES` (nome, estensioni, nomi di file,
@@ -631,12 +637,25 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
   appena compare una modeline o uno shebang. `DocSyntax` è legata al linguaggio, non al
   percorso. Niente rilevamento "statistico" (JSON incollato in un buffer senza nome resta testo).
 - TypeScript/TSX: query di TS **prima** di quelle di JS (e JSX): vince il primo pattern.
-- Markdown: grammatica dei blocchi più quella inline (`LanguageConfig::with_inline`): un
-  secondo albero analizzato solo nei nodi `inline` (`set_included_ranges`) dopo ogni parse
-  del primo, modificato con le stesse `ByteEdit`; i suoi colori vincono su quelli dei
-  blocchi. Corsivo e grassetto sono `text.emphasis` (corsivo nel tema) e `text.strong`
+- **Strati** (`LanguageConfig::with_layers`): un linguaggio dentro certi nodi di un altro, con un
+  albero suo analizzato solo lì (`set_included_ranges`) dopo ogni parse del primo e modificato
+  con le stesse `ByteEdit`; i suoi colori vincono, e le sue parentesi si abbinano. Rientra nel
+  budget del parse. Markdown: la grammatica inline nei nodi `inline`. HTML: JavaScript in
+  `<script>` e CSS in `<style>`; `containers` sono i nodi in cui cercarli, senza visitare i tag.
+- `Syntax::language_at(byte)`: il linguaggio del punto (CSS dentro `<style>`). `edit_in_language`
+  (`main.rs`) lo usa prima di Invio, testo e commenti: decide il cursore primario.
+- **Template** (`template.rs`): `{{ }}` (anche negli attributi), i blocchi `@if`, `@for`... di
+  Angular, `[x]`, `(x)`, `*x`, `:x`, `@x`, `v-`, `onclick`. Uno scanner nostro sui nodi dell'HTML;
+  ogni espressione è analizzata da sola come TypeScript e restano solo i colori (cache per testo),
+  spostati da `edit`. Il crate `tree-sitter-angular` vuole tree-sitter 0.25: due versioni non
+  possono stare insieme.
+- Regole nostre **prima** di quelle della grammatica dove servono (`JAVASCRIPT_FIRST`: funzioni e
+  classi, che altrimenti sono variabili; `CSS_FIRST`, `SCSS_FIRST`,
+  `YAML_KEYS`, `SHELL_FIRST`): vince il primo pattern. "Shell" è la grammatica di bash, anche per
+  zsh e per `.env`.
+- Markdown: Corsivo e grassetto sono `text.emphasis` (corsivo nel tema) e `text.strong`
   (un colore: cosmic-text sceglie il font per parola). Il codice nei blocchi resta senza
-  colori nell'editor (niente injection di altri linguaggi).
+  colori nell'editor.
 
 ### Parse (`syntax.rs`)
 - Parse dai chunk del rope (`chunk_at_byte`), mai una `String` del file. I predicati
@@ -1268,6 +1287,11 @@ iced non permette.
   install -g csharp-ls`; le versioni senza il sottocomando `server` vogliono `args = []` in
   `[languages.csharp] lsp`). Aggiungere un server = una voce con il nome
   del linguaggio di `editor-syntax` e il `languageId`.
+- `vscode-html` e `vscode-css` (`vscode-langservers-extracted`: due comandi, installati ognuno
+  nella sua cartella), `yaml-language-server` (scarica da solo gli schemi da schemastore.org),
+  `bash-language-server` (gli errori solo con `shellcheck` nel PATH). Ai due di VS Code servono
+  `init_options` (`default_init_options`: formattazione, linguaggi incorporati) e sezioni non
+  vuote (`default_settings`): con `null` il controllo degli stili va in errore.
 - Un server per (configurazione, radice del workspace), avviato al primo documento del
   linguaggio, oppure **all'apertura della cartella** (avvio e "Apri cartella"): `sync_lsp`
   chiede a `editor_project::kind::languages` il tipo di progetto (`Cargo.toml` → Rust;
@@ -1661,7 +1685,7 @@ Da fare quando serve (non sono stub nel codice):
   (`editor <file>` non leggibile) vanno ancora solo su stderr.
 - Salva con nome (Ctrl+Shift+S) rifiuta il nome di un file già aperto in un'altra tab.
 - Digitazione: le coppie non guardano se si è in una stringa o in un commento; incollare non
-  adatta il rientro; niente commenti nei file senza linguaggio (YAML, shell): lo dice la barra di
+  adatta il rientro; niente commenti nei file senza linguaggio (Makefile, Dockerfile): lo dice la barra di
   stato; `///` si decommenta in `/`.
 - `ReplaceFileW` non accetta percorsi oltre `MAX_PATH` senza prefisso `\\?\`: per
   file con percorsi molto lunghi il salvataggio può fallire (non verificato).
@@ -1716,7 +1740,13 @@ Da fare quando serve (non sono stub nel codice):
 - Anteprima del Markdown: niente HTML (resta testo), note a piè di pagina, ancore (`#titolo`
   non fa niente), immagini remote; non si seleziona né si copia; lo scroll va solo
   dall'editor all'anteprima.
-- Highlighting: niente injection (codice nei blocchi del Markdown, regex, SQL...),
+- HTML: niente server di Angular (nei template né errori né completamento dei componenti); scrivere
+  `</` non completa il tag; niente tag automatici in JSX/TSX; gli script sono sempre JavaScript
+  (anche `lang="ts"`) e senza typescript-language-server; un `<` in `@if (a < b)` per la grammatica
+  apre un tag, e i colori lì possono sbagliare; il titolo nella struttura si ferma alla prima entità
+  o al primo tag. Niente Less, Vue, Svelte, XML, Dockerfile. Server provati solo su macOS (test
+  ignorato `web_servers_find_mistakes`, con `KRUSTY_SERVERS`).
+- Highlighting: niente altre injection (codice nei blocchi del Markdown, regex, SQL...),
   nessun highlighting per i documenti inattivi finché non si torna su di loro; righe
   enormi (file minificati) costano: l'array dei colori è per byte delle righe visibili.
 - Il parse in background non è annullabile: su un file enorme il thread lavora fino

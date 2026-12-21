@@ -5,9 +5,9 @@
 //! non è pronto si evidenzia quell'albero "interpolato", le cui posizioni sono
 //! già spostate sul testo nuovo.
 //!
-//! Un linguaggio con una grammatica inline (Markdown) ha un secondo albero,
-//! analizzato solo nei nodi `inline` del primo (`set_included_ranges`) dopo
-//! ogni suo parse, e modificato con le stesse modifiche.
+//! Un linguaggio che ne contiene altri (Markdown, HTML) ha un albero in più per
+//! ogni strato, analizzato solo in certi nodi del primo (`set_included_ranges`)
+//! dopo ogni suo parse, e modificato con le stesse modifiche.
 
 use std::cmp::Reverse;
 use std::ops::{ControlFlow, Range};
@@ -23,15 +23,37 @@ use tree_sitter::{
 };
 
 use crate::highlight::{Highlight, Span};
-use crate::language::{INLINE, Inline, LanguageConfig, Loaded};
+use crate::language::{LanguageConfig, Loaded, by_name};
+use crate::template::Template;
+
+/// What is inside the first tree.
+#[derive(Clone, Default)]
+struct Layers {
+    /// The tree of each layer of the language (`None`: no nodes for it).
+    trees: Vec<Option<Tree>>,
+    template: Template,
+}
+
+impl Layers {
+    fn trees(&self) -> impl Iterator<Item = &Tree> {
+        self.trees.iter().flatten()
+    }
+
+    fn edit(&mut self, edit: &InputEdit) {
+        for tree in self.trees.iter_mut().flatten() {
+            tree.edit(edit);
+        }
+        self.template.edit(edit);
+    }
+}
 
 pub struct Syntax {
     lang: &'static Loaded,
     parser: Parser,
     /// L'ultimo albero, modificato con le modifiche successive al suo parse.
     tree: Option<Tree>,
-    /// The inline grammar's tree, for the same text as `tree`.
-    inline: Option<Tree>,
+    /// The trees of the layers, for the same text as `tree`.
+    layers: Layers,
     /// L'albero non corrisponde al testo: serve un nuovo parse.
     dirty: bool,
     /// Cambia a ogni modifica dell'albero (per le cache dell'highlighting).
@@ -49,13 +71,13 @@ pub struct ParseJob {
     lang: &'static Loaded,
     rope: Rope,
     old_tree: Option<Tree>,
-    old_inline: Option<Tree>,
+    old_layers: Layers,
 }
 
 /// Risultato di [`ParseJob::run`].
 pub struct Parsed {
     tree: Option<Tree>,
-    inline: Option<Tree>,
+    layers: Layers,
     pub elapsed: Duration,
 }
 
@@ -74,22 +96,45 @@ fn discard(tree: Tree) {
 
 impl Drop for Syntax {
     fn drop(&mut self) {
-        for tree in [self.tree.take(), self.inline.take()].into_iter().flatten() {
+        let layers = self.layers.trees.drain(..).flatten();
+        for tree in self.tree.take().into_iter().chain(layers) {
             discard(tree);
         }
     }
 }
 
-/// The inline tree of `tree`: its `inline` nodes parsed with the inline
-/// grammar (from `old`, edited like the text). None without such nodes.
-fn parse_inline(inline: &Inline, rope: &Rope, tree: &Tree, old: Option<&Tree>) -> Option<Tree> {
-    let mut ranges = Vec::new();
+/// The trees of the layers of `lang`, whose own is `tree` (from `old`, edited
+/// like the text). `None`: `budget` was not enough.
+fn parse_layers(
+    lang: &Loaded,
+    rope: &Rope,
+    tree: &Tree,
+    old: &Layers,
+    budget: Option<Duration>,
+) -> Option<Layers> {
+    let started = Instant::now();
+    let template = if lang.template {
+        Template::new(rope, tree, &old.template, budget)?
+    } else {
+        Template::default()
+    };
+    if lang.layers.is_empty() {
+        return Some(Layers::default());
+    }
+    let mut ranges = vec![Vec::new(); lang.layers.len()];
     let mut cursor = tree.walk();
     'walk: loop {
         let node = cursor.node();
-        if node.kind() == INLINE {
-            ranges.push(node.range());
-        } else if cursor.goto_first_child() {
+        let kind = node.kind();
+        let layer = lang.layers.iter().position(|l| {
+            let parent = || node.parent().map(|p| p.kind());
+            l.node == kind && (l.parent.is_none() || l.parent == parent())
+        });
+        if let Some(i) = layer {
+            ranges[i].push(node.range());
+        } else if (lang.containers.is_empty() || lang.containers.contains(&kind))
+            && cursor.goto_first_child()
+        {
             continue;
         }
         while !cursor.goto_next_sibling() {
@@ -98,14 +143,25 @@ fn parse_inline(inline: &Inline, rope: &Rope, tree: &Tree, old: Option<&Tree>) -
             }
         }
     }
-    // No ranges would mean the whole text.
-    if ranges.is_empty() {
-        return None;
+    let mut trees = Vec::new();
+    for (i, (layer, ranges)) in lang.layers.iter().zip(&ranges).enumerate() {
+        // No ranges would mean the whole text.
+        if ranges.is_empty() {
+            trees.push(None);
+            continue;
+        }
+        let mut parser = Parser::new();
+        let ready = parser.set_language(&layer.lang.language).is_ok()
+            && parser.set_included_ranges(ranges).is_ok();
+        if !ready {
+            trees.push(None);
+            continue;
+        }
+        let left = budget.map(|b| b.saturating_sub(started.elapsed()));
+        let old = old.trees.get(i).and_then(Option::as_ref);
+        trees.push(Some(parse_rope(&mut parser, rope, old, left)?));
     }
-    let mut parser = Parser::new();
-    parser.set_language(&inline.language).ok()?;
-    parser.set_included_ranges(&ranges).ok()?;
-    parse_rope(&mut parser, rope, old, None)
+    Some(Layers { trees, template })
 }
 
 impl Syntax {
@@ -118,7 +174,7 @@ impl Syntax {
             lang,
             parser,
             tree: None,
-            inline: None,
+            layers: Layers::default(),
             dirty: true,
             generation: 0,
             in_flight: false,
@@ -159,9 +215,10 @@ impl Syntax {
         }
         for e in edits {
             let edit = input_edit(e);
-            for tree in [&mut self.tree, &mut self.inline].into_iter().flatten() {
+            if let Some(tree) = &mut self.tree {
                 tree.edit(&edit);
             }
+            self.layers.edit(&edit);
             if self.in_flight {
                 self.since_job.push(edit);
             }
@@ -179,23 +236,24 @@ impl Syntax {
         if self.in_flight {
             return false;
         }
-        match parse_rope(&mut self.parser, rope, self.tree.as_ref(), budget) {
-            Some(tree) => {
-                let inline = self.lang.inline.as_ref();
-                let inline =
-                    inline.and_then(|i| parse_inline(i, rope, &tree, self.inline.as_ref()));
-                self.replace_tree(tree, inline);
-                self.dirty = false;
-                self.generation += 1;
-                true
-            }
-            None => {
-                // Otherwise the next parse resumes this one, from where it
-                // stopped and on the old text: every later parse ran out of
-                // the budget too.
-                self.parser.reset();
-                false
-            }
+        let started = Instant::now();
+        let parsed =
+            parse_rope(&mut self.parser, rope, self.tree.as_ref(), budget).and_then(|tree| {
+                let left = budget.map(|b| b.saturating_sub(started.elapsed()));
+                let layers = parse_layers(self.lang, rope, &tree, &self.layers, left)?;
+                Some((tree, layers))
+            });
+        if let Some((tree, layers)) = parsed {
+            self.replace_tree(tree, layers);
+            self.dirty = false;
+            self.generation += 1;
+            true
+        } else {
+            // Otherwise the next parse resumes this one, from where it
+            // stopped and on the old text: every later parse ran out of
+            // the budget too.
+            self.parser.reset();
+            false
         }
     }
 
@@ -208,7 +266,7 @@ impl Syntax {
             lang: self.lang,
             rope: rope.clone(),
             old_tree: self.tree.clone(),
-            old_inline: self.inline.clone(),
+            old_layers: self.layers.clone(),
         }
     }
 
@@ -221,25 +279,22 @@ impl Syntax {
         let Some(mut tree) = parsed.tree else {
             return;
         };
-        let mut inline = parsed.inline;
+        let mut layers = parsed.layers;
         for edit in &edits {
             tree.edit(edit);
-            if let Some(inline) = &mut inline {
-                inline.edit(edit);
-            }
+            layers.edit(edit);
         }
-        self.replace_tree(tree, inline);
+        self.replace_tree(tree, layers);
         self.dirty = edited;
         self.generation += 1;
     }
 
-    fn replace_tree(&mut self, tree: Tree, inline: Option<Tree>) {
+    fn replace_tree(&mut self, tree: Tree, layers: Layers) {
         if let Some(old) = self.tree.replace(tree) {
             discard(old);
         }
-        if let Some(old) = std::mem::replace(&mut self.inline, inline) {
-            discard(old);
-        }
+        let old = std::mem::replace(&mut self.layers, layers);
+        old.trees.into_iter().flatten().for_each(discard);
     }
 
     /// The job gave no result (a panic in the grammar): the old tree stays,
@@ -264,16 +319,16 @@ impl Syntax {
         let mut paint: Vec<Option<Highlight>> = vec![None; end - start];
         let (query, highlights) = (&self.lang.query, &self.lang.highlights);
         paint_captures(&mut paint, start..end, rope, tree, query, highlights);
-        // The inline tree is inside the blocks: it wins.
-        if let (Some(tree), Some(inline)) = (&self.inline, &self.lang.inline) {
-            paint_captures(
-                &mut paint,
-                start..end,
-                rope,
-                tree,
-                &inline.query,
-                &inline.highlights,
-            );
+        // The layers are inside the nodes of the first tree: they win.
+        for (tree, layer) in self.layers.trees.iter().zip(&self.lang.layers) {
+            if let Some(tree) = tree {
+                let (query, highlights) = (&layer.lang.query, &layer.lang.highlights);
+                paint_captures(&mut paint, start..end, rope, tree, query, highlights);
+            }
+        }
+        for (r, highlight) in self.layers.template.marks(&(start..end)) {
+            let (s, e) = (r.start.max(start), r.end.min(end));
+            paint[s - start..e - start].fill(Some(*highlight));
         }
 
         lines
@@ -292,20 +347,48 @@ impl Syntax {
     /// right before it) and its partner, as the start bytes of both. The
     /// partner is the matching bracket among the siblings of the same node.
     pub fn bracket_pair(&self, at: usize) -> Option<(usize, usize)> {
-        let root = self.tree.as_ref()?.root_node();
-        let after = root.descendant_for_byte_range(at, at + 1);
-        let before = at
-            .checked_sub(1)
-            .and_then(|b| root.descendant_for_byte_range(b, at));
-        [after, before]
-            .into_iter()
-            .flatten()
-            .filter(|n| n.child_count() == 0)
-            .find_map(|node| {
-                let partner = partner(node)?;
-                Some((node.start_byte(), partner.start_byte()))
-            })
+        let mut trees = self.tree.iter().chain(self.layers.trees());
+        trees.find_map(|tree| bracket_pair(tree, at))
     }
+}
+
+impl Syntax {
+    /// Other languages may be inside this one.
+    pub fn has_layers(&self) -> bool {
+        !self.lang.layers.is_empty()
+    }
+
+    /// The language of the text around byte `at`: in an HTML page, that of
+    /// the script or the style it is in.
+    pub fn language_at(&self, at: usize) -> &'static str {
+        let layers = self.layers.trees.iter().zip(&self.lang.layers);
+        let inside = |tree: &Tree| {
+            let ranges = tree.included_ranges();
+            ranges
+                .iter()
+                .any(|r| r.start_byte <= at && at <= r.end_byte)
+        };
+        layers
+            .filter(|(tree, _)| tree.as_ref().is_some_and(inside))
+            .find_map(|(_, layer)| by_name(layer.lang.name))
+            .map_or(self.lang.name, |l| l.name)
+    }
+}
+
+fn bracket_pair(tree: &Tree, at: usize) -> Option<(usize, usize)> {
+    let root = tree.root_node();
+    let after = root.descendant_for_byte_range(at, at + 1);
+    let before = at
+        .checked_sub(1)
+        .and_then(|b| root.descendant_for_byte_range(b, at));
+    [after, before]
+        .into_iter()
+        .flatten()
+        .filter(|n| n.child_count() == 0)
+        .find_map(|node| {
+            let partner = partner(node)?;
+            Some((node.start_byte(), partner.start_byte()))
+        })
 }
 
 const BRACKETS: [(&str, &str); 3] = [("(", ")"), ("[", "]"), ("{", "}")];
@@ -334,15 +417,12 @@ impl ParseJob {
             .set_language(&self.lang.language)
             .ok()
             .and_then(|()| parse_rope(&mut parser, &self.rope, self.old_tree.as_ref(), None));
-        let inline = match (&tree, &self.lang.inline) {
-            (Some(tree), Some(inline)) => {
-                parse_inline(inline, &self.rope, tree, self.old_inline.as_ref())
-            }
-            _ => None,
-        };
+        let layers = tree
+            .as_ref()
+            .and_then(|tree| parse_layers(self.lang, &self.rope, tree, &self.old_layers, None));
         Parsed {
             tree,
-            inline,
+            layers: layers.unwrap_or_default(),
             elapsed: started.elapsed(),
         }
     }
@@ -374,7 +454,7 @@ fn parse_rope(
 /// Paints the captures of `query` over `range` (bytes) on `paint`. Outer
 /// nodes are painted first, so inner ones win; for the same node, the
 /// earliest pattern wins.
-fn paint_captures(
+pub(crate) fn paint_captures(
     paint: &mut [Option<Highlight>],
     range: Range<usize>,
     rope: &Rope,
@@ -416,7 +496,7 @@ fn input_edit(e: &ByteEdit) -> InputEdit {
 }
 
 /// Consecutive bytes with the same highlight, as spans.
-fn runs(paint: &[Option<Highlight>]) -> Vec<Span> {
+pub(crate) fn runs(paint: &[Option<Highlight>]) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut i = 0;
     while i < paint.len() {

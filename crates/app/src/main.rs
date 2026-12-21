@@ -81,7 +81,7 @@ use commands::Cmd;
 use editor_config::keys::Chord;
 use editor_core::grapheme::next_grapheme_boundary;
 use editor_core::workspace::find_root;
-use editor_core::{Close, Command, DocId, Document, Movement, PaneId, Range, Workspace};
+use editor_core::{Close, Command, DocId, Document, Editing, Movement, PaneId, Range, Workspace};
 use editor_project::tree::Tree;
 use editor_syntax::{Parsed, Syntax, language};
 use iced::widget::pane_grid::Axis;
@@ -1358,7 +1358,43 @@ impl App {
     }
 
     fn execute(&mut self, command: Command) {
+        self.edit_in_language(&command);
         self.ws.execute(command, self.page_lines, Instant::now());
+    }
+
+    /// In a page with scripts and styles, the comments, quotes and tags of
+    /// `command` are those of the language where the primary cursor is.
+    fn edit_in_language(&mut self, command: &Command) {
+        let comment = matches!(command, Command::ToggleComment);
+        if !comment && !matches!(command, Command::InsertText(_) | Command::InsertNewline) {
+            return;
+        }
+        let (id, pane) = (self.ws.active_id(), self.ws.pane());
+        let Some(syntax) = self.syntaxes.get(&id).and_then(|s| s.syntax.as_ref()) else {
+            return;
+        };
+        if !syntax.has_layers() {
+            return;
+        }
+        let doc = self.doc();
+        let rope = doc.rope();
+        let range = doc.selection(pane).primary();
+        let at = if comment {
+            // Where the text of the line starts.
+            let start = rope.line_to_char(rope.char_to_line(range.from()));
+            let blank = |c: &char| *c == ' ' || *c == '\t';
+            start + rope.chars_at(start).take_while(blank).count()
+        } else {
+            range.head
+        };
+        let language = syntax.language_at(rope.char_to_byte(at));
+        let editing = Editing {
+            auto_close: self.settings.config.editor.auto_close_brackets,
+            ..editor_syntax::language::editing(Some(language))
+        };
+        if let Some(doc) = self.ws.get_mut(id) {
+            doc.set_editing(editing);
+        }
     }
 
     /// Copies the selection, or the lines of the cursors if nothing is

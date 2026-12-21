@@ -16,6 +16,11 @@ tree-sitter-toml-ng = "0.7"
 tree-sitter-typescript = "0.23"
 tracing = "0.1.45"
 tree-sitter-c-sharp = "0.25"
+tree-sitter-html = "0.23"
+tree-sitter-css = "0.25"
+tree-sitter-scss = "1"
+tree-sitter-yaml = "0.7"
+tree-sitter-bash = "0.25"
 
 [lints]
 workspace = true

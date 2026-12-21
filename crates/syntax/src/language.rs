@@ -24,23 +24,29 @@ pub struct LanguageConfig {
     highlights: &'static [&'static str],
     /// The query of the symbols (see `outline.rs`).
     outline: &'static [&'static str],
-    /// A second grammar for the nodes named `INLINE` (Markdown: emphasis,
-    /// code spans and links inside the blocks), with its query.
-    inline: Option<InlineConfig>,
+    /// Other languages inside this one.
+    layers: &'static [LayerConfig],
+    /// The nodes that can hold those of the layers; empty: any.
+    containers: &'static [&'static str],
+    /// Expressions in its text (see `template.rs`).
+    template: bool,
     loaded: OnceLock<Option<Loaded>>,
 }
 
-/// The inline grammar and its highlight query.
-type InlineConfig = (fn() -> Language, &'static str);
+/// Another language inside some nodes: Markdown's emphasis and links in its
+/// paragraphs, the scripts of an HTML page.
+struct LayerConfig {
+    /// The kind of the nodes, and of their parent (`None`: any).
+    node: &'static str,
+    parent: Option<&'static str>,
+    language: fn() -> Option<&'static LanguageConfig>,
+}
 
-/// The nodes of the first grammar that the inline one parses.
-pub(crate) const INLINE: &str = "inline";
-
-/// The inline grammar, ready.
-pub struct Inline {
-    pub language: Language,
-    pub query: Query,
-    pub highlights: Vec<Option<Highlight>>,
+/// A layer, ready.
+pub(crate) struct Layer {
+    pub node: &'static str,
+    pub parent: Option<&'static str>,
+    pub lang: &'static Loaded,
 }
 
 /// Grammatica e query pronte all'uso.
@@ -51,7 +57,9 @@ pub struct Loaded {
     /// Per ogni capture della query, l'highlight corrispondente.
     pub highlights: Vec<Option<Highlight>>,
     pub outline: Option<Query>,
-    pub inline: Option<Inline>,
+    pub(crate) layers: Vec<Layer>,
+    pub(crate) containers: &'static [&'static str],
+    pub(crate) template: bool,
 }
 
 impl LanguageConfig {
@@ -70,13 +78,25 @@ impl LanguageConfig {
             language,
             highlights,
             outline,
-            inline: None,
+            layers: &[],
+            containers: &[],
+            template: false,
             loaded: OnceLock::new(),
         }
     }
 
-    const fn with_inline(mut self, language: fn() -> Language, query: &'static str) -> Self {
-        self.inline = Some((language, query));
+    const fn with_layers(
+        mut self,
+        layers: &'static [LayerConfig],
+        containers: &'static [&'static str],
+    ) -> Self {
+        self.layers = layers;
+        self.containers = containers;
+        self
+    }
+
+    const fn with_template(mut self) -> Self {
+        self.template = true;
         self
     }
 
@@ -99,22 +119,11 @@ impl LanguageConfig {
                                 tracing::error!("query dei simboli di {}: {e}", self.name);
                             })
                             .ok();
-                        let inline = self.inline.and_then(|(language, source)| {
-                            let language = language();
-                            let query = Query::new(&language, source)
-                                .inspect_err(|e| {
-                                    tracing::error!("query inline di {}: {e}", self.name);
-                                })
-                                .ok()?;
-                            let highlights = query
-                                .capture_names()
-                                .iter()
-                                .map(|name| Highlight::resolve(name))
-                                .collect();
-                            Some(Inline {
-                                language,
-                                query,
-                                highlights,
+                        let layers = self.layers.iter().filter_map(|l| {
+                            Some(Layer {
+                                node: l.node,
+                                parent: l.parent,
+                                lang: (l.language)()?.load()?,
                             })
                         });
                         Some(Loaded {
@@ -123,7 +132,9 @@ impl LanguageConfig {
                             query,
                             highlights,
                             outline,
-                            inline,
+                            layers: layers.collect(),
+                            containers: self.containers,
+                            template: self.template,
                         })
                     }
                     Err(e) => {
@@ -139,7 +150,7 @@ impl LanguageConfig {
 /// I linguaggi noti. Le grammatiche dipendono solo da `tree-sitter-language`:
 /// vanno bene se la loro ABI (14 o 15) è tra quelle accettate da tree-sitter
 /// (`MIN_COMPATIBLE_LANGUAGE_VERSION..=LANGUAGE_VERSION`, 13..=15 nella 0.27).
-pub static LANGUAGES: [LanguageConfig; 9] = [
+pub static LANGUAGES: [LanguageConfig; 14] = [
     LanguageConfig::new(
         "Rust",
         &["rs"],
@@ -174,9 +185,13 @@ pub static LANGUAGES: [LanguageConfig; 9] = [
         &[tree_sitter_md::HIGHLIGHT_QUERY_BLOCK],
         &[outline::MARKDOWN],
     )
-    .with_inline(
-        || tree_sitter_md::INLINE_LANGUAGE.into(),
-        tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
+    .with_layers(
+        &[LayerConfig {
+            node: "inline",
+            parent: None,
+            language: || Some(&MARKDOWN_INLINE),
+        }],
+        &[],
     ),
     LanguageConfig::new(
         "Python",
@@ -193,7 +208,7 @@ pub static LANGUAGES: [LanguageConfig; 9] = [
         || tree_sitter_javascript::LANGUAGE.into(),
         &[
             tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
-            "\n",
+            JAVASCRIPT_FIRST,
             tree_sitter_javascript::HIGHLIGHT_QUERY,
         ],
         &[outline::JAVASCRIPT],
@@ -206,7 +221,7 @@ pub static LANGUAGES: [LanguageConfig; 9] = [
         || tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         &[
             tree_sitter_typescript::HIGHLIGHTS_QUERY,
-            "\n",
+            JAVASCRIPT_FIRST,
             tree_sitter_javascript::HIGHLIGHT_QUERY,
         ],
         &[outline::JAVASCRIPT, outline::TYPESCRIPT],
@@ -220,7 +235,7 @@ pub static LANGUAGES: [LanguageConfig; 9] = [
             tree_sitter_typescript::HIGHLIGHTS_QUERY,
             "\n",
             tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
-            "\n",
+            JAVASCRIPT_FIRST,
             tree_sitter_javascript::HIGHLIGHT_QUERY,
         ],
         &[outline::JAVASCRIPT, outline::TYPESCRIPT],
@@ -233,7 +248,147 @@ pub static LANGUAGES: [LanguageConfig; 9] = [
         &[tree_sitter_c_sharp::HIGHLIGHTS_QUERY],
         &[outline::C_SHARP],
     ),
+    LanguageConfig::new(
+        "HTML",
+        &["html", "htm", "xhtml"],
+        &[],
+        || tree_sitter_html::LANGUAGE.into(),
+        &[tree_sitter_html::HIGHLIGHTS_QUERY],
+        &[outline::HTML],
+    )
+    .with_layers(
+        &[
+            LayerConfig {
+                node: "raw_text",
+                parent: Some("script_element"),
+                language: || by_name("JavaScript"),
+            },
+            LayerConfig {
+                node: "raw_text",
+                parent: Some("style_element"),
+                language: || by_name("CSS"),
+            },
+        ],
+        &["document", "element", "script_element", "style_element"],
+    )
+    .with_template(),
+    LanguageConfig::new(
+        "CSS",
+        &["css"],
+        &[],
+        || tree_sitter_css::LANGUAGE.into(),
+        &[CSS_FIRST, tree_sitter_css::HIGHLIGHTS_QUERY],
+        &[outline::CSS],
+    ),
+    // Its grammar extends that of CSS, and so does its query.
+    LanguageConfig::new(
+        "SCSS",
+        &["scss"],
+        &[],
+        tree_sitter_scss::language,
+        &[
+            CSS_FIRST,
+            SCSS_FIRST,
+            tree_sitter_scss::HIGHLIGHTS_QUERY,
+            "\n",
+            tree_sitter_css::HIGHLIGHTS_QUERY,
+        ],
+        &[outline::CSS, outline::SCSS],
+    ),
+    LanguageConfig::new(
+        "YAML",
+        &["yaml", "yml"],
+        &[".clang-format", ".clangd", ".clang-tidy"],
+        || tree_sitter_yaml::LANGUAGE.into(),
+        &[YAML_KEYS, tree_sitter_yaml::HIGHLIGHTS_QUERY],
+        &[outline::YAML],
+    ),
+    // The grammar of bash, good enough for the others too.
+    LanguageConfig::new(
+        "Shell",
+        &["sh", "bash", "zsh", "ksh"],
+        &[
+            ".bashrc",
+            ".bash_profile",
+            ".bash_aliases",
+            ".profile",
+            ".zshrc",
+            ".zshenv",
+            ".zprofile",
+            ".env",
+        ],
+        || tree_sitter_bash::LANGUAGE.into(),
+        &[SHELL_FIRST, tree_sitter_bash::HIGHLIGHT_QUERY],
+        &[outline::SHELL],
+    ),
 ];
+
+/// Not in [`LANGUAGES`]: only a layer of Markdown.
+static MARKDOWN_INLINE: LanguageConfig = LanguageConfig::new(
+    "Markdown inline",
+    &[],
+    &[],
+    || tree_sitter_md::INLINE_LANGUAGE.into(),
+    &[tree_sitter_md::HIGHLIGHT_QUERY_INLINE],
+    &[],
+);
+
+/// The rules of the grammar begin with "every name is a variable", which here
+/// would win over those for functions and classes.
+const JAVASCRIPT_FIRST: &str = r#"
+(function_expression name: (identifier) @function)
+(function_declaration name: (identifier) @function)
+(generator_function_declaration name: (identifier) @function)
+(method_definition name: (property_identifier) @function.method)
+(pair
+  key: (property_identifier) @function.method
+  value: [(function_expression) (arrow_function)])
+(variable_declarator
+  name: (identifier) @function
+  value: [(function_expression) (arrow_function)])
+(call_expression function: (identifier) @function)
+(call_expression
+  function: (member_expression property: (property_identifier) @function.method))
+((identifier) @constant (#match? @constant "^[A-Z_][A-Z0-9_]+$"))
+((identifier) @constructor (#match? @constructor "^[A-Z]"))
+((identifier) @variable.builtin
+  (#match? @variable.builtin "^(arguments|module|console|window|document)$"))
+"#;
+
+/// Before the rules of the grammar, which give selectors and properties the
+/// same color, and none to the values.
+const CSS_FIRST: &str = r##"
+(class_selector (class_name) @type)
+(id_selector (id_name) @type)
+(pseudo_class_selector (class_name) @attribute)
+(attribute_selector (plain_value) @string)
+((plain_value) @variable (#match? @variable "^--"))
+((property_name) @variable (#match? @variable "^([$]|--)"))
+(color_value "#" @string.special)
+(plain_value) @constant.builtin
+"##;
+
+/// Before the generic rules for names and arguments.
+const SCSS_FIRST: &str = r"
+(include_statement (identifier) @function)
+[(integer_value) (float_value)] @number
+";
+
+/// What the rules of the grammar leave out.
+const SHELL_FIRST: &str = r#"
+["local" "declare" "readonly" "typeset"] @keyword
+(number) @number
+(test_operator) @operator
+"#;
+
+/// Keys like those of JSON; the rules of the grammar would take the quoted
+/// ones for strings.
+const YAML_KEYS: &str = r"
+(block_mapping_pair key: (flow_node [(double_quote_scalar) (single_quote_scalar)] @string.special.key))
+(block_mapping_pair key: (flow_node (plain_scalar (_) @string.special.key)))
+(flow_mapping (_ key: (flow_node [(double_quote_scalar) (single_quote_scalar)] @string.special.key)))
+(flow_mapping (_ key: (flow_node (plain_scalar (_) @string.special.key))))
+";
 
 /// Comments, blocks and quotes of the language `name` (`auto_close` is a
 /// setting: off here). Without a language there are no comments.
@@ -242,14 +397,19 @@ pub fn editing(name: Option<&str>) -> Editing {
         Some("Rust" | "JSON") => (Some(("//", "")), "\""),
         Some("C#") => (Some(("//", "")), "\"'"),
         Some("JavaScript" | "TypeScript" | "TSX") => (Some(("//", "")), "\"'`"),
-        Some("Python" | "TOML") => (Some(("#", "")), "\"'"),
+        Some("CSS") => (Some(("/*", "*/")), "\"'"),
+        Some("SCSS") => (Some(("//", "")), "\"'"),
+        Some("Shell") => (Some(("#", "")), "\"'`"),
+        Some("HTML") => (Some(("<!--", "-->")), "\"'"),
+        Some("Python" | "TOML" | "YAML") => (Some(("#", "")), "\"'"),
         Some("Markdown") => (Some(("<!--", "-->")), "\"`"),
         _ => (None, "\""),
     };
     Editing {
         comment,
         quotes,
-        colon_indents: name == Some("Python"),
+        colon_indents: matches!(name, Some("Python" | "YAML")),
+        tags: name == Some("HTML"),
         auto_close: false,
     }
 }
@@ -306,6 +466,7 @@ fn shebang(line: &str) -> Option<&'static LanguageConfig> {
         "node" | "nodejs" | "bun" | "qjs" => "JavaScript",
         "deno" | "ts-node" | "tsx" => "TypeScript",
         "dotnet-script" => "C#",
+        "sh" | "bash" | "zsh" | "dash" | "ksh" => "Shell",
         _ => return None,
     };
     by_name(name)
@@ -360,6 +521,11 @@ fn alias(name: &str) -> Option<&'static LanguageConfig> {
         "typescript" | "ts" => "TypeScript",
         "typescriptreact" | "tsx" => "TSX",
         "cs" | "csharp" | "c#" => "C#",
+        "html" | "xhtml" => "HTML",
+        "css" => "CSS",
+        "scss" => "SCSS",
+        "yaml" | "yml" => "YAML",
+        "sh" | "bash" | "zsh" | "ksh" | "shell" | "shell-script" => "Shell",
         _ => return None,
     };
     by_name(canonical)
@@ -409,6 +575,10 @@ mod tests {
         assert_eq!(name("README.MD"), Some("Markdown"));
         assert_eq!(name("a.tsx"), Some("TSX"));
         assert_eq!(name("a.d.ts"), Some("TypeScript"));
+        assert_eq!(name("app.component.html"), Some("HTML"));
+        assert_eq!(name("a.scss"), Some("SCSS"));
+        assert_eq!(name(".github/workflows/ci.yml"), Some("YAML"));
+        assert_eq!(name(".zshrc"), Some("Shell"));
         assert_eq!(name("Makefile"), None);
         assert_eq!(name("notes.txt"), None);
         assert_eq!(by_name("python").map(|c| c.name), Some("Python"));
@@ -438,7 +608,9 @@ mod tests {
             detected(None, "#!/usr/bin/env -S deno run\n"),
             Some("TypeScript")
         );
-        assert_eq!(detected(None, "#!/bin/sh\n"), None);
+        assert_eq!(detected(None, "#!/bin/sh\n"), Some("Shell"));
+        assert_eq!(detected(None, "#!/usr/bin/env fish\n"), None);
+        assert_eq!(detected(None, "# vim: ft=yaml\n"), Some("YAML"));
         // Modelines, in the first or last lines.
         assert_eq!(
             detected(None, "# -*- mode: python; coding: utf-8 -*-\n"),

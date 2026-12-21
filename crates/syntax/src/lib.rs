@@ -7,6 +7,7 @@ pub mod highlight;
 pub mod language;
 pub mod outline;
 pub mod syntax;
+mod template;
 
 #[cfg(test)]
 mod tests;

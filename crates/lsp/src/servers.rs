@@ -61,6 +61,30 @@ pub fn defaults() -> Vec<ServerConfig> {
             &["server", "--stdio"],
             &[("C#", "csharp")],
         ),
+        ServerConfig::new(
+            "vscode-html",
+            "vscode-html-language-server",
+            &["--stdio"],
+            &[("HTML", "html")],
+        ),
+        ServerConfig::new(
+            "vscode-css",
+            "vscode-css-language-server",
+            &["--stdio"],
+            &[("CSS", "css"), ("SCSS", "scss")],
+        ),
+        ServerConfig::new(
+            "yaml-language-server",
+            "yaml-language-server",
+            &["--stdio"],
+            &[("YAML", "yaml")],
+        ),
+        ServerConfig::new(
+            "bash-language-server",
+            "bash-language-server",
+            &["start"],
+            &[("Shell", "shellscript")],
+        ),
     ]
 }
 
@@ -84,11 +108,15 @@ impl ServerSettings {
         }
     }
 
-    /// The `initializationOptions` of server `name`: without any, the section
-    /// with its own name (rust-analyzer reads its settings there at the start).
+    /// The `initializationOptions` of server `name`: without any, ours, or the
+    /// section with its own name (rust-analyzer reads its settings there at the
+    /// start).
     pub fn initialization(&self, name: &str) -> Option<Value> {
         let own = || self.settings.get(name).cloned();
-        self.init_options.clone().or_else(own)
+        self.init_options
+            .clone()
+            .or_else(|| default_init_options(name))
+            .or_else(own)
     }
 }
 
@@ -103,6 +131,19 @@ pub fn section(settings: &Map<String, Value>, section: Option<&str>) -> Value {
     keys.fold(first, |value, key| value?.get(key))
         .cloned()
         .unwrap_or(Value::Null)
+}
+
+/// What the servers of VS Code are told by its extensions: without it they do
+/// not format, and scripts and styles in a page are plain text.
+fn default_init_options(name: &str) -> Option<Value> {
+    match name {
+        "vscode-html" => Some(json!({
+            "provideFormatter": true,
+            "embeddedLanguages": { "css": true, "javascript": true }
+        })),
+        "vscode-css" => Some(json!({ "provideFormatter": true })),
+        _ => None,
+    }
 }
 
 /// Settings of ours: a server that gives inlay hints only when asked to
@@ -122,6 +163,15 @@ fn default_settings(name: &str) -> Map<String, Value> {
                 "includeInlayEnumMemberValueHints": true
             } });
             json!({ "typescript": hints, "javascript": hints })
+        }
+        // Without these sections (null, for VS Code's own servers) they fail
+        // to check the styles.
+        "vscode-html" | "vscode-css" => {
+            let style = json!({ "validate": true, "lint": {} });
+            json!({
+                "css": style, "scss": style, "less": style,
+                "html": {}, "javascript": {}, "js/ts": {}
+            })
         }
         _ => Value::Null,
     };

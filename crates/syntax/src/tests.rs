@@ -198,6 +198,15 @@ fn other_languages_reparse_correctly() {
         ("Python", "def f():\n    return 'à'\n", "return"),
         ("TypeScript", "let a: number = 1;\n", "number"),
         ("Markdown", "# Titolo è\n\ntesto\n", "testo"),
+        (
+            "HTML",
+            "<p class=\"è\">a</p>\n<script>let a = 1;</script>\n",
+            "let",
+        ),
+        ("CSS", ".è { color: red; }\n", "color"),
+        ("SCSS", "$a: 1px;\n.è { .b { color: $a; } }\n", "color"),
+        ("YAML", "è:\n  - uno\n  - \"due\"\n", "uno"),
+        ("Shell", "if [ -f \"$è\" ]; then\n  echo ok\nfi\n", "echo"),
     ];
     for (lang, text, needle) in cases {
         let mut f = Fixture::new(lang, text);
@@ -241,6 +250,321 @@ fn markdown_has_inline_colors_and_reparses_them() {
     .check()
     .run(Command::InsertText("\n\n- `x".into()))
     .check();
+}
+
+/// The highlight of each `(line, needle)`.
+fn names(f: &Fixture, needles: &[(usize, &str)]) -> Vec<&'static str> {
+    let spans = f.all_spans(&f.syntax);
+    let name = |&(line, needle): &(usize, &str)| {
+        let byte = f.doc.rope().line(line).to_string().find(needle).unwrap();
+        let span = spans[line].iter().find(|s| s.start <= byte && byte < s.end);
+        span.map_or("", |s| s.highlight.name())
+    };
+    needles.iter().map(name).collect()
+}
+
+#[test]
+fn html_colors_its_scripts_and_styles() {
+    let mut f = Fixture::new(
+        "HTML",
+        "<!-- x -->\n<style>\n.a { color: red; }\n</style>\n<script>\nconst f = (x) => \"s\";\n\
+         </script>\n<b title=\"t\">let</b>\n<script>f(1)</script>\n",
+    );
+    let needles = [
+        (0, "x"),
+        (1, "style"),
+        (2, "a"),
+        (2, "red"),
+        (5, "const"),
+        (5, "\"s"),
+        (7, "title"),
+        (7, "let"),
+        (8, "1"),
+    ];
+    let expected = [
+        "comment",
+        "tag",
+        "type",
+        "constant.builtin",
+        "keyword",
+        "string",
+        "attribute",
+        "",
+        "number",
+    ];
+    assert_eq!(names(&f, &needles), expected);
+    // The brackets of a script too.
+    let byte = |f: &Fixture, needle| f.doc.rope().char_to_byte(f.pos(needle));
+    let open = byte(&f, "(x)");
+    assert_eq!(f.syntax.bracket_pair(open), Some((open, open + 2)));
+    // A script that begins, one that ends, the only style that goes away.
+    let at = f.pos("let");
+    f.run(Command::SetCursor {
+        pos: at,
+        extend: false,
+    })
+    .run(Command::InsertText("<script>".into()))
+    .check()
+    .run(Command::InsertText("</script>".into()))
+    .check();
+    let at = f.pos(".a {");
+    let edit = |from: usize, to: usize, text: &str| {
+        Command::ReplaceRanges(vec![(from, to, text.to_owned())])
+    };
+    f.run(edit(at - 8, at, ""))
+        .check()
+        .run(Command::Undo)
+        .check();
+}
+
+#[test]
+fn html_colors_the_expressions_of_the_templates() {
+    let text = "\
+<p *ngFor=\"let u of utenti\" (click)=\"apri('x', 1)\" title=\"Ciao {{ nome }}\" class=\"let\">
+@if (attivo && n === 2) {
+  <b>{{ saluta(u) | date:'short' }}</b> let
+} @else {
+  a@if.it { let }
+}
+@for (x of xs; track x.id) { <i [a]=\"!b\">x</i> }
+@let y = 3;
+</p>
+<!-- {{ 1 }} --><button onclick=\"f(1)\" one=\"f(1)\">{{ 2</button>
+";
+    let mut f = Fixture::new("HTML", text);
+    let needles = [
+        (0, "let u"),
+        (0, "of"),
+        (0, "utenti"),
+        (0, "apri"),
+        (0, "'x'"),
+        (0, "1)"),
+        (0, "Ciao"),
+        (0, "{{"),
+        (0, "nome"),
+        (1, "@if"),
+        (1, "attivo"),
+        (1, "&&"),
+        (1, "2"),
+        (1, "{"),
+        (2, "saluta"),
+        (2, "'short'"),
+        (2, "let"),
+        (3, "}"),
+        (3, "@else"),
+        (4, "@if"),
+        (4, "let"),
+        (4, "}"),
+        (6, "@for"),
+        (6, "of"),
+        (6, "track"),
+        (6, "!"),
+        (7, "@let"),
+        (7, "3"),
+        (9, "1"),
+        (9, "f(1)\" one"),
+        (9, "f(1)\">"),
+        (9, "{{ 2"),
+    ];
+    let expected = [
+        "keyword",
+        "keyword",
+        "variable",
+        "function",
+        "string",
+        "number",
+        "string",
+        "punctuation.special",
+        "variable",
+        "keyword",
+        "variable",
+        "operator",
+        "number",
+        "punctuation.bracket",
+        "function",
+        "string",
+        "",
+        "punctuation.bracket",
+        "keyword",
+        "",
+        "",
+        "",
+        "keyword",
+        "keyword",
+        "keyword",
+        "operator",
+        "keyword",
+        "number",
+        "comment",
+        "function",
+        "string",
+        "",
+    ];
+    let found = names(&f, &needles);
+    for ((needle, found), expected) in needles.iter().zip(found).zip(expected) {
+        assert_eq!(found, expected, "{needle:?}");
+    }
+    // Typing in and around them, like from scratch.
+    let at = f.pos("attivo");
+    f.run(Command::SetCursor {
+        pos: at,
+        extend: false,
+    })
+    .run(Command::InsertText("!".into()))
+    .check()
+    .run(Command::InsertText(") {{ è }} (".into()))
+    .check();
+    let at = f.pos("@else");
+    f.run(Command::ReplaceRanges(vec![(at - 2, at, String::new())]))
+        .check()
+        .run(Command::Undo)
+        .check();
+}
+
+#[test]
+fn a_big_page_does_not_go_over_the_budget() {
+    let text = "<p>{{ a }}</p>\n".repeat(3000);
+    let rope = editor_core::ropey::Rope::from_str(&text);
+    let mut syntax = Syntax::new(by_name("HTML").unwrap()).unwrap();
+    assert!(!syntax.parse(&rope, Some(std::time::Duration::ZERO)));
+    let job = syntax.start_job(&rope);
+    syntax.finish_job(job.run());
+    let spans = syntax.highlight_lines(&rope, 2999..3000);
+    let names: Vec<_> = spans[0].iter().map(|s| s.highlight.name()).collect();
+    assert!(names.contains(&"punctuation.special"), "{names:?}");
+}
+
+#[test]
+fn the_language_of_a_place() {
+    let f = Fixture::new(
+        "HTML",
+        "<b>x</b><style>a {}</style>\n<script>\n  f()\n</script>\n",
+    );
+    let at = |needle: &str| {
+        let pos = f.pos(needle);
+        f.syntax.language_at(f.doc.rope().char_to_byte(pos))
+    };
+    assert_eq!(at("x</b>"), "HTML");
+    assert_eq!(at("a {}"), "CSS");
+    assert_eq!(at("f()"), "JavaScript");
+    assert_eq!(at("/script"), "HTML");
+    let f = Fixture::new("Markdown", "un *testo*\n");
+    assert_eq!(f.syntax.language_at(4), "Markdown");
+}
+
+#[test]
+fn javascript_names_its_functions() {
+    let text = "function a() {}\nconst b = () => c(1);\nnew D().e(F_G);\nconsole.h;\n";
+    let needles = [
+        (0, "a("),
+        (1, "b ="),
+        (1, "c("),
+        (2, "D"),
+        (2, "e("),
+        (2, "F_G"),
+        (3, "console"),
+        (3, "h"),
+    ];
+    let mut expected = [
+        "function",
+        "function",
+        "function",
+        "constructor",
+        "function.method",
+        "constant",
+        "variable.builtin",
+        "property",
+    ];
+    assert_eq!(names(&Fixture::new("JavaScript", text), &needles), expected);
+    // For its grammar every capitalized name is a type.
+    (expected[3], expected[5]) = ("type", "type");
+    assert_eq!(names(&Fixture::new("TypeScript", text), &needles), expected);
+    assert_eq!(names(&Fixture::new("TSX", text), &needles), expected);
+}
+
+#[test]
+fn colors_of_the_configuration_languages() {
+    let f = Fixture::new("YAML", "a: b\n\"c\": 1 # x\n");
+    assert_eq!(
+        names(&f, &[(0, "a"), (0, "b"), (1, "c"), (1, "1"), (1, "#")]),
+        [
+            "string.special.key",
+            "string",
+            "string.special.key",
+            "number",
+            "comment"
+        ]
+    );
+    let f = Fixture::new("Shell", "export A=1 # x\nls -l \"$A\"\n");
+    assert_eq!(
+        names(
+            &f,
+            &[
+                (0, "export"),
+                (0, "1"),
+                (0, "A"),
+                (0, "#"),
+                (1, "ls"),
+                (1, "-l"),
+                (1, "\"")
+            ]
+        ),
+        [
+            "keyword", "number", "property", "comment", "function", "constant", "string"
+        ]
+    );
+    let text = "$a: 1px;\n@mixin m($b) { width: $b; }\n.x { @include m(1); // y\n&:hover { color: #fff; } }\n";
+    let f = Fixture::new("SCSS", text);
+    assert_eq!(
+        names(
+            &f,
+            &[
+                (0, "$a"),
+                (0, "1"),
+                (1, "@mixin"),
+                (1, "width"),
+                (2, "x"),
+                (2, "//"),
+                (3, "hover"),
+                (3, "#fff")
+            ]
+        ),
+        [
+            "variable",
+            "number",
+            "keyword",
+            "property",
+            "type",
+            "comment",
+            "attribute",
+            "string.special"
+        ]
+    );
+}
+
+#[test]
+fn comments_and_newlines_of_the_new_languages() {
+    let typed = |lang: &str, text: &str, command: Command| {
+        let mut f = Fixture::new(lang, text);
+        f.doc.set_editing(crate::language::editing(Some(lang)));
+        let end = f.doc.rope().len_chars() - 1;
+        f.run(Command::SetCursor {
+            pos: end,
+            extend: false,
+        })
+        .run(command)
+        .check();
+        f.doc.rope().to_string()
+    };
+    let comment = |lang, text| typed(lang, text, Command::ToggleComment);
+    assert_eq!(comment("HTML", "<b>x</b>\n"), "<!-- <b>x</b> -->\n");
+    assert_eq!(comment("CSS", "a { b: c }\n"), "/* a { b: c } */\n");
+    assert_eq!(comment("SCSS", "$a: 1;\n"), "// $a: 1;\n");
+    assert_eq!(comment("YAML", "  a: b\n"), "  # a: b\n");
+    assert_eq!(comment("Shell", "# ls\n"), "ls\n");
+    // One level more after the colon.
+    let newline = typed("YAML", "a:\n    b:\n", Command::InsertNewline);
+    assert_eq!(newline, "a:\n    b:\n        \n");
 }
 
 #[test]

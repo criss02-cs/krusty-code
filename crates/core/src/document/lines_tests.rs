@@ -13,6 +13,7 @@ const RUST: Editing = Editing {
     colon_indents: false,
     quotes: "\"",
     auto_close: true,
+    tags: false,
 };
 
 fn doc(marked: &str) -> Document {
@@ -170,6 +171,56 @@ fn brackets_and_quotes_come_in_pairs() {
     d.set_editing(Editing::default());
     typed(&mut d, "(\"");
     assert_eq!(marked(&d), "(\"|");
+}
+
+#[test]
+fn tags_are_closed_and_indented() {
+    let html = |before: &str, text: &str, after: &str| {
+        // `<>` here are not a selection.
+        let cursors: Vec<usize> = before.match_indices('|').map(|(i, _)| i).collect();
+        let mut d = Document::from_text(&before.replace('|', ""));
+        d.set_editing(Editing { tags: true, ..RUST });
+        let points = cursors
+            .iter()
+            .enumerate()
+            .map(|(i, at)| Range::point(at - i));
+        let selection = Selection::new(points.collect(), 0);
+        run(&mut d, Command::SetSelection(selection));
+        for c in text.chars() {
+            let c = c.to_string();
+            let newline = c == "\n";
+            run(
+                &mut d,
+                if newline {
+                    Command::InsertNewline
+                } else {
+                    Command::InsertText(c)
+                },
+            );
+        }
+        let mut found = d.rope().to_string();
+        for r in d.selection(PANE).ranges().iter().rev() {
+            found.insert(r.head, '|');
+        }
+        assert_eq!(found, after, "{before:?} {text:?}");
+    };
+    html("<div|", ">", "<div>|</div>");
+    html("<p a=\"x > y\" b='<i'|", ">", "<p a=\"x > y\" b='<i'>|</p>");
+    html("<p *ngIf=\"a <b\"|", ">", "<p *ngIf=\"a <b\">|</p>");
+    html("<my-tag\n  a|", ">", "<my-tag\n  a>|</my-tag>");
+    // Not these.
+    html("<br|", ">", "<br>|");
+    html("<a /|", ">", "<a />|");
+    html("</a|", ">", "</a>|");
+    html("<p a=\"x |\"", ">", "<p a=\"x >|\"");
+    html("<p>a |", ">", "<p>a >|");
+    html("|", ">", ">|");
+    html("<b|x</b>", ">", "<b>|x</b>");
+    html("<b|\n<i|", ">", "<b>|</b>\n<i>|</i>");
+    html("  <ul|", ">\n", "  <ul>\n      |\n  </ul>");
+    html("<ul>|", "\n", "<ul>\n    |");
+    html("<ul></ul>|", "\n", "<ul></ul>\n|");
+    html("<br>|</p>", "\n", "<br>\n|</p>");
 }
 
 #[test]

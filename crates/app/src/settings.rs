@@ -526,6 +526,35 @@ mod tests {
         });
     }
 
+    /// With the real servers of web pages, as installed by the editor in
+    /// `KRUSTY_SERVERS`: they start, and report mistakes.
+    #[test]
+    #[ignore = "vuole i server installati, nella cartella KRUSTY_SERVERS"]
+    fn web_servers_find_mistakes() {
+        use crate::code_action::tests::wait;
+        let cases = [
+            ("a.css", ".a { color: red; .\n"),
+            ("a.scss", ".a { colr: red; }\n"),
+            ("a.html", "<style>\n.a { colr: red; }\n</style>\n"),
+            ("a.yml", "a: 1\na: 2\n"),
+        ];
+        for (file, code) in cases {
+            let dir = crate::ui_test::TempDir::new("web-servers");
+            let mut ui = crate::ui_test::Ui::new(editor_core::Workspace::new(&dir.0));
+            let servers = std::env::var("KRUSTY_SERVERS").unwrap();
+            let manager = ui.app.lsp.manager_mut().unwrap();
+            manager.set_servers_dir(servers.into());
+            let events = &mut ui.app.lsp.take_events().unwrap();
+            ui.app.load_settings();
+            ui.app.ws.open(dir.write(file, code)).unwrap();
+            ui.send(Message::Fs(Vec::new()));
+            let doc = ui.app.ws.active_id();
+            wait(&mut ui, events, file, |app| {
+                !app.diagnostics.of(doc).is_empty()
+            });
+        }
+    }
+
     /// With the real typescript-language-server and only TypeScript 7 (without
     /// `tsserver`): it asks for the installation, then uses what is in our folder.
     #[test]

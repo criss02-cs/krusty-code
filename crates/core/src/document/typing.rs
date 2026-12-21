@@ -17,6 +17,15 @@ use crate::transaction::{Assoc, Transaction};
 /// How far back the opening bracket of a typed closing one is searched.
 const MAX_BRACKET_SCAN: usize = 100_000;
 
+/// The longest tag whose `<` is searched.
+const MAX_TAG: usize = 10_000;
+
+/// The elements without a closing tag.
+const VOID: [&str; 14] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
+
 /// What replaces a range, and how many chars before its end the cursor goes.
 #[derive(Debug, Clone)]
 pub(super) struct Insertion {
@@ -58,6 +67,9 @@ impl Document {
         let (Some(c), None) = (chars.next(), chars.next()) else {
             return self.insert(v, text, now);
         };
+        if c == '>' && self.editing.tags && self.editing.auto_close {
+            return self.close_tags(v, now);
+        }
         let is_quote = self.editing.quotes.contains(c);
         let close = closing(c).or(is_quote.then_some(c));
         if close.is_none() && opening(c).is_none() {
@@ -124,6 +136,29 @@ impl Document {
             .extend(paired.into_iter().filter_map(|i| carets.get(i).copied()));
     }
 
+    /// A typed `>`: where it ends an opening tag, also the closing one.
+    fn close_tags(&mut self, v: &mut View, now: Instant) {
+        if v.selection.ranges().iter().any(|r| !r.is_empty()) {
+            self.history.break_group();
+        }
+        self.edit_at(v, EditKind::Insert, now, |rope, _, r| {
+            let mut edit = Insertion::plain(r, ">".to_owned());
+            if r.is_empty()
+                && let Some(name) = open_tag(rope, r.head)
+            {
+                let close = format!("</{name}>");
+                let line = rope.char_to_line(r.head);
+                let rest = rope.slice(r.head..line_end(rope, line)).to_string();
+                // Already there: the `>` was typed again.
+                if !rest.contains(&close) {
+                    edit.back = close.chars().count();
+                    edit.text.push_str(&close);
+                }
+            }
+            Some(edit)
+        });
+    }
+
     /// `open` before and `close` after every selection, which stays.
     fn surround(&mut self, v: &mut View, open: char, close: char, now: Instant) {
         let edits = v.selection.ranges().iter().flat_map(|r| {
@@ -145,6 +180,7 @@ impl Document {
         }
         let unit = self.settings.indent.unit();
         let colon = self.editing.colon_indents;
+        let tags = self.editing.tags;
         self.edit_at(v, EditKind::Insert, now, |rope, _, r| {
             let (mut from, mut to) = (r.from(), r.to());
             let line = rope.char_to_line(from);
@@ -164,14 +200,21 @@ impl Document {
                 end -= 1;
             }
             let close = last.and_then(closing);
+            // After an opening tag, whose closing one may be next.
+            let tag = tags && last == Some('>') && open_tag(rope, end - 1).is_some();
             let mut text = format!("\n{indent}");
             let mut back = 0;
-            if close.is_some() || (colon && last == Some(':')) {
+            if close.is_some() || tag || (colon && last == Some(':')) {
                 text.push_str(&unit);
             }
             let blanks = rope.chars_at(to).take_while(|c| is_blank(*c)).count();
-            if close.is_some() && rope.get_char(to + blanks) == close {
-                (from, to) = (end, to + blanks);
+            let next = to + blanks;
+            let closes = match close {
+                Some(_) => rope.get_char(next) == close,
+                None => tag && rope.chars_at(next).take(2).eq("</".chars()),
+            };
+            if closes {
+                (from, to) = (end, next);
                 text.push_str(&format!("\n{indent}"));
                 back = 1 + indent.chars().count();
             } else if last.is_none() && r.is_empty() && to == line_end(rope, line) {
@@ -284,6 +327,67 @@ fn pairs(rope: &Rope, head: usize, c: char, is_quote: bool) -> bool {
         .is_none_or(|n| n.is_whitespace() || ")]},;:.".contains(n));
     let previous = head.checked_sub(1).and_then(|p| rope.get_char(p));
     free && !(is_quote && previous.is_some_and(|p| p.is_alphanumeric() || p == '_' || p == c))
+}
+
+/// The name of the opening tag that a `>` at `pos` ends; none for an element
+/// without a closing tag, a `/>`, a `>` in a value or in the text.
+fn open_tag(rope: &Rope, pos: usize) -> Option<String> {
+    let mut chars = rope.chars_at(pos);
+    let mut next = None;
+    let mut found: Option<(usize, Option<String>)> = None;
+    for back in 1..=pos.min(MAX_TAG) {
+        let Some(c) = chars.prev() else { break };
+        // Not the `<` of a comparison, nor of a closing tag.
+        if c == '<' && next.is_some_and(char::is_alphabetic) {
+            let start = pos - back + 1;
+            let tag = rope.slice(start..pos).to_string();
+            match &found {
+                None => found = Some((start, tag_name(&tag))),
+                Some((inner, _)) => {
+                    // The nearest one may be in a value of this one.
+                    let before = rope.slice(start..*inner).to_string();
+                    if matches!(unquoted(&before), Some(Some(_))) {
+                        found = Some((start, tag_name(&tag)));
+                    }
+                    break;
+                }
+            }
+        }
+        next = Some(c);
+    }
+    found?.1
+}
+
+/// Reads a tag, without its `<`: `None` if it ends in `text`, otherwise the
+/// quote of the value it stops in.
+fn unquoted(text: &str) -> Option<Option<char>> {
+    let mut quote = None;
+    let mut last = None;
+    for c in text.chars() {
+        match quote {
+            Some(q) if q == c => quote = None,
+            Some(_) => {}
+            None if c == '>' => return None,
+            // Quotes only open a value.
+            None if last == Some('=') && (c == '"' || c == '\'') => quote = Some(c),
+            None => {}
+        }
+        if !c.is_whitespace() {
+            last = Some(c);
+        }
+    }
+    Some(quote)
+}
+
+/// The name in a whole opening tag, without `<` and `>`.
+fn tag_name(tag: &str) -> Option<String> {
+    if unquoted(tag)?.is_some() || tag.trim_end().ends_with('/') {
+        return None;
+    }
+    let ends = |c: char| c.is_whitespace() || "/\"'=".contains(c);
+    let name = tag.split(ends).next()?;
+    let void = VOID.iter().any(|v| v.eq_ignore_ascii_case(name));
+    (!void).then(|| name.to_owned())
 }
 
 /// Where the bracket closed by a `close` at `pos` is. Brackets in strings

@@ -10,6 +10,9 @@ pub struct Editing {
     pub colon_indents: bool,
     /// The quotes that come in pairs.
     pub quotes: &'static str,
+    /// Typing the `>` of an opening tag also inserts the closing one (if
+    /// `auto_close`), and what is inside a tag is indented (HTML).
+    pub tags: bool,
     /// Typing an opening bracket or quote also inserts the closing one.
     pub auto_close: bool,
 }

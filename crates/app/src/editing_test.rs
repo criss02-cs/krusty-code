@@ -50,6 +50,37 @@ fn typing_knows_the_language() {
 }
 
 #[test]
+fn a_page_is_edited_in_the_language_of_the_place() {
+    let dir = TempDir::new("page");
+    // Not the real server.
+    let config = "[languages.html]\nlsp = { command = \"nessun-server\" }\n";
+    dir.write(".krustycode/config.toml", config);
+    let page = "\n<script>\n  f()\n</script>\n<style>\n  a {}\n</style>\n";
+    let mut ws = Workspace::new(&dir.0);
+    ws.open(dir.write("a.html", page)).unwrap();
+    let mut ui = Ui::new(ws);
+    ui.app.load_settings();
+    ui.frame();
+    ui.type_text("<b>x");
+    ui.chord("/", MOD);
+    let line = |ui: &Ui, i: usize| text(ui).lines().nth(i).unwrap().to_owned();
+    assert_eq!(line(&ui, 0), "<!-- <b>x</b> -->");
+    ui.key(Named::ArrowDown, NONE);
+    ui.key(Named::ArrowDown, NONE);
+    ui.chord("/", MOD);
+    assert_eq!(line(&ui, 2), "  // f()");
+    // In a script `<b>` is not a tag.
+    ui.key(Named::End, NONE);
+    ui.type_text("<b>");
+    assert_eq!(line(&ui, 2), "  // f()<b>");
+    for _ in 0..3 {
+        ui.key(Named::ArrowDown, NONE);
+    }
+    ui.chord("/", MOD);
+    assert_eq!(line(&ui, 5), "  /* a {} */");
+}
+
+#[test]
 fn pairs_can_be_turned_off() {
     let dir = TempDir::new("pairs-off");
     dir.write(
