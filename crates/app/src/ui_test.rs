@@ -420,6 +420,7 @@ fn look() {
         message: "len() conta i byte: usa chars().count()".into(),
         source: Some("clippy".into()),
         code: Some("needless_borrow".into()),
+        raw: editor_lsp::lsp_types::Diagnostic::default(),
     };
     let id = ui.app.ws.active_id();
     let list = vec![

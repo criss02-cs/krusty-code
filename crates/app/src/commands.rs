@@ -40,6 +40,7 @@ pub enum Cmd {
     Definition,
     References,
     Rename,
+    CodeAction,
     Hover,
     Complete,
     SignatureHelp,
@@ -407,6 +408,12 @@ pub static COMMANDS: &[Info] = &[
         &["shift+f12"],
     ),
     app(Cmd::Rename, "lsp.rename", "Rinomina simbolo", &["f2"]),
+    app(
+        Cmd::CodeAction,
+        "lsp.code_action",
+        "Correzioni e refactoring",
+        &["mod+."],
+    ),
     app(
         Cmd::Hover,
         "lsp.hover",

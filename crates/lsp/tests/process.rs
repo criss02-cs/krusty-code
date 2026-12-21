@@ -466,6 +466,71 @@ async fn m4b_requests_utf8() {
     m4b_requests(&["--utf8"]).await;
 }
 
+#[tokio::test]
+async fn code_actions_are_resolved_and_commands_ask_for_edits() {
+    use lsp_types::request::{CodeActionRequest, CodeActionResolveRequest, ExecuteCommand};
+    use lsp_types::{
+        CodeActionContext, CodeActionOrCommand, CodeActionParams, ExecuteCommandParams,
+        TextDocumentIdentifier,
+    };
+
+    let mut manager = Manager::with_registry(registry(&[])).unwrap();
+    let mut events = manager.take_events().unwrap();
+    let doc = Document::from_text("uno due\n");
+    start(&mut manager, &doc).await;
+    published(&mut events).await;
+    let (target, at) = manager.position(doc_id(), 5).unwrap();
+    let (_, actions) = target
+        .client
+        .request::<CodeActionRequest>(CodeActionParams {
+            text_document: TextDocumentIdentifier {
+                uri: target.uri.clone(),
+            },
+            range: lsp_types::Range::new(at.position, at.position),
+            context: CodeActionContext::default(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+    let actions = actions.await.unwrap().unwrap();
+    let CodeActionOrCommand::CodeAction(upper) = actions[0].clone() else {
+        panic!("{actions:?}");
+    };
+    assert!(upper.edit.is_none());
+    let (_, resolved) = target.client.request::<CodeActionResolveRequest>(upper);
+    assert!(resolved.await.unwrap().edit.is_some());
+
+    // The command: the server asks for the edit, and hears what became of it.
+    let CodeActionOrCommand::Command(command) = actions[2].clone() else {
+        panic!("{actions:?}");
+    };
+    let (_, done) = target
+        .client
+        .request::<ExecuteCommand>(ExecuteCommandParams {
+            command: command.command,
+            arguments: command.arguments.unwrap_or_default(),
+            work_done_progress_params: Default::default(),
+        });
+    done.await.unwrap();
+    let Event::Request { id, method, params } = next_request(&mut events).await else {
+        panic!("a request");
+    };
+    assert_eq!(method, "workspace/applyEdit");
+    assert!(params["edit"]["changes"].is_object());
+    target
+        .client
+        .respond(&id, serde_json::json!({ "applied": true }));
+    assert_eq!(published_text(&mut events).await, "applied true");
+    manager.shutdown_all().await;
+}
+
+async fn next_request(events: &mut UnboundedReceiver<ServerEvent>) -> Event {
+    loop {
+        if let event @ Event::Request { .. } = next(events).await {
+            return event;
+        }
+    }
+}
+
 /// A "server" that is a shell script.
 #[cfg(unix)]
 fn script(text: &str) -> Vec<ServerConfig> {

@@ -79,6 +79,13 @@ pub enum Event {
     /// A notification from the server (`publishDiagnostics`, `$/progress`,
     /// `window/showMessage`...).
     Notification { method: String, params: Value },
+    /// A request only the UI can answer (`workspace/applyEdit`), with
+    /// [`Client::respond`].
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
     /// The connection ended. `expected` after a shutdown we asked for;
     /// `status` is the exit status of the process, if there was one.
     Closed {
@@ -280,6 +287,21 @@ impl Client {
                         id: req_id,
                         method,
                         params,
+                    }) if method == "workspace/applyEdit" => {
+                        let _ = events.send(ServerEvent {
+                            server: id,
+                            process,
+                            event: Event::Request {
+                                id: req_id,
+                                method,
+                                params,
+                            },
+                        });
+                    }
+                    Ok(Incoming::Request {
+                        id: req_id,
+                        method,
+                        params,
                     }) => {
                         let result = answer(&method, &params, &folders);
                         // Shown to the user like `window/showMessage`;
@@ -436,6 +458,11 @@ impl Client {
         self.notify_raw(N::METHOD, params);
     }
 
+    /// Answers request `id` of the server (see [`Event::Request`]).
+    pub fn respond(&self, id: &Value, result: Value) {
+        let _ = self.inner.out.send(jsonrpc::response(id, &Ok(result)));
+    }
+
     /// Asks the server to drop request `id`; its answer, if any, is ignored.
     pub fn cancel(&self, id: i64) {
         self.inner.forget(id);
@@ -527,7 +554,8 @@ async fn wait(mut child: Child) -> String {
     }
 }
 
-/// Answers a request from the server. We declare no capability that needs
+/// Answers a request from the server that does not concern the documents.
+/// We declare no capability that needs
 /// more than this; an unanswered request could block the server.
 fn answer(
     method: &str,
@@ -550,7 +578,6 @@ fn answer(
         | "client/unregisterCapability"
         | "window/showMessageRequest" => Ok(Value::Null),
         "workspace/workspaceFolders" => Ok(serde_json::to_value(folders).unwrap_or(Value::Null)),
-        "workspace/applyEdit" => Ok(json!({ "applied": false })),
         _ => Err(ResponseError {
             code: METHOD_NOT_FOUND,
             message: format!("metodo non supportato: {method}"),

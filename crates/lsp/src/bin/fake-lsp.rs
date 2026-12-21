@@ -20,6 +20,9 @@
 //!   della parola (intera) nei documenti aperti e, per il rename, anche nei
 //!   file `.rs` della radice non aperti (`documentChanges` con le versioni;
 //!   `--changes` usa `changes`);
+//! - `textDocument/codeAction`: vedi [`Server::code_actions`]; il comando
+//!   `fake.prepend` chiede `workspace/applyEdit` e pubblica come diagnostica
+//!   la risposta (`applied <bool>`);
 //! - con `--watch` registra un watcher per `**/*.txt` (solo creazione e
 //!   cancellazione) e per ogni `didChangeWatchedFiles` pubblica una
 //!   diagnostica sul file con messaggio `watched <tipo>`;
@@ -90,6 +93,16 @@ async fn serve(opts: Opts) {
         };
         match msg {
             Incoming::Request { id, method, params } => {
+                if method == "workspace/executeCommand" {
+                    // Sent before the answer, as typescript-language-server.
+                    let edit = prepend(&params["arguments"][0]);
+                    let params = json!({ "edit": edit });
+                    send(
+                        &mut out,
+                        jsonrpc::request(APPLY_EDIT, "workspace/applyEdit", &params),
+                    )
+                    .await;
+                }
                 let result = server.request(&method, &params);
                 send(&mut out, jsonrpc::response(&id, &Ok(result))).await;
             }
@@ -151,9 +164,27 @@ async fn serve(opts: Opts) {
                 "test/crash" => std::process::exit(3),
                 _ => {}
             },
+            Incoming::Response { id, result } if id == APPLY_EDIT => {
+                let applied = result.is_ok_and(|r| r["applied"] == true);
+                let uris: Vec<String> = server.docs.keys().cloned().collect();
+                for uri in uris {
+                    publish(&mut out, &uri, &format!("applied {applied}"), &Value::Null).await;
+                }
+            }
             Incoming::Response { .. } => {}
         }
     }
+}
+
+/// The id of our `workspace/applyEdit` requests.
+const APPLY_EDIT: i64 = 997;
+
+/// A line on top of document `uri`.
+fn prepend(uri: &Value) -> Value {
+    let origin = json!({ "line": 0, "character": 0 });
+    let edit = json!({ "range": { "start": origin, "end": origin }, "newText": "# in cima\n" });
+    let uri = uri.as_str().unwrap_or_default();
+    json!({ "changes": { uri: [edit] } })
 }
 
 impl Server {
@@ -180,7 +211,9 @@ impl Server {
                         "referencesProvider": true,
                         "documentSymbolProvider": true,
                         "workspaceSymbolProvider": true,
-                        "renameProvider": { "prepareProvider": true }
+                        "renameProvider": { "prepareProvider": true },
+                        "codeActionProvider": { "resolveProvider": true },
+                        "executeCommandProvider": { "commands": ["fake.prepend"] }
                     }
                 })
             }
@@ -283,6 +316,12 @@ impl Server {
                 }
             }
             "textDocument/rename" => self.rename(params),
+            "textDocument/codeAction" => self.code_actions(params),
+            "codeAction/resolve" => {
+                let mut action = params.clone();
+                action["edit"] = action["data"].clone();
+                action
+            }
             _ => Value::Null,
         }
     }
@@ -295,6 +334,60 @@ impl Server {
             &doc.text,
             offset(&doc.text, &params["position"], self.opts.utf8),
         ))
+    }
+
+    /// At a word:
+    /// - `Tutto maiuscolo` (refactor): its edit comes with the resolve;
+    /// - `Non disponibile`: disabled;
+    /// - `Aggiungi in cima`: a bare command, `fake.prepend`;
+    /// - for each diagnostic sent with its `data`, `Correggi: <data>`
+    ///   (quickfix, preferred): `ok ` before it.
+    fn code_actions(&self, params: &Value) -> Value {
+        let utf8 = self.opts.utf8;
+        let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+        let Some(doc) = self.docs.get(uri) else {
+            return Value::Null;
+        };
+        let at = offset(&doc.text, &params["range"]["start"], utf8);
+        let Some((start, end)) = word_range(&doc.text, at) else {
+            return Value::Null;
+        };
+        let upper = json!({ "documentChanges": [{
+            "textDocument": { "uri": uri, "version": doc.version },
+            "edits": [{
+                "range": {
+                    "start": position(&doc.text, start, utf8),
+                    "end": position(&doc.text, end, utf8)
+                },
+                "newText": doc.text[start..end].to_uppercase()
+            }]
+        }] });
+        let mut out = vec![
+            json!({ "title": "Tutto maiuscolo", "kind": "refactor.rewrite", "data": upper }),
+            json!({
+                "title": "Non disponibile", "kind": "refactor",
+                "disabled": { "reason": "mai" }
+            }),
+            json!({ "title": "Aggiungi in cima", "command": "fake.prepend", "arguments": [uri] }),
+        ];
+        for d in params["context"]["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let Some(data) = d["data"].as_str() else {
+                continue;
+            };
+            let from = &d["range"]["start"];
+            let edit = json!({ "range": { "start": from, "end": from }, "newText": "ok " });
+            out.push(json!({
+                "title": format!("Correggi: {data}"),
+                "kind": "quickfix",
+                "isPreferred": true,
+                "edit": { "changes": { uri: [edit] } }
+            }));
+        }
+        Value::Array(out)
     }
 
     fn rename(&self, params: &Value) -> Value {
@@ -548,7 +641,8 @@ async fn publish(out: &mut Stdout, uri: &str, text: &str, version: &Value) {
         "version": version,
         "diagnostics": [{
             "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } },
-            "message": text
+            "message": text,
+            "data": "prova"
         }]
     });
     send(

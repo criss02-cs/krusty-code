@@ -140,6 +140,12 @@ impl Lsp {
         self.manager.as_mut()
     }
 
+    /// The events of the servers, for a test that brings them by hand.
+    #[cfg(test)]
+    pub fn take_events(&self) -> Option<UnboundedReceiver<ServerEvent>> {
+        self.events.0.lock().ok()?.take()
+    }
+
     /// Cancels request `id` sent to `server` (`$/cancelRequest`).
     pub fn cancel(&self, server: ServerId, id: i64) {
         if let Some(client) = self
@@ -410,6 +416,10 @@ impl App {
                     manager.closed(server, expected, status);
                     self.lsp.progress.remove(&server);
                     self.diagnostics.server_closed(server);
+                }
+                // `workspace/applyEdit`: the only one the client passes on.
+                Event::Request { id, params, .. } => {
+                    return self.server_edit(server, &id, params);
                 }
                 Event::Notification { method, params } => match method.as_str() {
                     "window/showMessage" => {

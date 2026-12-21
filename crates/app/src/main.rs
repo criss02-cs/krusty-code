@@ -3,6 +3,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 mod background;
+mod code_action;
 mod commands;
 mod completion;
 mod crash;
@@ -64,6 +65,7 @@ mod ui_test;
 mod watch;
 mod welcome;
 mod widget;
+mod workspace_edit;
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -160,6 +162,8 @@ struct App {
     rename_prepare: Option<goto::Ticket>,
     /// The rename waiting for its edits.
     rename_request: Option<rename::Pending>,
+    /// The quick fixes and refactorings at the cursor (Ctrl+.).
+    code_actions: code_action::CodeActions,
     /// The signature help popup, while the cursor is in a call.
     signature: Option<signature::Session>,
     settings: settings::Settings,
@@ -291,6 +295,7 @@ enum Message {
     Status(status_bar::Msg),
     Completion(completion::Msg),
     Rename(rename::Msg),
+    CodeAction(code_action::Msg),
     Signature(signature::Msg),
     /// The edits of a formatting request (`None`: timed out).
     Formatted(format::Pending, Box<format::FormatResult>),
@@ -334,6 +339,7 @@ impl App {
             rename: None,
             rename_prepare: None,
             rename_request: None,
+            code_actions: code_action::CodeActions::default(),
             signature: None,
             settings: settings::Settings::default(),
             sidebar,
@@ -431,6 +437,7 @@ impl App {
             Message::Status(_) => true,
             Message::Completion(msg) => matches!(msg, completion::Msg::Click(_)),
             Message::Rename(msg) => matches!(msg, rename::Msg::Input(_) | rename::Msg::Submit),
+            Message::CodeAction(msg) => matches!(msg, code_action::Msg::Click(_)),
             Message::Signature(_) => false,
         }
     }
@@ -534,6 +541,7 @@ impl App {
             }
             Message::Formatted(pending, result) => self.formatted(pending, *result),
             Message::Rename(msg) => self.rename_message(msg),
+            Message::CodeAction(msg) => self.code_action_message(msg),
             Message::References(ticket, encoding, result) => {
                 self.references_result(ticket, encoding, *result)
             }
@@ -684,6 +692,7 @@ impl App {
         self.sync_session();
         let completion = self.sync_completion();
         let signature = self.sync_signature();
+        self.sync_code_actions();
         // Another document or a changed text: the match count must be redone.
         let recount = match &mut self.search {
             Some(bar) if (self.ws.active_id(), self.ws.active_doc().revision()) != before => {
@@ -873,6 +882,9 @@ impl App {
         ) {
             self.close_completion();
         }
+        if matches!(key, Global::Run(_)) {
+            self.close_code_actions();
+        }
         // While it is open its field has the keyboard.
         if let Some(task) = self.omnibar_key(key) {
             return task;
@@ -911,6 +923,10 @@ impl App {
             Global::Escape if status == event::Status::Captured => self.close_search(),
             Global::Escape if self.comparing(self.ws.pane()).is_some() => {
                 self.git.compare = None;
+                Task::none()
+            }
+            Global::Escape if self.code_actions.is_open() => {
+                self.close_code_actions();
                 Task::none()
             }
             Global::Escape if self.completion_visible() => {
@@ -974,6 +990,7 @@ impl App {
             Cmd::Find
                 | Cmd::FindReplace
                 | Cmd::Rename
+                | Cmd::CodeAction
                 | Cmd::Hover
                 | Cmd::Complete
                 | Cmd::SignatureHelp
@@ -1108,6 +1125,7 @@ impl App {
             }
             Cmd::References => self.find_references(),
             Cmd::Rename => self.start_rename(),
+            Cmd::CodeAction => self.request_code_actions(),
             Cmd::SignatureHelp => self.invoke_signature(),
             Cmd::Undo => self.edit(Action::Edit(Command::Undo)),
             Cmd::Redo => self.edit(Action::Edit(Command::Redo)),
@@ -1194,7 +1212,8 @@ impl App {
                 self.show_change(index, line);
             }
             // One popup at a time.
-            widget::Pointer::Rest { .. } if self.git.popup.is_some() => {}
+            widget::Pointer::Rest { .. }
+                if self.git.popup.is_some() || self.code_actions.is_open() => {}
             widget::Pointer::Rest { pos } => {
                 let diagnostics = self.diagnostics.at(self.ws.active_id(), pos);
                 return self.show_popup(pos, diagnostics);
@@ -1283,6 +1302,9 @@ impl App {
     fn edit(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::Edit(command) => {
+                if let Some(task) = self.code_action_key(&command) {
+                    return task;
+                }
                 if let Some(task) = self.completion_key(&command) {
                     return task;
                 }
@@ -1614,6 +1636,7 @@ impl App {
         [
             self.rename_popup(),
             self.completion_popup(),
+            self.code_action_popup(),
             self.signature_popup(),
             hover,
             self.change_popup(),

@@ -770,7 +770,21 @@ fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> Initia
             "general": { "positionEncodings": ["utf-8", "utf-16"] },
             "textDocument": {
                 "synchronization": { "didSave": true, "dynamicRegistration": false },
-                "publishDiagnostics": { "versionSupport": true, "relatedInformation": false },
+                "publishDiagnostics": {
+                    "versionSupport": true,
+                    "relatedInformation": false,
+                    // Sent back with the code action requests.
+                    "dataSupport": true
+                },
+                "codeAction": {
+                    "codeActionLiteralSupport": { "codeActionKind": { "valueSet": [
+                        "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
+                        "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"
+                    ] } },
+                    "isPreferredSupport": true,
+                    "dataSupport": true,
+                    "resolveSupport": { "properties": ["edit"] }
+                },
                 "hover": { "contentFormat": ["markdown", "plaintext"] },
                 "definition": { "linkSupport": true },
                 "completion": {
@@ -806,6 +820,8 @@ fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> Initia
                 "symbol": { "dynamicRegistration": false },
                 "configuration": true,
                 "workspaceFolders": true,
+                "applyEdit": true,
+                "executeCommand": { "dynamicRegistration": false },
                 // Text edits only: no file creation, renaming or deletion.
                 "workspaceEdit": { "documentChanges": true },
                 "fileOperations": { "didRename": true },
@@ -846,7 +862,10 @@ mod tests {
             Some(true)
         );
         assert!(text.formatting.is_some() && text.references.is_some());
+        let actions = text.code_action.unwrap();
+        assert_eq!(actions.resolve_support.unwrap().properties, ["edit"]);
         let workspace = caps.workspace.unwrap();
+        assert_eq!(workspace.apply_edit, Some(true));
         assert_eq!(
             workspace.workspace_edit.unwrap().document_changes,
             Some(true)

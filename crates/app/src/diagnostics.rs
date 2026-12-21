@@ -53,6 +53,9 @@ pub struct Diagnostic {
     pub message: String,
     pub source: Option<String>,
     pub code: Option<String>,
+    /// As the server sent it (its range is of then): it wants it back with
+    /// the request of the code actions.
+    pub raw: lsp_types::Diagnostic,
 }
 
 /// A diagnostic as published, where the server put it: for the files that
@@ -114,6 +117,7 @@ impl Diagnostics {
                     message: d.message.clone(),
                     source: d.source.clone(),
                     code: code(d),
+                    raw: d.clone(),
                 });
             }
             converted.sort_by_key(|d| (d.start, d.end, d.severity));

@@ -33,7 +33,9 @@ piccolo Zed/Lapce). Si lavora per milestone.
   finestra senza decorazioni, pannelli a gusci, struttura del file, breadcrumb, omnibar (Ctrl+Shift+K).
 - **Editing di base (fatto):** rientro automatico, parentesi a coppie, commenti, comandi sulle
   righe, doppio/triplo click, Ctrl+A, Ctrl+Backspace, "Salva con nome" (vedi Digitazione e righe).
-- Da fare: code action, semantic tokens, inlay hint, debug (DAP).
+- **Code action (fatto):** correzioni, import e refactoring del server (Ctrl+.), comandi del
+  server e `workspace/applyEdit` (vedi Code action).
+- Da fare: semantic tokens, inlay hint, debug (DAP).
 
 ## Comandi
 
@@ -246,7 +248,9 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   completion.rs   completamento: Session, filtro nucleo, resolve, accettazione
   format.rs       formattazione (Shift+Alt+F, al salvataggio)
   references.rs   riferimenti (Shift+F12) nell'elenco di posizioni
-  rename.rs       rename (F2): campo in linea, WorkspaceEdit su più file
+  rename.rs       rename (F2): campo in linea
+  code_action.rs  code action (Ctrl+.): elenco, resolve, comandi, workspace/applyEdit
+  workspace_edit.rs  WorkspaceEdit su più file (rename, code action, applyEdit)
   signature.rs    signature help: popup con il parametro attivo
   settings.rs     configurazione nell'app: caricamento, rientro per documento,
                   server da config, "Apri il file delle impostazioni" (con file di esempio)
@@ -1156,7 +1160,7 @@ iced non permette.
 - Default notevoli: Ctrl+Shift+K omnibar, Ctrl+Shift+P/F1 comandi, Ctrl+P file, Ctrl+G riga, Ctrl+K Ctrl+O apri
   cartella, Ctrl+K Ctrl+W chiudi tutte le tab, Ctrl+K Ctrl+I hover, Ctrl+K Ctrl+T tema, Ctrl+K Ctrl+V anteprima del Markdown, Ctrl+, impostazioni,
   Ctrl+Tab (Ctrl anche su macOS), Ctrl+Space, Ctrl+Shift+Space, Shift+Alt+F,
-  F2/F8/F12, Alt+←/→ cronologia (su macOS Ctrl+- / Ctrl+Shift+-), Ctrl+B barra
+  F2/F8/F12, Ctrl+. correzioni e refactoring, Alt+←/→ cronologia (su macOS Ctrl+- / Ctrl+Shift+-), Ctrl+B barra
   laterale, Ctrl+Shift+E esplora file, Ctrl+Shift+F cerca nel progetto.
   Ctrl+/ o Ctrl+Shift+7 (il `/` italiano) commenta, Alt+↑/↓ sposta le righe, Shift+Alt+↑/↓ le
   duplica, Ctrl+] / Ctrl+[ rientro, Ctrl+Shift+S salva con nome; `edit.delete_lines` non ha tasti
@@ -1185,14 +1189,16 @@ iced non permette.
   `tokio::io::duplex`).
 - Richieste del server: `workspace/configuration` → `null` per ogni voce,
   `workDoneProgress/create`, `client/(un)registerCapability`, `showMessageRequest` →
-  `null` (il messaggio è mostrato), `workspaceFolders`, `applyEdit` → `applied:
-  false`, il resto `MethodNotFound`.
+  `null` (il messaggio è mostrato), `workspaceFolders`, il resto `MethodNotFound`.
+  `workspace/applyEdit` va all'app (`Event::Request`), che risponde con `Client::respond`
+  dopo aver mandato i `didChange`.
 - Si dichiarano **solo** le capability implementate (sincronizzazione con didSave,
   publishDiagnostics, definition con linkSupport, hover markdown/plaintext,
   completion con snippet, insertReplace, labelDetails, contesto e `resolveSupport`
   per documentation, detail e **additionalTextEdits** (senza, rust-analyzer non
   propone le voci da importare), formatting, references, rename con prepareSupport,
   signatureHelp con labelOffsetSupport e activeParameterSupport,
+  codeAction con resolve di `edit`, `dataSupport` nelle diagnostiche, applyEdit,
   `workspaceEdit.documentChanges`, workDoneProgress, showMessage, configuration,
   workspaceFolders) e
   `positionEncodings: ["utf-8", "utf-16"]`: si usa quella scelta dal server (assente
@@ -1279,7 +1285,8 @@ iced non permette.
   `esempio` (parametro = virgole dopo l'ultima `(` della riga), formattazione (spazi
   finali, tab iniziali → 4 spazi), riferimenti e rename per parola intera
   (`documentChanges` con versioni; i `.rs` della radice non aperti con versione
-  `null`; `--changes` usa la forma `changes`).
+  `null`; `--changes` usa la forma `changes`), code action (una con resolve, una
+  disattivata, un comando che chiede `applyEdit`, una correzione per diagnostica).
   Per provare l'app senza rust-analyzer: copiarlo come `rust-analyzer.exe` in una
   cartella messa in testa al PATH.
 
@@ -1349,7 +1356,7 @@ iced non permette.
 - Popup dell'editor: `EditorView::popups(Vec<Popup { anchor, below, content }>)`,
   disegnati in un `overlay::Group`, sotto o sopra la riga dell'ancora (si scambiano
   se manca spazio). Ordine fisso: rename (ha stato: deve restare primo), completamento,
-  firma, hover. L'overlay inoltra `operate` (focus), eventi e cursore del mouse e
+  code action, firma, hover. L'overlay inoltra `operate` (focus), eventi e cursore del mouse e
   cattura click e rotella sopra di sé, così l'editor non perde il focus.
 
 ### Completamento (`completion.rs`)
@@ -1398,7 +1405,7 @@ iced non permette.
   comportamento di default = `word_at`), altrimenti la parola al cursore; campo
   `text_input` in un popup sotto il simbolo, con il testo selezionato. Invio manda
   `textDocument/rename`, Esc o un click nell'editor chiudono.
-- `WorkspaceEdit`: `documentChanges` (con versioni) o `changes`; le operazioni sui
+- `WorkspaceEdit` (`workspace_edit.rs`): `documentChanges` (con versioni) o `changes`; le operazioni sui
   file (create/rename/delete) rifiutano tutto. Prima si convertono **tutte** le
   modifiche in char: per i documenti aperti con la versione della modifica o, se
   manca, con quella che il server aveva alla richiesta (salvata per ogni documento);
@@ -1406,6 +1413,21 @@ iced non permette.
   con `Workspace::open_background` (in fondo, senza attivarli). Una `ReplaceRanges`
   per file; i file restano modificati e non salvati. Riepilogo nella barra di stato
   (un file già aperto) o in un modale con l'elenco dei file.
+
+### Code action (`code_action.rs`)
+- Ctrl+. ("Correzioni e refactoring", `lsp.code_action`): `textDocument/codeAction` per la
+  selezione, con le diagnostiche che tocca (`Diagnostic::raw`, com'erano arrivate, `data`
+  compreso, con il range di adesso). Elenco sotto il cursore: correzioni (prima le
+  `isPreferred`), refactoring, azioni sul file, resto; quelle `disabled` non ci sono. ↑/↓,
+  Invio/Tab o click, Esc; qualsiasi altro tasto, o un cambio di testo, cursore o pannello, lo
+  chiude e annulla la richiesta.
+- Scelta: senza `edit` si chiede `codeAction/resolve` (se il server lo offre); prima le
+  modifiche, poi l'eventuale `command` con `workspace/executeCommand`, solo se è tra quelli
+  dichiarati dal server (gli altri sono dell'estensione di VS Code: messaggio). Il comando
+  parte dopo i `didChange` (`sync_docs`).
+- `workspace/applyEdit` si accetta in qualsiasi momento, tranne mentre si esce. Le posizioni
+  senza versione valgono per l'ultima inviata.
+- La barra di stato nomina i file modificati oltre a quello davanti; un errore è un modale.
 
 ### Signature help (`signature.rs`)
 - Sui caratteri di trigger del server, con Ctrl+Shift+Space o dopo un completamento
@@ -1538,12 +1560,18 @@ Da fare quando serve (non sono stub nel codice):
   typescript-language-server, che può volere un Node più nuovo di quello installato. Provata
   dai test con un npm finto e un server finto, non a mano con i programmi veri.
 - LSP: nessuna risposta a `workspace/configuration` (null: impostazioni di default
-  del server); `applyEdit` rifiutato; documenti fuori dalla radice usano comunque il
+  del server); documenti fuori dalla radice usano comunque il
   server della radice; il popup
   dell'hover non scorre (contenuto lungo tagliato); le diagnostiche dei file non aperti
   si vedono solo nella tab Problemi; un server bloccato dopo l'avvio accumula i `didChange` in memoria e "Riavvia"
   non vale finché risulta in esecuzione; uccidendo un server non si uccidono i processi
   che ha lanciato (gli shim `.cmd` di npm su Windows).
+- Code action: niente lampadina (bisogna chiedere), niente correzioni automatiche al
+  salvataggio (`source.organizeImports`, `source.fixAll`); contano solo le diagnostiche toccate
+  dalla selezione, non quelle sulla stessa riga; un'azione che crea, rinomina o elimina file è
+  rifiutata; dopo un'estrazione il nome nuovo non entra subito in rename. Provate con
+  rust-analyzer 1.100.1 su macOS (test ignorato `rust_analyzer_imports_a_type`), non con gli
+  altri server.
 - La conversione utf-16 di `from_lsp` legge la riga dal rope: costa O(lunghezza della
   riga) (righe enormi).
 - Errori: apertura e salvataggio dalla UI mostrano un dialogo; gli errori all'avvio
@@ -1673,10 +1701,8 @@ Da fare quando serve (non sono stub nel codice):
   i percorsi invece di digitarli (un carattere può andare perso).
 
 ### Agganci per le prossime milestone
-- **Code action**: il `WorkspaceEdit` si applica come per il rename
-  (`App::apply_workspace_edit` in `rename.rs`); servirà anche per
-  `workspace/applyEdit`, oggi rifiutato. Le richieste si aggiungono come le altre:
-  capability in `initialize_params`, `Ticket` per scartare le risposte superate.
+- Le richieste LSP si aggiungono come le altre: capability in `initialize_params`, `Ticket`
+  per scartare le risposte superate.
 
 ## Convenzioni
 - Niente `unwrap()` fuori dai test (lint `clippy::unwrap_used`, `allow` solo in

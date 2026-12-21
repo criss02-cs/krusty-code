@@ -1,0 +1,733 @@
+//! Code action (Ctrl+.): correzioni, import e refactoring proposti dal server
+//! per la selezione, in un elenco sotto il cursore.
+//!
+//! La richiesta porta con sé le diagnostiche toccate dalla selezione. Una
+//! voce scelta può avere già le modifiche, darle con `codeAction/resolve` o
+//! essere un comando del server (`workspace/executeCommand`), che di solito
+//! risponde chiedendo a noi di modificare i file (`workspace/applyEdit`). Le
+//! modifiche si applicano come quelle del rename (`workspace_edit.rs`).
+//! L'elenco si chiude appena cambia qualcosa: testo, cursore, documento.
+
+use editor_core::{Command, Movement, PaneId};
+use editor_lsp::ServerId;
+use editor_lsp::lsp_types::request::{CodeActionRequest, CodeActionResolveRequest, ExecuteCommand};
+use editor_lsp::lsp_types::{
+    self as lsp, ApplyWorkspaceEditParams, ApplyWorkspaceEditResponse, CodeAction,
+    CodeActionContext, CodeActionOrCommand, CodeActionParams, CodeActionProviderCapability,
+    CodeActionTriggerKind, ExecuteCommandParams, TextDocumentIdentifier, WorkspaceEdit,
+};
+use editor_lsp::position::to_lsp;
+use iced::widget::{Column, container, operation, row, space, text::Wrapping};
+use iced::{Alignment, Element, Task};
+use serde_json::Value;
+
+use crate::goto::Ticket;
+use crate::modal::Modal;
+use crate::theme::{AppTheme, color};
+use crate::ui::{self, GRID, RowState};
+use crate::workspace_edit::{Basis, Summary};
+use crate::{App, Message, widget};
+
+/// Rows of the list shown at once.
+const ROWS: usize = 10;
+const LIST_WIDTH: f32 = 110.0 * GRID;
+
+type Actions = Result<Option<Vec<CodeActionOrCommand>>, editor_lsp::Error>;
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    Response(Ticket, Box<Actions>),
+    /// The chosen action, with its edit (see [`Applying`]).
+    Resolved(u64, Box<Result<CodeAction, editor_lsp::Error>>),
+    /// A command of the server ended: its title.
+    Executed(String, Result<(), editor_lsp::Error>),
+    /// A click on a row of the list (from the first shown).
+    Click(usize),
+}
+
+#[derive(Default)]
+pub struct CodeActions {
+    /// The list, from the request until a choice.
+    list: Option<List>,
+    /// The chosen action waiting for its edit.
+    applying: Option<Applying>,
+}
+
+struct List {
+    ticket: Ticket,
+    pane: PaneId,
+    /// The selection asked about (anchor, head): moving it closes the list.
+    selection: (usize, usize),
+    server: ServerId,
+    /// The request, until its answer.
+    pending: Option<i64>,
+    actions: Vec<CodeActionOrCommand>,
+    selected: usize,
+    offset: usize,
+}
+
+struct Applying {
+    generation: u64,
+    server: ServerId,
+    /// Of the `codeAction/resolve`.
+    request: i64,
+    title: String,
+    basis: Basis,
+}
+
+impl CodeActions {
+    /// Shown, or about to be.
+    pub fn is_open(&self) -> bool {
+        self.list.is_some()
+    }
+}
+
+impl List {
+    fn step(&mut self, down: bool) {
+        let n = self.actions.len().max(1);
+        self.selected = (self.selected + if down { 1 } else { n - 1 }) % n;
+        if self.selected < self.offset {
+            self.offset = self.selected;
+        } else if self.selected >= self.offset + ROWS {
+            self.offset = self.selected + 1 - ROWS;
+        }
+    }
+
+    fn view(&self, theme: &AppTheme) -> Element<'_, Msg> {
+        let rows = self.actions.iter().enumerate().skip(self.offset);
+        let rows = rows.take(ROWS).map(|(i, action)| {
+            let (state, tint) = if i == self.selected {
+                (RowState::Selected, theme.ui.foreground)
+            } else {
+                (RowState::Normal, theme.ui.secondary)
+            };
+            let title = ui::label(title(action)).wrapping(Wrapping::None);
+            let content = row![
+                container(title.color(color(tint))).clip(true),
+                space::horizontal(),
+                ui::small(group(action).label()).color(color(theme.ui.muted)),
+            ]
+            .spacing(1.5 * GRID)
+            .align_y(Alignment::Center);
+            ui::list_row(content, state, theme)
+                .on_press(Msg::Click(i - self.offset))
+                .into()
+        });
+        let list = container(Column::with_children(rows))
+            .width(LIST_WIDTH)
+            .padding(1.5 * GRID)
+            .clip(true);
+        ui::popover(list, theme).clip(true).into()
+    }
+}
+
+/// The kinds of actions, in the order of the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    Fix,
+    Refactor,
+    Source,
+    Other,
+}
+
+impl Group {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Fix => "correzione",
+            Self::Refactor => "refactoring",
+            Self::Source => "file",
+            Self::Other => "",
+        }
+    }
+}
+
+fn group(action: &CodeActionOrCommand) -> Group {
+    let CodeActionOrCommand::CodeAction(CodeAction { kind: Some(k), .. }) = action else {
+        return Group::Other;
+    };
+    match k.as_str().split('.').next() {
+        Some("quickfix") => Group::Fix,
+        Some("refactor") => Group::Refactor,
+        Some("source") => Group::Source,
+        _ => Group::Other,
+    }
+}
+
+fn title(action: &CodeActionOrCommand) -> &str {
+    match action {
+        CodeActionOrCommand::Command(c) => &c.title,
+        CodeActionOrCommand::CodeAction(a) => &a.title,
+    }
+}
+
+/// The actions that can be chosen, the fixes first (and among them the ones
+/// the server prefers); otherwise in the server's order.
+fn arrange(mut actions: Vec<CodeActionOrCommand>) -> Vec<CodeActionOrCommand> {
+    actions.retain(|a| !matches!(a, CodeActionOrCommand::CodeAction(a) if a.disabled.is_some()));
+    actions.sort_by_key(|a| {
+        let preferred =
+            matches!(a, CodeActionOrCommand::CodeAction(a) if a.is_preferred == Some(true));
+        (group(a), !preferred)
+    });
+    actions
+}
+
+impl App {
+    /// Ctrl+.: asks what can be done with the selection.
+    pub(crate) fn request_code_actions(&mut self) -> Task<Message> {
+        self.close_code_actions();
+        self.rename = None;
+        self.sidebar.focused = false;
+        // The server must have the text the positions are about.
+        let flush = self.sync_docs();
+        let focus = operation::focus(widget::EDITOR_ID);
+        let doc = self.ws.active_id();
+        let primary = self.primary();
+        let (from, to) = (
+            primary.anchor.min(primary.head),
+            primary.anchor.max(primary.head),
+        );
+        let request = self.lsp.manager().and_then(|manager| {
+            let server = manager.server_of(doc)?;
+            match server
+                .capabilities
+                .as_ref()?
+                .code_action_provider
+                .as_ref()?
+            {
+                CodeActionProviderCapability::Simple(false) => return None,
+                CodeActionProviderCapability::Simple(true)
+                | CodeActionProviderCapability::Options(_) => {}
+            }
+            let target = manager.target(doc)?;
+            let text = manager.versions(doc)?.0.text()?;
+            let range = |from, to| {
+                lsp::Range::new(
+                    to_lsp(text, from, target.encoding),
+                    to_lsp(text, to, target.encoding),
+                )
+            };
+            let touched = self.diagnostics.of(doc).iter();
+            let diagnostics = touched
+                .filter(|d| d.start <= to && from <= d.end)
+                .map(|d| lsp::Diagnostic {
+                    range: range(d.start, d.end),
+                    ..d.raw.clone()
+                })
+                .collect();
+            let params = CodeActionParams {
+                text_document: TextDocumentIdentifier { uri: target.uri },
+                range: range(from, to),
+                context: CodeActionContext {
+                    diagnostics,
+                    only: None,
+                    trigger_kind: Some(CodeActionTriggerKind::INVOKED),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            };
+            let (id, result) = target.client.request::<CodeActionRequest>(params);
+            Some((server.id, id, result))
+        });
+        let Some((server, id, result)) = request else {
+            self.notice = Some("Correzioni e refactoring non disponibili per questo file".into());
+            return Task::batch([flush, focus]);
+        };
+        let ticket = self.ticket();
+        self.code_actions.list = Some(List {
+            ticket,
+            pane: self.ws.pane(),
+            selection: (primary.anchor, primary.head),
+            server,
+            pending: Some(id),
+            actions: Vec::new(),
+            selected: 0,
+            offset: 0,
+        });
+        let answer = Task::perform(result, move |r| {
+            Message::CodeAction(Msg::Response(ticket, Box::new(r)))
+        });
+        Task::batch([flush, focus, answer])
+    }
+
+    /// Closes the list; its request, if still waiting, is cancelled.
+    pub(crate) fn close_code_actions(&mut self) {
+        if let Some(List {
+            server,
+            pending: Some(id),
+            ..
+        }) = self.code_actions.list.take()
+        {
+            self.lsp.cancel(server, id);
+        }
+    }
+
+    /// After every message: the list is about a text and a selection.
+    pub(crate) fn sync_code_actions(&mut self) {
+        let Some(list) = &self.code_actions.list else {
+            return;
+        };
+        let primary = self.primary();
+        if !self.is_current(list.ticket)
+            || list.pane != self.ws.pane()
+            || list.selection != (primary.anchor, primary.head)
+        {
+            self.close_code_actions();
+        }
+    }
+
+    pub(crate) fn code_action_message(&mut self, msg: Msg) -> Task<Message> {
+        match msg {
+            Msg::Response(ticket, result) => {
+                let Some(list) = &mut self.code_actions.list else {
+                    return Task::none();
+                };
+                if list.ticket != ticket {
+                    return Task::none();
+                }
+                list.pending = None;
+                let problem = match *result {
+                    Ok(actions) => {
+                        list.actions = arrange(actions.unwrap_or_default());
+                        if !list.actions.is_empty() {
+                            return Task::none();
+                        }
+                        "Nessuna correzione o refactoring qui".to_owned()
+                    }
+                    Err(e) => format!("Correzioni e refactoring: {e}"),
+                };
+                self.code_actions.list = None;
+                self.notice = Some(problem);
+                Task::none()
+            }
+            Msg::Click(row) => {
+                let index = self.code_actions.list.as_ref().map(|l| l.offset + row);
+                index.map_or_else(Task::none, |i| self.choose_code_action(i))
+            }
+            Msg::Resolved(generation, result) => {
+                let applying = &mut self.code_actions.applying;
+                let Some(applying) = applying.take_if(|a| a.generation == generation) else {
+                    return Task::none();
+                };
+                match *result {
+                    Ok(action) => self.apply_code_action(applying.server, &applying.basis, action),
+                    Err(e) => {
+                        self.notice = Some(format!("{}: {e}", applying.title));
+                        Task::none()
+                    }
+                }
+            }
+            Msg::Executed(title, result) => {
+                if let Err(e) = result {
+                    self.notice = Some(format!("{title}: {e}"));
+                }
+                Task::none()
+            }
+        }
+    }
+
+    /// The keys of the list, while it is shown; any other closes it.
+    pub(crate) fn code_action_key(&mut self, command: &Command) -> Option<Task<Message>> {
+        let list = self.code_actions.list.as_mut()?;
+        if !list.actions.is_empty() {
+            match command {
+                Command::Move {
+                    movement: m @ (Movement::Up | Movement::Down),
+                    extend: false,
+                } => {
+                    list.step(*m == Movement::Down);
+                    return Some(Task::none());
+                }
+                Command::InsertNewline | Command::InsertTab => {
+                    let selected = list.selected;
+                    return Some(self.choose_code_action(selected));
+                }
+                _ => {}
+            }
+        }
+        self.close_code_actions();
+        None
+    }
+
+    fn choose_code_action(&mut self, index: usize) -> Task<Message> {
+        let Some(mut list) = self.code_actions.list.take() else {
+            return Task::none();
+        };
+        if index >= list.actions.len() || !self.is_current(list.ticket) {
+            return Task::none();
+        }
+        let server = list.server;
+        let action = match list.actions.swap_remove(index) {
+            CodeActionOrCommand::Command(command) => {
+                return self.run_server_command(server, command);
+            }
+            CodeActionOrCommand::CodeAction(action) => action,
+        };
+        let Some(s) = self.lsp.manager().and_then(|m| m.server(server)) else {
+            return Task::none();
+        };
+        let basis = self.edit_basis(s.encoding);
+        let resolves = matches!(
+            s.capabilities.as_ref().and_then(|c| c.code_action_provider.as_ref()),
+            Some(CodeActionProviderCapability::Options(o)) if o.resolve_provider == Some(true)
+        );
+        let Some(client) = s.client().filter(|_| resolves && action.edit.is_none()) else {
+            return self.apply_code_action(server, &basis, action);
+        };
+        let title = action.title.clone();
+        let (request, result) = client.request::<CodeActionResolveRequest>(action);
+        let generation = self.ticket().generation;
+        let applying = Applying {
+            generation,
+            server,
+            request,
+            title,
+            basis,
+        };
+        if let Some(old) = self.code_actions.applying.replace(applying) {
+            self.lsp.cancel(old.server, old.request);
+        }
+        Task::perform(result, move |r| {
+            Message::CodeAction(Msg::Resolved(generation, Box::new(r)))
+        })
+    }
+
+    /// Its edit first, then its command.
+    fn apply_code_action(
+        &mut self,
+        server: ServerId,
+        basis: &Basis,
+        action: CodeAction,
+    ) -> Task<Message> {
+        if action.edit.is_none() && action.command.is_none() {
+            self.notice = Some(format!("{}: nessuna modifica", action.title));
+            return Task::none();
+        }
+        if let Some(edit) = action.edit
+            && let Err(details) = self.apply_server_edit(basis, edit)
+        {
+            self.show_modal(Modal::Error {
+                title: format!("«{}» non applicata", action.title),
+                details,
+            });
+            return Task::none();
+        }
+        match action.command {
+            Some(command) => self.run_server_command(server, command),
+            None => Task::none(),
+        }
+    }
+
+    fn run_server_command(&mut self, server: ServerId, command: lsp::Command) -> Task<Message> {
+        // The command works on the text as it is now.
+        let flush = self.sync_docs();
+        let title = command.title;
+        let server = self.lsp.manager().and_then(|m| m.server(server));
+        // A command the server does not know is one its own extension of
+        // another editor would run.
+        let known = server
+            .and_then(|s| s.capabilities.as_ref()?.execute_command_provider.as_ref())
+            .is_some_and(|p| p.commands.contains(&command.command));
+        let Some(client) = server.and_then(|s| s.client()).filter(|_| known) else {
+            self.notice = Some(format!(
+                "{title}: comando non supportato ({})",
+                command.command
+            ));
+            return flush;
+        };
+        let (_, result) = client.request::<ExecuteCommand>(ExecuteCommandParams {
+            command: command.command,
+            arguments: command.arguments.unwrap_or_default(),
+            work_done_progress_params: Default::default(),
+        });
+        let done = Task::perform(result, move |r| {
+            Message::CodeAction(Msg::Executed(title.clone(), r.map(|_| ())))
+        });
+        Task::batch([flush, done])
+    }
+
+    /// `workspace/applyEdit`: the server asks us to change the files, for a
+    /// command it is running.
+    pub(crate) fn server_edit(
+        &mut self,
+        server: ServerId,
+        id: &Value,
+        params: Value,
+    ) -> Task<Message> {
+        let encoding = self.lsp.manager().and_then(|m| m.server(server));
+        let basis = Basis {
+            encoding: encoding.map(|s| s.encoding).unwrap_or_default(),
+            ..Basis::default()
+        };
+        let failure = if self.quitting {
+            // The session is already saved.
+            Some("l'editor si sta chiudendo".to_owned())
+        } else {
+            serde_json::from_value::<ApplyWorkspaceEditParams>(params)
+                .map_err(|e| e.to_string())
+                .and_then(|p| self.apply_server_edit(&basis, p.edit))
+                .err()
+        };
+        if let Some(reason) = &failure {
+            self.notice = Some(format!("Modifiche del server non applicate: {reason}"));
+        }
+        // The new text goes before the answer.
+        let flush = self.sync_docs();
+        let response = ApplyWorkspaceEditResponse {
+            applied: failure.is_none(),
+            failure_reason: failure,
+            failed_change: None,
+        };
+        let client = self.lsp.manager().and_then(|m| m.server(server)?.client());
+        if let Some(client) = client {
+            client.respond(id, serde_json::to_value(response).unwrap_or_default());
+        }
+        flush
+    }
+
+    /// Applies `edit`, and says which files changed besides the one in
+    /// front.
+    fn apply_server_edit(&mut self, basis: &Basis, edit: WorkspaceEdit) -> Result<(), String> {
+        let Summary { files } = self.apply_workspace_edit(basis, edit)?;
+        let active = self.ws.active_id();
+        let others: Vec<&str> = files
+            .iter()
+            .filter(|f| f.doc != active)
+            .map(|f| f.label.as_str())
+            .collect();
+        if files.is_empty() {
+            self.notice = Some("Nessuna modifica".into());
+        } else if !others.is_empty() {
+            self.notice = Some(format!("Modificati, non salvati: {}", others.join(", ")));
+        }
+        Ok(())
+    }
+
+    /// The list, below the cursor.
+    pub(crate) fn code_action_popup(&self) -> Option<widget::Popup<'_, Message>> {
+        let list = self.code_actions.list.as_ref();
+        let list = list.filter(|l| !l.actions.is_empty() && l.ticket.doc == self.ws.active_id())?;
+        Some(widget::Popup {
+            anchor: list.selection.1,
+            below: true,
+            content: list.view(&self.theme).map(Message::CodeAction),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::process::Command as Process;
+
+    use editor_core::Workspace;
+    use editor_lsp::lsp_types::{CodeActionDisabled, CodeActionKind};
+    use editor_lsp::servers::ServerConfig;
+    use iced::keyboard::{Modifiers, key::Named};
+
+    use super::*;
+    use crate::commands::Cmd;
+    use crate::keymap::Global;
+    use crate::ui_test::{TempDir, Ui};
+
+    fn action(title: &str, kind: &'static str, preferred: bool) -> CodeActionOrCommand {
+        CodeActionOrCommand::CodeAction(CodeAction {
+            title: title.into(),
+            kind: Some(CodeActionKind::new(kind)),
+            is_preferred: Some(preferred),
+            ..CodeAction::default()
+        })
+    }
+
+    #[test]
+    fn fixes_come_first_and_disabled_actions_are_left_out() {
+        let disabled = CodeActionOrCommand::CodeAction(CodeAction {
+            title: "no".into(),
+            disabled: Some(CodeActionDisabled {
+                reason: "mai".into(),
+            }),
+            ..CodeAction::default()
+        });
+        let list = arrange(vec![
+            action("importa tutto", "source.organizeImports", false),
+            action("estrai", "refactor.extract", false),
+            disabled,
+            action("fix 1", "quickfix", false),
+            action("sposta", "refactor", false),
+            action("fix 2", "quickfix", true),
+        ]);
+        let titles: Vec<_> = list.iter().map(title).collect();
+        assert_eq!(
+            titles,
+            ["fix 2", "fix 1", "estrai", "sposta", "importa tutto"]
+        );
+    }
+
+    /// The fake server of `editor-lsp`, built if it is not.
+    fn fake_server() -> PathBuf {
+        let mut build = Process::new(env!("CARGO"));
+        build.args(["build", "-q", "-p", "editor-lsp", "--bin", "fake-lsp"]);
+        build.args(["--message-format", "json"]);
+        if !cfg!(debug_assertions) {
+            build.arg("--release");
+        }
+        let out = build.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find_map(|m| m["executable"].as_str().map(PathBuf::from))
+            .unwrap()
+    }
+
+    /// The events of the servers, which only the subscription (not run
+    /// here) would bring.
+    fn wait(
+        ui: &mut Ui,
+        events: &mut tokio::sync::mpsc::UnboundedReceiver<editor_lsp::ServerEvent>,
+        what: &str,
+        done: impl Fn(&App) -> bool,
+    ) {
+        let start = std::time::Instant::now();
+        while !done(&ui.app) {
+            assert!(start.elapsed().as_secs() < 10, "mai: {what}");
+            while let Ok(event) = events.try_recv() {
+                ui.send(Message::Lsp(crate::lsp::Msg::Event(event)));
+            }
+            ui.frame();
+        }
+    }
+
+    fn titles(app: &App) -> Vec<&str> {
+        let list = app.code_actions.list.as_ref();
+        list.map_or_else(Vec::new, |l| l.actions.iter().map(title).collect())
+    }
+
+    #[test]
+    fn actions_are_chosen_resolved_and_run() {
+        let dir = TempDir::new("code-actions");
+        let file = dir.write("a.toml", "uno due\n");
+        let mut ws = Workspace::new(&dir.0);
+        ws.open(&file).unwrap();
+        let server = fake_server();
+        let mut ui = Ui::new(ws);
+        let doc = ui.app.ws.active_id();
+        let manager = ui.app.lsp.manager_mut().unwrap();
+        manager.set_registry(vec![ServerConfig::new(
+            "finto",
+            server.to_str().unwrap(),
+            &[],
+            &[("TOML", "toml")],
+        )]);
+        ui.app.lsp.forget(doc);
+        let events = &mut ui.app.lsp.take_events().unwrap();
+        ui.frame();
+        ui.send(Message::Fs(Vec::new()));
+        wait(&mut ui, events, "diagnostica", |app| {
+            !app.diagnostics.of(doc).is_empty()
+        });
+        let ask = |ui: &mut Ui| ui.chord(".", Modifiers::COMMAND);
+        let none = Modifiers::empty();
+        let text = |ui: &Ui| ui.app.doc().rope().to_string();
+
+        // On the diagnostic (0..1): its fix first; Esc closes.
+        ask(&mut ui);
+        wait(&mut ui, events, "elenco", |app| !titles(app).is_empty());
+        let all = ["Correggi: prova", "Tutto maiuscolo", "Aggiungi in cima"];
+        assert_eq!(titles(&ui.app), all);
+        ui.shot("code-actions");
+        ui.key(Named::Escape, none);
+        assert!(!ui.app.code_actions.is_open());
+
+        // Enter applies the fix; one undo takes it back.
+        ask(&mut ui);
+        wait(&mut ui, events, "elenco", |app| !titles(app).is_empty());
+        ui.key(Named::Enter, none);
+        assert_eq!(text(&ui), "ok uno due\n");
+        ui.app.execute(Command::Undo);
+        assert_eq!(text(&ui), "uno due\n");
+
+        // Away from the diagnostic; ↓ chooses, a click too. The first one
+        // needs the resolve, the second a command that asks for the edit.
+        let pos = 5;
+        ui.app.execute(Command::SetCursor { pos, extend: false });
+        ask(&mut ui);
+        wait(&mut ui, events, "elenco", |app| !titles(app).is_empty());
+        assert_eq!(titles(&ui.app), all[1..]);
+        ui.click_on("Tutto maiuscolo");
+        wait(&mut ui, events, "maiuscolo", |app| {
+            app.doc().rope() == "uno DUE\n"
+        });
+        ask(&mut ui);
+        wait(&mut ui, events, "elenco", |app| !titles(app).is_empty());
+        ui.key(Named::ArrowDown, none);
+        ui.key(Named::Enter, none);
+        wait(&mut ui, events, "comando", |app| {
+            app.doc().rope() == "# in cima\nuno DUE\n"
+        });
+        // The server heard that it was applied.
+        wait(&mut ui, events, "risposta", |app| {
+            let mut diagnostics = app.diagnostics.of(doc).iter();
+            diagnostics.any(|d| d.message == "applied true")
+        });
+        assert!(ui.app.notice.is_none(), "{:?}", ui.app.notice);
+
+        // Typing goes to the text and closes the list; nothing to do on a
+        // blank line.
+        ask(&mut ui);
+        wait(&mut ui, events, "elenco", |app| !titles(app).is_empty());
+        ui.type_text("x");
+        assert!(!ui.app.code_actions.is_open());
+        assert!(text(&ui).contains('x'));
+        ui.app.execute(Command::SetCursor {
+            pos: text(&ui).chars().count(),
+            extend: false,
+        });
+        ask(&mut ui);
+        wait(&mut ui, events, "messaggio", |app| app.notice.is_some());
+        assert!(!ui.app.code_actions.is_open());
+    }
+
+    /// With the real rust-analyzer: an import, on a project of its own.
+    #[test]
+    #[ignore = "vuole rust-analyzer e i sorgenti di std"]
+    fn rust_analyzer_imports_a_type() {
+        let dir = TempDir::new("code-actions-rust");
+        dir.write(
+            "Cargo.toml",
+            "[package]\nname = \"prova\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        );
+        let code = "fn main() {\n    let m: HashMap<u8, u8> = todo!();\n}\n";
+        let file = dir.write("src/main.rs", code);
+        let mut ws = Workspace::new(&dir.0);
+        ws.open(&file).unwrap();
+        let mut ui = Ui::new(ws);
+        let events = &mut ui.app.lsp.take_events().unwrap();
+        let pos = code.find("HashMap").unwrap();
+        ui.app.execute(Command::SetCursor { pos, extend: false });
+        let import = "Import `std::collections::HashMap`";
+        let start = std::time::Instant::now();
+        // Until it has read std the list is empty, or without the import.
+        while !titles(&ui.app).contains(&import) {
+            assert!(start.elapsed().as_secs() < 60, "{:?}", titles(&ui.app));
+            ui.app.notice = None;
+            ui.send(Message::Global(
+                Global::Run(Cmd::CodeAction),
+                iced::event::Status::Ignored,
+            ));
+            wait(&mut ui, events, "risposta", |app| {
+                !titles(app).is_empty() || app.notice.is_some()
+            });
+        }
+        ui.shot("code-actions-rust");
+        ui.click_on(import);
+        wait(&mut ui, events, "import", |app| {
+            app.doc()
+                .rope()
+                .to_string()
+                .starts_with("use std::collections::HashMap;\n")
+        });
+        assert!(ui.app.modal.is_none(), "{:?}", ui.app.modal);
+    }
+}
