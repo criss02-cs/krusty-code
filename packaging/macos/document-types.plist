@@ -1,4 +1,4 @@
-  <!-- Inserito così com'è nel <dict> dell'Info.plist da cargo-bundle (osx_info_plist_exts):
+  <!-- Inserito così com'è nel <dict> dell'Info.plist da cargo-bundle (osx.info_plist_exts):
        Krusty Code compare in "Apri con" del Finder per file e cartelle, come alternativa
        (mai l'app predefinita). Solo il frammento: niente intestazione né <plist>. -->
     <key>CFBundleDocumentTypes</key>

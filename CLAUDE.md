@@ -81,8 +81,9 @@ $env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # log LSP con i
   vanno lanciati nel terminale vero: dentro l'app di Claude registro HKCU e `%LOCALAPPDATA%`
   sono una copia privata.
 - **macOS**: "Apri con" del Finder per file e cartelle da `packaging/macos/document-types.plist`
-  (`osx_info_plist_exts` di cargo-bundle, che inserisce il **frammento** così com'è nel `<dict>`
-  dell'Info.plist: niente intestazione). I file arrivano con `application:openURLs:`
+  (`osx.info_plist_exts` di cargo-bundle, che inserisce il **frammento** così com'è nel `<dict>`
+  dell'Info.plist: niente intestazione; il workflow lo tiene fermo alla 0.12.0, che ha cambiato i
+  nomi dei metadati). I file arrivano con `application:openURLs:`
   (`dock_menu.rs`); il comando "Shell: installa il comando krustycode" scrive
   `/usr/local/bin/krustycode` (`shell_command.rs`; password chiesta con `osascript` se serve).
 - `cargo test`/`cargo clippy` **non** aggiornano `target\debug\krustycode.exe`: prima di
