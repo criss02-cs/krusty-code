@@ -7,6 +7,7 @@
 mod undo;
 
 use std::path::{Path, PathBuf};
+#[cfg(not(test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use editor_project::tree::Tree;
@@ -36,15 +37,25 @@ const INDENT: f32 = 12.0;
 /// The last cursor position the subscription saw (x and y as `f32` bits):
 /// the context menu opens there. A message per mouse move would rebuild
 /// the whole view at every move.
+#[cfg(not(test))]
 static CURSOR: AtomicU64 = AtomicU64::new(0);
+// The tests run at once in one process: each has its own mouse.
+#[cfg(test)]
+thread_local!(static CURSOR: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
 
 pub fn set_cursor(p: Point) {
     let bits = (u64::from(p.x.to_bits()) << 32) | u64::from(p.y.to_bits());
+    #[cfg(not(test))]
     CURSOR.store(bits, Ordering::Relaxed);
+    #[cfg(test)]
+    CURSOR.set(bits);
 }
 
 pub fn cursor() -> Point {
+    #[cfg(not(test))]
     let bits = CURSOR.load(Ordering::Relaxed);
+    #[cfg(test)]
+    let bits = CURSOR.get();
     #[allow(clippy::cast_possible_truncation)]
     Point::new(
         f32::from_bits((bits >> 32) as u32),

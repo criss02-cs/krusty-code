@@ -580,6 +580,7 @@ impl App {
             }
             Message::Pane(msg) => self.pane_message(msg),
             Message::OpenMenu(which) => {
+                self.close_popups();
                 let mut folders = Vec::new();
                 if which == menu::Which::Project {
                     folders = editor_config::recent_folders();
@@ -1637,6 +1638,17 @@ impl App {
                 operation::focus(widget::EDITOR_ID)
             }
         }
+    }
+
+    /// Something opens over the editor: its popups would stay above it (a
+    /// key closes them by itself, a click elsewhere does not).
+    fn close_popups(&mut self) {
+        self.close_completion();
+        self.close_signature();
+        self.close_code_actions();
+        self.hide_popup();
+        self.git.popup = None;
+        self.rename = None;
     }
 
     /// The popups of the active view. The order is fixed: the rename field

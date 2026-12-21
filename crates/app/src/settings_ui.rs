@@ -386,6 +386,7 @@ impl App {
         {
             return iced::widget::operation::focus(crate::widget::EDITOR_ID);
         }
+        self.close_popups();
         self.settings_ui = Some(SettingsUi::new(self.ws.pane(), self.ws.root()));
         Task::none()
     }
@@ -734,6 +735,31 @@ mod tests {
         assert!(ui.app.settings_ui.is_none());
         ui.type_text("x");
         assert_eq!(ui.app.doc().rope().to_string(), "xtesto\n");
+    }
+
+    #[test]
+    fn the_popups_of_the_editor_close_under_what_opens_with_the_mouse() {
+        use crate::{Cmd, Message, menu, status_bar, ui_test};
+        let dir = ui_test::TempDir::new("popup-sotto");
+        let mut ws = editor_core::Workspace::new(&dir.0);
+        ws.open(dir.write("a.txt", "s\n")).unwrap();
+        let mut ui = ui_test::Ui::new(ws);
+        ui.app.execute(editor_core::Command::SetCursor {
+            pos: 1,
+            extend: false,
+        });
+        for opens in [
+            Message::OpenMenu(menu::Which::App),
+            Message::Menu(menu::Msg::Pick(Cmd::Settings)),
+            Message::Status(status_bar::Msg::Run(Cmd::Omnibar)),
+        ] {
+            crate::completion::tests::open(&mut ui.app, 0);
+            ui.send(Message::Fs(Vec::new()));
+            assert!(ui.app.completion.is_some());
+            ui.send(opens.clone());
+            assert!(ui.app.completion.is_none(), "{opens:?}");
+        }
+        assert!(ui.app.settings_ui.is_some() && ui.app.omnibar.is_some());
     }
 
     #[test]

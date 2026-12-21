@@ -647,6 +647,7 @@ impl App {
             bar.reset();
             return self.ask_symbols();
         }
+        self.close_popups();
         let close = self.close_omnibar_silently();
         let doc = self.doc();
         let mut bar = Omnibar::new(scope, self.ws.active_id(), &self.keymap);
