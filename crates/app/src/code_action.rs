@@ -516,7 +516,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
     use std::process::Command as Process;
 
@@ -581,14 +581,28 @@ mod tests {
             .unwrap()
     }
 
+    type Events = tokio::sync::mpsc::UnboundedReceiver<editor_lsp::ServerEvent>;
+
+    /// The fake server for the TOML file in front.
+    pub(crate) fn use_fake_server(ui: &mut Ui) -> Events {
+        let server = fake_server();
+        let doc = ui.app.ws.active_id();
+        let manager = ui.app.lsp.manager_mut().unwrap();
+        manager.set_registry(vec![ServerConfig::new(
+            "finto",
+            server.to_str().unwrap(),
+            &[],
+            &[("TOML", "toml")],
+        )]);
+        ui.app.lsp.forget(doc);
+        let events = ui.app.lsp.take_events().unwrap();
+        ui.send(Message::Fs(Vec::new()));
+        events
+    }
+
     /// The events of the servers, which only the subscription (not run
     /// here) would bring.
-    fn wait(
-        ui: &mut Ui,
-        events: &mut tokio::sync::mpsc::UnboundedReceiver<editor_lsp::ServerEvent>,
-        what: &str,
-        done: impl Fn(&App) -> bool,
-    ) {
+    pub(crate) fn wait(ui: &mut Ui, events: &mut Events, what: &str, done: impl Fn(&App) -> bool) {
         let start = std::time::Instant::now();
         while !done(&ui.app) {
             assert!(start.elapsed().as_secs() < 10, "mai: {what}");
@@ -610,20 +624,9 @@ mod tests {
         let file = dir.write("a.toml", "uno due\n");
         let mut ws = Workspace::new(&dir.0);
         ws.open(&file).unwrap();
-        let server = fake_server();
         let mut ui = Ui::new(ws);
         let doc = ui.app.ws.active_id();
-        let manager = ui.app.lsp.manager_mut().unwrap();
-        manager.set_registry(vec![ServerConfig::new(
-            "finto",
-            server.to_str().unwrap(),
-            &[],
-            &[("TOML", "toml")],
-        )]);
-        ui.app.lsp.forget(doc);
-        let events = &mut ui.app.lsp.take_events().unwrap();
-        ui.frame();
-        ui.send(Message::Fs(Vec::new()));
+        let events = &mut use_fake_server(&mut ui);
         wait(&mut ui, events, "diagnostica", |app| {
             !app.diagnostics.of(doc).is_empty()
         });

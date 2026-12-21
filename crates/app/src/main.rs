@@ -22,6 +22,7 @@ mod git;
 mod goto;
 mod hover;
 mod huge;
+mod inlay_hints;
 #[cfg(windows)]
 mod jump_list;
 mod keymap;
@@ -170,6 +171,7 @@ struct App {
     sidebar: file_tree::Sidebar,
     link: link::Link,
     outline: outline::Outline,
+    inlay_hints: inlay_hints::InlayHints,
     watch: watch::Watch,
     project_search: project_search::ProjectSearch,
     terminals: terminal::Terminals,
@@ -296,6 +298,7 @@ enum Message {
     Completion(completion::Msg),
     Rename(rename::Msg),
     CodeAction(code_action::Msg),
+    InlayHints(inlay_hints::Msg),
     Signature(signature::Msg),
     /// The edits of a formatting request (`None`: timed out).
     Formatted(format::Pending, Box<format::FormatResult>),
@@ -345,6 +348,7 @@ impl App {
             sidebar,
             link: link::Link::default(),
             outline: outline::Outline::default(),
+            inlay_hints: inlay_hints::InlayHints::default(),
             watch: watch::Watch::default(),
             project_search: project_search::ProjectSearch::default(),
             terminals: terminal::Terminals::default(),
@@ -417,7 +421,7 @@ impl App {
             | Message::Parsed(..)
             | Message::Formatted(..)
             | Message::References(..) => false,
-            Message::Lsp(_) => false,
+            Message::Lsp(_) | Message::InlayHints(_) => false,
             Message::Git(msg) => {
                 matches!(
                     msg,
@@ -542,6 +546,7 @@ impl App {
             Message::Formatted(pending, result) => self.formatted(pending, *result),
             Message::Rename(msg) => self.rename_message(msg),
             Message::CodeAction(msg) => self.code_action_message(msg),
+            Message::InlayHints(msg) => self.inlay_hints_message(msg),
             Message::References(ticket, encoding, result) => {
                 self.references_result(ticket, encoding, *result)
             }
@@ -738,6 +743,7 @@ impl App {
             self.diagnostics.map(id, &changes);
             self.nav.map(id, &changes);
             self.outline.map(id, &changes);
+            self.inlay_hints.map(id, &changes);
             self.completion_map(id, &changes);
             self.signature_map(id, &changes);
             self.lsp_changed(id, &changes);
@@ -745,7 +751,8 @@ impl App {
         }
         let lsp = self.sync_lsp();
         let (syntax, git) = (self.sync_syntax(), self.sync_git());
-        Task::batch([lsp, syntax, git, self.sync_outline()])
+        let hints = self.sync_inlay_hints();
+        Task::batch([lsp, syntax, git, hints, self.sync_outline()])
     }
 
     fn sync_syntax(&mut self) -> Task<Message> {
@@ -1017,6 +1024,10 @@ impl App {
             }
             Cmd::TerminalPaste => {
                 self.terminal_paste();
+                Task::none()
+            }
+            Cmd::ToggleInlayHints => {
+                self.inlay_hints.hidden = !self.inlay_hints.hidden;
                 Task::none()
             }
             Cmd::ToggleFrameTimes => {

@@ -432,6 +432,7 @@ impl App {
                             self.notice = Some(format!("{name}: {text}"));
                         }
                     }
+                    editor_lsp::client::INLAY_HINT_REFRESH => self.inlay_hints.refresh(),
                     "$/progress" => self.lsp.progress(server, &params),
                     "textDocument/publishDiagnostics" => {
                         let Ok(params) = serde_json::from_value::<PublishDiagnosticsParams>(params)

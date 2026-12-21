@@ -25,6 +25,7 @@ pub enum Key {
     FontSize,
     LineHeight,
     InlineDiagnostics,
+    InlayHints,
     TabSize,
     InsertSpaces,
     DetectIndentation,
@@ -38,11 +39,12 @@ pub enum Key {
 }
 
 impl Key {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::FontFamily,
         Self::FontSize,
         Self::LineHeight,
         Self::InlineDiagnostics,
+        Self::InlayHints,
         Self::TabSize,
         Self::InsertSpaces,
         Self::DetectIndentation,
@@ -62,6 +64,7 @@ impl Key {
             Self::FontSize => ("editor", "font_size"),
             Self::LineHeight => ("editor", "line_height"),
             Self::InlineDiagnostics => ("editor", "inline_diagnostics"),
+            Self::InlayHints => ("editor", "inlay_hints"),
             Self::TabSize => ("editor", "tab_size"),
             Self::InsertSpaces => ("editor", "insert_spaces"),
             Self::DetectIndentation => ("editor", "detect_indentation"),
@@ -81,6 +84,7 @@ impl Key {
             Self::FontSize => "Dimensione del font",
             Self::LineHeight => "Altezza della riga",
             Self::InlineDiagnostics => "Messaggi a fine riga",
+            Self::InlayHints => "Suggerimenti nel codice",
             Self::TabSize => "Larghezza del rientro",
             Self::InsertSpaces => "Rientro con",
             Self::DetectIndentation => "Rientro dal testo",
@@ -100,6 +104,7 @@ impl Key {
             Self::FontSize => "In punti, da 6 a 72",
             Self::LineHeight => "In pixel; vuoto: in proporzione al font",
             Self::InlineDiagnostics => "Errori e avvisi accanto alla loro riga",
+            Self::InlayHints => "Tipi e nomi dei parametri, se il server li dà",
             Self::TabSize => "Colonne per livello, se il file non dice altro",
             Self::InsertSpaces => "Cosa inserisce Tab",
             Self::DetectIndentation => "Il rientro già usato nel file vince",
@@ -172,6 +177,7 @@ impl Key {
         };
         Some(match self {
             Self::InlineDiagnostics => yes_no(e.inline_diagnostics),
+            Self::InlayHints => yes_no(e.inlay_hints),
             Self::DetectIndentation => yes_no(e.detect_indentation),
             Self::AutoClose => yes_no(e.auto_close_brackets),
             Self::LspMessages => yes_no(config.log.lsp_messages),
@@ -220,6 +226,7 @@ const SECTIONS: [(&str, &[Key]); 5] = [
             Key::FontSize,
             Key::LineHeight,
             Key::InlineDiagnostics,
+            Key::InlayHints,
         ],
     ),
     (

@@ -35,7 +35,8 @@ piccolo Zed/Lapce). Si lavora per milestone.
   righe, doppio/triplo click, Ctrl+A, Ctrl+Backspace, "Salva con nome" (vedi Digitazione e righe).
 - **Code action (fatto):** correzioni, import e refactoring del server (Ctrl+.), comandi del
   server e `workspace/applyEdit` (vedi Code action).
-- Da fare: semantic tokens, inlay hint, debug (DAP).
+- **Inlay hint (fatto):** tipi e nomi dei parametri del server in mezzo al codice (vedi Inlay hint).
+- Da fare: semantic tokens, debug (DAP).
 
 ## Comandi
 
@@ -232,6 +233,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   widget/mod.rs   EditorView: widget custom (disegno, input, scroll, IME)
   widget/long.rs  Piece: il layout di una riga, o del solo pezzo visibile se è lunghissima
   widget/diff.rs  DiffView: due testi affiancati in sola lettura (confronto di git)
+  widget/inlay.rs Slots: gli inlay hint nello shaping di una riga, byte ↔ byte
   widget/fold.rs  Fold: la parte sotto un titolo si apre e chiude con un'animazione (commit, struttura)
   widget/terminal.rs TerminalView: disegno della griglia, tasti e mouse → TermEvent
   widget/layout.rs TextStyle (font, metriche, shaping colorato), LineLayout, LineCache
@@ -250,6 +252,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   references.rs   riferimenti (Shift+F12) nell'elenco di posizioni
   rename.rs       rename (F2): campo in linea
   code_action.rs  code action (Ctrl+.): elenco, resolve, comandi, workspace/applyEdit
+  inlay_hints.rs  inlay hint: richieste per documento visibile, spostati dalle modifiche
   workspace_edit.rs  WorkspaceEdit su più file (rename, code action, applyEdit)
   signature.rs    signature help: popup con il parametro attivo
   settings.rs     configurazione nell'app: caricamento, rientro per documento,
@@ -1190,6 +1193,7 @@ iced non permette.
 - Richieste del server: `workspace/configuration` → `null` per ogni voce,
   `workDoneProgress/create`, `client/(un)registerCapability`, `showMessageRequest` →
   `null` (il messaggio è mostrato), `workspaceFolders`, il resto `MethodNotFound`.
+  `workspace/inlayHint/refresh` → `null`, e passa all'app come notifica.
   `workspace/applyEdit` va all'app (`Event::Request`), che risponde con `Client::respond`
   dopo aver mandato i `didChange`.
 - Si dichiarano **solo** le capability implementate (sincronizzazione con didSave,
@@ -1198,7 +1202,7 @@ iced non permette.
   per documentation, detail e **additionalTextEdits** (senza, rust-analyzer non
   propone le voci da importare), formatting, references, rename con prepareSupport,
   signatureHelp con labelOffsetSupport e activeParameterSupport,
-  codeAction con resolve di `edit`, `dataSupport` nelle diagnostiche, applyEdit,
+  codeAction con resolve di `edit`, `dataSupport` nelle diagnostiche, applyEdit, inlayHint (senza resolve) con refreshSupport,
   `workspaceEdit.documentChanges`, workDoneProgress, showMessage, configuration,
   workspaceFolders) e
   `positionEncodings: ["utf-8", "utf-16"]`: si usa quella scelta dal server (assente
@@ -1286,7 +1290,8 @@ iced non permette.
   finali, tab iniziali → 4 spazi), riferimenti e rename per parola intera
   (`documentChanges` con versioni; i `.rs` della radice non aperti con versione
   `null`; `--changes` usa la forma `changes`), code action (una con resolve, una
-  disattivata, un comando che chiede `applyEdit`, una correzione per diagnostica).
+  disattivata, un comando che chiede `applyEdit`, una correzione per diagnostica),
+  inlay hint (`: tipo` dopo `let nome`, `primo: ` dopo `esempio(`).
   Per provare l'app senza rust-analyzer: copiarlo come `rust-analyzer.exe` in una
   cartella messa in testa al PATH.
 
@@ -1429,6 +1434,25 @@ iced non permette.
   senza versione valgono per l'ultima inviata.
 - La barra di stato nomina i file modificati oltre a quello davanti; un errore è un modale.
 
+### Inlay hint (`inlay_hints.rs`, `widget/inlay.rs`)
+- `[editor] inlay_hints` (di default sì, anche nelle impostazioni); "Vista: mostra/nascondi i
+  suggerimenti nel codice" (`view.inlay_hints`, senza tasti) li nasconde fino al riavvio.
+- `sync_inlay_hints`, dopo ogni messaggio: `textDocument/inlayHint` per **tutto** il documento,
+  per quelli visibili nei pannelli, quando cambia `Key` (revisione, processo del server,
+  `refresh`): subito all'apertura, 400 ms dopo l'ultima modifica; la richiesta superata è
+  annullata, `ContentModified` e `ServerCancelled` fanno riprovare. Nell'attesa quelli di prima
+  seguono il testo (`moved`); uno il cui testo intorno è cancellato sparisce.
+- L'etichetta **entra nella stringa** di cui si fa lo shaping (`inlay::weave`), e `Slots` traduce
+  tra i byte della riga e quelli con le etichette. Quindi testo con e senza hint sono voci
+  diverse della `LineCache`, e chi misura una riga passa sempre da `State::piece`. Un `Hint` di
+  parametro è `leads` (il cursore sta dopo l'etichetta), un tipo no (il cursore sta prima).
+  Per disegnare un tratto di testo si usa `Piece::span`, che lascia fuori gli hint ai bordi; il
+  cursore è `x_for_byte`. Un click sull'etichetta va accanto. Colore: `theme::INLAY`
+  (`ui.muted`) su un riquadro `ui.tab_active`.
+- Etichette oltre 40 char tagliate. Niente hint nelle righe oltre `LONG_LINE`, nei file enormi
+  (non hanno LSP) e nel confronto di git.
+- 9000 hint su 12.000 righe con rust-analyzer (debug): ~1 s dal tasto ai nuovi, pausa compresa.
+
 ### Signature help (`signature.rs`)
 - Sui caratteri di trigger del server, con Ctrl+Shift+Space o dopo un completamento
   che lo chiede. Mentre è aperto ogni modifica o movimento rifà la richiesta
@@ -1566,6 +1590,11 @@ Da fare quando serve (non sono stub nel codice):
   si vedono solo nella tab Problemi; un server bloccato dopo l'avvio accumula i `didChange` in memoria e "Riavvia"
   non vale finché risulta in esecuzione; uccidendo un server non si uccidono i processi
   che ha lanciato (gli shim `.cmd` di npm su Windows).
+- Inlay hint: niente tooltip, click sulle parti (vai al tipo) né doppio click per inserirli;
+  su/giù usa le colonne del testo, senza contare le etichette, quindi il cursore può spostarsi in
+  orizzontale. Provati con rust-analyzer su macOS (test ignorato
+  `rust_analyzer_gives_types_and_parameters`); gli altri server li danno solo se configurati,
+  e la loro configurazione non si può ancora mandare.
 - Code action: niente lampadina (bisogna chiedere), niente correzioni automatiche al
   salvataggio (`source.organizeImports`, `source.fixAll`); contano solo le diagnostiche toccate
   dalla selezione, non quelle sulla stessa riga; un'azione che crea, rinomina o elimina file è

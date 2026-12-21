@@ -803,6 +803,7 @@ fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> Initia
                     "contextSupport": true
                 },
                 "formatting": { "dynamicRegistration": false },
+                "inlayHint": { "dynamicRegistration": false },
                 "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                 "references": { "dynamicRegistration": false },
                 "rename": { "prepareSupport": true },
@@ -821,6 +822,7 @@ fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> Initia
                 "configuration": true,
                 "workspaceFolders": true,
                 "applyEdit": true,
+                "inlayHint": { "refreshSupport": true },
                 "executeCommand": { "dynamicRegistration": false },
                 // Text edits only: no file creation, renaming or deletion.
                 "workspaceEdit": { "documentChanges": true },
@@ -862,10 +864,12 @@ mod tests {
             Some(true)
         );
         assert!(text.formatting.is_some() && text.references.is_some());
+        assert!(text.inlay_hint.is_some());
         let actions = text.code_action.unwrap();
         assert_eq!(actions.resolve_support.unwrap().properties, ["edit"]);
         let workspace = caps.workspace.unwrap();
         assert_eq!(workspace.apply_edit, Some(true));
+        assert_eq!(workspace.inlay_hint.unwrap().refresh_support, Some(true));
         assert_eq!(
             workspace.workspace_edit.unwrap().document_changes,
             Some(true)

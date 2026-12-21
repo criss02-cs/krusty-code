@@ -32,6 +32,8 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # line_height = 22
 # Il messaggio di una diagnostica anche alla fine della sua riga.
 # inline_diagnostics = true
+# Tipi e nomi dei parametri mostrati dal server in mezzo al codice.
+# inlay_hints = true
 # tab_size = 4
 # insert_spaces = true
 # Il rientro del testo vince su tab_size/insert_spaces (.editorconfig vince su tutto).

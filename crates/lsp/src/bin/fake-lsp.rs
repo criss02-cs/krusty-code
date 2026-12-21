@@ -20,6 +20,8 @@
 //!   della parola (intera) nei documenti aperti e, per il rename, anche nei
 //!   file `.rs` della radice non aperti (`documentChanges` con le versioni;
 //!   `--changes` usa `changes`);
+//! - `textDocument/inlayHint`: `: tipo` dopo il nome di ogni `let <nome>` e
+//!   `primo: ` dopo ogni `esempio(`;
 //! - `textDocument/codeAction`: vedi [`Server::code_actions`]; il comando
 //!   `fake.prepend` chiede `workspace/applyEdit` e pubblica come diagnostica
 //!   la risposta (`applied <bool>`);
@@ -212,6 +214,7 @@ impl Server {
                         "documentSymbolProvider": true,
                         "workspaceSymbolProvider": true,
                         "renameProvider": { "prepareProvider": true },
+                        "inlayHintProvider": true,
                         "codeActionProvider": { "resolveProvider": true },
                         "executeCommandProvider": { "commands": ["fake.prepend"] }
                     }
@@ -316,6 +319,13 @@ impl Server {
                 }
             }
             "textDocument/rename" => self.rename(params),
+            "textDocument/inlayHint" => {
+                let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                match self.docs.get(uri) {
+                    Some(doc) => inlay_hints(&doc.text, utf8),
+                    None => Value::Null,
+                }
+            }
             "textDocument/codeAction" => self.code_actions(params),
             "codeAction/resolve" => {
                 let mut action = params.clone();
@@ -543,6 +553,20 @@ fn signature_help(text: &str, at: usize) -> Value {
         "activeSignature": 0,
         "activeParameter": commas
     })
+}
+
+fn inlay_hints(text: &str, utf8: bool) -> Value {
+    let types = text.match_indices("let ").map(|(i, found)| {
+        let at = word_end(text, i + found.len());
+        json!({ "position": position(text, at, utf8), "label": ": tipo", "kind": 1 })
+    });
+    let parameters = text.match_indices("esempio(").map(|(i, found)| {
+        json!({
+            "position": position(text, i + found.len(), utf8),
+            "label": [{ "value": "primo:" }], "kind": 2, "paddingRight": true
+        })
+    });
+    Value::Array(types.chain(parameters).collect())
 }
 
 /// Trailing whitespace removed, leading tabs turned into 4 spaces.

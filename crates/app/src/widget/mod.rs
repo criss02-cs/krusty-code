@@ -4,7 +4,8 @@
 pub mod clip;
 pub mod diff;
 pub mod fold;
-mod layout;
+mod inlay;
+pub mod layout;
 mod long;
 pub mod terminal;
 
@@ -37,6 +38,7 @@ use crate::keymap::{self, Action, Keymap};
 use crate::session::Scrolls;
 use crate::theme::{AppTheme, LINK, color};
 use crate::ui::{self, Icon};
+pub use inlay::Hint;
 pub use layout::Font;
 pub use layout::lock_fonts;
 use layout::{LineCache, TextStyle};
@@ -141,6 +143,8 @@ pub struct EditorView<'a, Message> {
     theme: &'a AppTheme,
     /// Diagnostics of the document, sorted by start.
     diagnostics: &'a [Diagnostic],
+    /// Drawn between the text, sorted.
+    hints: Arc<Vec<Hint>>,
     /// The messages at the end of their lines.
     inline_messages: bool,
     /// Lines changed since the last commit, in order.
@@ -183,6 +187,11 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn diagnostics(mut self, diagnostics: &'a [Diagnostic]) -> Self {
         self.diagnostics = diagnostics;
+        self
+    }
+
+    pub fn hints(mut self, hints: Arc<Vec<Hint>>) -> Self {
+        self.hints = hints;
         self
     }
 
@@ -265,6 +274,7 @@ pub fn editor_view<'a, Message>(
         search: None,
         syntax: None,
         diagnostics: &[],
+        hints: Arc::default(),
         inline_messages: false,
         changes: Vec::new(),
         font: None,
@@ -338,6 +348,8 @@ struct State {
     cache: RefCell<LineCache>,
     highlights: RefCell<HighlightCache>,
     long_lines: RefCell<LongLines>,
+    /// Those of the view, for whoever measures a line.
+    hints: Arc<Vec<Hint>>,
     /// The width of the widget: how much of a long line is shaped.
     width: f32,
     /// Scroll in pixels (logical).
@@ -391,6 +403,7 @@ impl Default for State {
             cache: RefCell::default(),
             highlights: RefCell::default(),
             long_lines: RefCell::default(),
+            hints: Arc::default(),
             width: 0.0,
             scroll: Vector::ZERO,
             modifiers: keyboard::Modifiers::default(),
@@ -588,7 +601,9 @@ impl State {
     ) -> Piece {
         let rope = doc.rope();
         if !is_long(rope, line) {
-            return Piece::whole(cache.get(fonts, style, &line_text(rope, line)));
+            let text = line_text(rope, line);
+            let (text, _, slots) = inlay::weave(&text, &[], rope, line, &self.hints);
+            return Piece::whole(cache.get(fonts, style, &text), slots);
         }
         let columns = self.long_lines.borrow_mut().get(self.doc_id, doc, line);
         let cells = |x: f32| (x / style.char_width).max(0.0) as usize;
@@ -700,7 +715,8 @@ impl State {
                     let columns = self.long_lines.borrow_mut().get(self.doc_id, doc, line);
                     return columns.width() as f32 * style.char_width;
                 }
-                cache.get(fonts.raw(), style, &line_text(rope, line)).width
+                let piece = self.piece(fonts.raw(), &mut cache, style, doc, line);
+                piece.layout.width
             })
             .fold(0.0, f32::max);
         widest + SCROLL_MARGIN_COLS * style.char_width
@@ -992,6 +1008,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         let first = self.scrolls.and_then(|s| s.get(self.pane, self.id));
         state.show_doc(self.id, first);
         state.width = limits.max().width;
+        state.hints = self.hints.clone();
         Node::new(limits.max())
     }
 
@@ -1411,16 +1428,15 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                         .map_or(&[][..], Vec::as_slice);
                     let text = line_text(rope, line);
                     let link = self.link.filter(|_| state.link_pos.is_some());
-                    Piece::whole(match link_bytes(rope, line, link) {
-                        Some((from, to)) => cache.get_colored(
-                            fonts.raw(),
-                            style,
-                            &text,
-                            &with_link(line_spans, from, to),
-                            Some(&self.theme.syntax),
-                        ),
-                        None => cache.get_colored(fonts.raw(), style, &text, line_spans, theme),
-                    })
+                    let linked =
+                        link_bytes(rope, line, link).map(|(a, b)| with_link(line_spans, a, b));
+                    let spans = linked.as_deref().unwrap_or(line_spans);
+                    let (text, spans, slots) = inlay::weave(&text, spans, rope, line, &self.hints);
+                    let theme = theme.or_else(|| {
+                        (linked.is_some() || !slots.is_empty()).then_some(&self.theme.syntax)
+                    });
+                    let layout = cache.get_colored(fonts.raw(), style, &text, &spans, theme);
+                    Piece::whole(layout, slots)
                 })
                 .collect()
         };
@@ -1455,6 +1471,21 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             );
         }
 
+        // The labels of the inlay hints: a patch says they are not text.
+        for (line, layout) in visible.clone().zip(&layouts) {
+            for (x1, x2) in layout.hints() {
+                let rect = Rectangle::new(
+                    Point::new(left(layout) + x1 - 1.0, line_y(line) + 2.0),
+                    Size::new(x2 - x1 + 2.0, style.line_height - 4.0),
+                );
+                if let Some(bounds) = rect.intersection(&geo.text) {
+                    let mut patch = quad(bounds);
+                    patch.border = iced::border::rounded(ui::GRID);
+                    renderer.fill_quad(patch, color(ui.tab_active));
+                }
+            }
+        }
+
         // The link (Ctrl over a symbol): underlined.
         if state.link_pos.is_some() {
             let mut fonts = lock_fonts();
@@ -1464,7 +1495,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     continue;
                 };
                 let layout = state.piece(fonts.raw(), &mut cache, style, self.doc, line);
-                let (x1, x2) = (layout.x_for_byte(from), layout.x_for_byte(to));
+                let (x1, x2) = layout.span(from, to);
                 let rect = Rectangle::new(
                     Point::new(left(&layout) + x1, line_y(line) + style.line_height - 2.0),
                     Size::new(x2 - x1, 1.0),
@@ -1517,8 +1548,8 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     let layout = layout.get_or_insert_with(|| {
                         state.piece(fonts.raw(), &mut cache, style, self.doc, line)
                     });
-                    let x1 = layout.x_for_byte(rope.char_to_byte(from) - line_byte);
-                    let mut x2 = layout.x_for_byte(rope.char_to_byte(to) - line_byte);
+                    let byte = |pos| rope.char_to_byte(pos) - line_byte;
+                    let (x1, mut x2) = layout.span(byte(from), byte(to));
                     if covers_newline {
                         x2 += style.char_width * 0.5;
                     }
@@ -1547,7 +1578,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 };
                 // Brackets are ASCII: one byte.
                 let col = byte - rope.line_to_byte(line);
-                let (x1, x2) = (layout.x_for_byte(col), layout.x_for_byte(col + 1));
+                let (x1, x2) = layout.span(col, col + 1);
                 let rect = Rectangle::new(
                     Point::new(left(layout) + x1, line_y(line)),
                     Size::new(x2 - x1, style.line_height),
@@ -1936,8 +1967,8 @@ impl<Message> EditorView<'_, Message> {
                 let layout = state.piece(fonts.raw(), &mut cache, style, self.doc, line);
                 let left = layout.left(geo.origin_x, state.scroll.x);
                 let line_byte = rope.line_to_byte(line);
-                let x1 = layout.x_for_byte(rope.char_to_byte(from) - line_byte);
-                let mut x2 = layout.x_for_byte(rope.char_to_byte(to) - line_byte);
+                let byte = |pos| rope.char_to_byte(pos) - line_byte;
+                let (x1, mut x2) = layout.span(byte(from), byte(to));
                 // An empty range (or at the end of a line) still shows.
                 if x2 - x1 < style.char_width {
                     x2 = x1 + style.char_width;

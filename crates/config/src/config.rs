@@ -52,6 +52,8 @@ pub struct Editor {
     pub line_height: Option<f32>,
     /// The message of a diagnostic at the end of its line.
     pub inline_diagnostics: bool,
+    /// Types and names of parameters the server adds between the text.
+    pub inlay_hints: bool,
     #[serde(deserialize_with = "tab_size")]
     pub tab_size: u32,
     pub insert_spaces: bool,
@@ -71,6 +73,7 @@ impl Default for Editor {
             font_size: 13.5,
             line_height: None,
             inline_diagnostics: true,
+            inlay_hints: true,
             tab_size: 4,
             insert_spaces: true,
             detect_indentation: true,

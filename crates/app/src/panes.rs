@@ -365,6 +365,7 @@ impl App {
             .search(search.and_then(SearchBar::searcher))
             .search_marks(search.map_or(&[][..], |bar| bar.matches(doc)))
             .diagnostics(self.diagnostics.of(id))
+            .hints(self.inlay_hints.of(id))
             .inline_messages(self.settings.config.editor.inline_diagnostics)
             .changes(self.git.changes(id, doc))
             .font(&self.settings.font)

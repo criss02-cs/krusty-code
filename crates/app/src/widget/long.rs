@@ -11,6 +11,7 @@ use editor_core::grapheme::{line_end, line_start};
 use editor_core::ropey::Rope;
 use editor_core::{DocId, Document};
 
+use super::inlay::Slots;
 use super::layout::LineLayout;
 
 /// Beyond this many chars only the visible part of a line is shaped, without
@@ -47,6 +48,8 @@ pub struct Piece {
     pub layout: Arc<LineLayout>,
     /// None: the whole line.
     part: Option<Part>,
+    /// The inlay hints shaped with the text (none in a part).
+    slots: Slots,
 }
 
 #[derive(Debug)]
@@ -60,8 +63,12 @@ struct Part {
 }
 
 impl Piece {
-    pub fn whole(layout: Arc<LineLayout>) -> Self {
-        Self { layout, part: None }
+    pub fn whole(layout: Arc<LineLayout>, slots: Slots) -> Self {
+        Self {
+            layout,
+            part: None,
+            slots,
+        }
     }
 
     pub fn part(
@@ -80,6 +87,7 @@ impl Piece {
         Self {
             layout,
             part: Some(part),
+            slots: Slots::default(),
         }
     }
 
@@ -108,8 +116,29 @@ impl Piece {
                 ((p.columns.column(byte) - p.column as f64) * f64::from(p.char_width)) as f32
             }
             Some(p) => self.layout.x_for_byte(byte - p.bytes.start),
-            None => self.layout.x_for_byte(byte),
+            None => self.layout.x_for_byte(self.slots.caret(byte)),
         }
+    }
+
+    /// Where the text from `from` to `to` is drawn, without the hints at its
+    /// two ends.
+    pub fn span(&self, from: usize, to: usize) -> (f32, f32) {
+        if from == to || self.part.is_some() {
+            return (self.x_for_byte(from), self.x_for_byte(to));
+        }
+        let x = |byte| self.layout.x_for_byte(byte);
+        (x(self.slots.after(from)), x(self.slots.before(to)))
+    }
+
+    /// Where the labels of the hints are.
+    pub fn hints(&self) -> impl Iterator<Item = (f32, f32)> {
+        let labels = self.slots.labels();
+        labels.map(|l| {
+            (
+                self.layout.x_for_byte(l.start),
+                self.layout.x_for_byte(l.end),
+            )
+        })
     }
 
     /// The byte of the line closest to `x` (from the start of the piece).
@@ -120,7 +149,7 @@ impl Piece {
                 p.columns.byte(column.max(0.0))
             }
             Some(p) => p.bytes.start + self.layout.byte_at_x(x, line_height),
-            None => self.layout.byte_at_x(x, line_height),
+            None => self.slots.byte(self.layout.byte_at_x(x, line_height)),
         }
     }
 

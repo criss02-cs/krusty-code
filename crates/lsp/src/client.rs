@@ -49,6 +49,9 @@ const INIT_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(60)
 };
 
+/// The server has other inlay hints: also passed on as a notification.
+pub const INLAY_HINT_REFRESH: &str = "workspace/inlayHint/refresh";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
     /// The connection is closed (the server exited or crashed).
@@ -310,6 +313,7 @@ impl Client {
                             "window/showMessageRequest" => Some("window/showMessage"),
                             "client/registerCapability" => Some("client/registerCapability"),
                             "client/unregisterCapability" => Some("client/unregisterCapability"),
+                            INLAY_HINT_REFRESH => Some(INLAY_HINT_REFRESH),
                             _ => None,
                         };
                         if let Some(method) = forwarded {
@@ -574,6 +578,7 @@ fn answer(
             Ok(Value::Array(vec![Value::Null; n]))
         }
         "window/workDoneProgress/create"
+        | INLAY_HINT_REFRESH
         | "client/registerCapability"
         | "client/unregisterCapability"
         | "window/showMessageRequest" => Ok(Value::Null),
@@ -756,6 +761,24 @@ pub(crate) mod tests {
         // A late answer is ignored; the future fails.
         server.reply(req_id, json!("tardi")).await;
         assert_eq!(result.await, Err(Error::ServerGone));
+    }
+
+    #[tokio::test]
+    async fn new_inlay_hints_are_announced() {
+        let (_client, mut server, mut events) = pair();
+        let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": INLAY_HINT_REFRESH });
+        server.send(ask).await;
+        assert!(matches!(
+            server.recv().await,
+            Incoming::Response {
+                result: Ok(Value::Null),
+                ..
+            }
+        ));
+        let event = events.recv().await.unwrap().event;
+        assert!(
+            matches!(event, Event::Notification { method, .. } if method == INLAY_HINT_REFRESH)
+        );
     }
 
     #[tokio::test]
