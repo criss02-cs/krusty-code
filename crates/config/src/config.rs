@@ -17,6 +17,8 @@ pub struct Config {
     /// By language: the key is the language's name, case ignored
     /// (`rust`, `typescript`, `tsx`...).
     pub languages: BTreeMap<String, Language>,
+    /// What the language servers receive, by server name.
+    pub lsp: BTreeMap<String, Server>,
     pub files: Files,
     pub terminal: Terminal,
     pub log: Log,
@@ -30,6 +32,7 @@ impl Default for Config {
             theme: DEFAULT_THEME.to_owned(),
             editor: Editor::default(),
             languages: BTreeMap::new(),
+            lsp: BTreeMap::new(),
             files: Files::default(),
             terminal: Terminal::default(),
             log: Log::default(),
@@ -103,6 +106,18 @@ pub struct Lsp {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+}
+
+/// The settings of a language server, whatever they are: only the server
+/// knows them.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Server {
+    /// By section, as in the settings of VS Code
+    /// (`settings.rust-analyzer.check.command`).
+    pub settings: toml::Table,
+    /// `initializationOptions`: read by the server only when it starts.
+    pub init_options: Option<toml::Table>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]

@@ -12,30 +12,31 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use editor_core::ropey::Rope;
 use editor_core::{AppliedTxn, DocId};
 use lsp_types::notification::{
-    DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
+    DidChangeConfiguration, DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument,
+    DidSaveTextDocument,
 };
 use lsp_types::{
-    DidChangeTextDocumentParams, DidChangeWatchedFilesParams, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, DidSaveTextDocumentParams, FileChangeType, FileEvent,
-    InitializeParams, InitializeResult, ServerCapabilities, TextDocumentIdentifier,
-    TextDocumentItem, TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier,
-    WorkspaceFolder,
+    DidChangeConfigurationParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
+    FileChangeType, FileEvent, InitializeParams, InitializeResult, ServerCapabilities,
+    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri,
+    VersionedTextDocumentIdentifier, WorkspaceFolder,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
-use crate::client::{self, Client, Error, EventSender, ServerEvent, ServerId};
+use crate::client::{self, Client, Error, EventSender, ServerEvent, ServerId, SharedSettings};
 use crate::install;
 use crate::log::Log;
 use crate::position::{Encoding, to_lsp};
-use crate::servers::{self, ServerConfig};
+use crate::servers::{self, ServerConfig, ServerSettings};
 use crate::shell_env;
 use crate::sync::{SyncOptions, Versions, content_changes};
 use crate::uri;
@@ -73,6 +74,9 @@ pub struct Server {
     /// [`client::Options::process`]).
     pub process: u64,
     client: Option<Client>,
+    settings: SharedSettings,
+    /// Given at the start: a change waits for the next one.
+    init_options: Option<Value>,
     pub capabilities: Option<ServerCapabilities>,
     pub encoding: Encoding,
     sync: SyncOptions,
@@ -85,6 +89,18 @@ impl Server {
         self.client
             .as_ref()
             .filter(|_| self.status == Status::Running)
+    }
+
+    /// `workspace/didChangeConfiguration`: the server takes the settings
+    /// from here, or asks for them again.
+    fn send_settings(&self) {
+        if let Some(client) = self.client()
+            && let Ok(settings) = self.settings.read()
+        {
+            client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+                settings: Value::Object(settings.clone()),
+            });
+        }
     }
 }
 
@@ -117,6 +133,8 @@ pub struct Manager {
     next_id: ServerId,
     log: Option<Log>,
     registry: Vec<Arc<ServerConfig>>,
+    /// By server name.
+    settings: HashMap<String, ServerSettings>,
     /// The `PATH` to find the servers and to give them, if not ours.
     path: Option<String>,
     /// Where the servers installed by the editor are (see [`install`]).
@@ -142,6 +160,7 @@ impl Manager {
             next_id: 1,
             log: Log::from_env(),
             registry: servers::defaults().into_iter().map(Arc::new).collect(),
+            settings: HashMap::new(),
             path: None,
             servers_dir: None,
         })
@@ -205,6 +224,32 @@ impl Manager {
                     .map_or_else(|| Arc::new(config), |s| s.config.clone())
             })
             .collect();
+    }
+
+    /// The settings of the servers, by name: the running ones hear of a
+    /// change. Returns those that read a part of it only when they start.
+    pub fn set_settings(&mut self, settings: HashMap<String, ServerSettings>) -> Vec<String> {
+        self.settings = settings;
+        let mut at_start = Vec::new();
+        for server in &mut self.servers {
+            let new = self.settings.get(&server.config.name);
+            let new = new.cloned().unwrap_or_default();
+            let running = matches!(server.status, Status::Starting | Status::Running);
+            if running && server.init_options != new.init_options {
+                // Said once.
+                server.init_options.clone_from(&new.init_options);
+                at_start.push(server.config.name.clone());
+            }
+            let changed = server.settings.write().is_ok_and(|mut old| {
+                let changed = *old != new.settings;
+                *old = new.settings;
+                changed
+            });
+            if changed {
+                server.send_settings();
+            }
+        }
+        at_start
     }
 
     /// The events of every server, once (for the UI's subscription).
@@ -309,6 +354,8 @@ impl Manager {
             status: Status::Stopped,
             process: 0,
             client: None,
+            settings: SharedSettings::default(),
+            init_options: None,
             capabilities: None,
             encoding: Encoding::default(),
             sync: SyncOptions::from_capabilities(&ServerCapabilities::default()),
@@ -322,7 +369,13 @@ impl Manager {
         let rt = self.rt.as_ref()?.handle().clone();
         let (events, log, path) = (self.events.clone(), self.log.clone(), self.path.clone());
         let servers_dir = self.servers_dir.clone();
-        let server = self.server_mut(id)?;
+        let server = self.servers.iter_mut().find(|s| s.id == id)?;
+        let name = &server.config.name;
+        let settings = self.settings.get(name).cloned().unwrap_or_default();
+        let init_options = settings.initialization(name);
+        // Not the ones of the process before, which may still be asking.
+        server.settings = Arc::new(RwLock::new(settings.settings));
+        server.init_options = settings.init_options;
         server.capabilities = None;
         server.process += 1;
         let process = server.process;
@@ -367,6 +420,7 @@ impl Manager {
             process,
             name: server.config.name.clone(),
             folders: folders.clone(),
+            settings: server.settings.clone(),
             events,
             log,
             rt,
@@ -383,7 +437,7 @@ impl Manager {
                 return None;
             }
         };
-        let init = client.initialize(initialize_params(root_uri, folders));
+        let init = client.initialize(initialize_params(root_uri, folders, init_options));
         server.client = Some(client);
         server.status = Status::Starting;
         Some(Start {
@@ -415,6 +469,10 @@ impl Manager {
                 server.capabilities = Some(caps);
                 server.status = Status::Running;
                 tracing::info!("{}: pronto", server.config.name);
+                // Some servers never ask for them.
+                if server.settings.read().is_ok_and(|s| !s.is_empty()) {
+                    server.send_settings();
+                }
                 let docs: Vec<DocId> = self
                     .docs
                     .iter()
@@ -760,12 +818,17 @@ impl Drop for Manager {
 }
 
 /// What we tell the server about us: only what we implement.
-fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> InitializeParams {
+fn initialize_params(
+    root: Option<Uri>,
+    folders: Vec<WorkspaceFolder>,
+    init_options: Option<Value>,
+) -> InitializeParams {
     let params = json!({
         "processId": std::process::id(),
         "clientInfo": { "name": "editor", "version": env!("CARGO_PKG_VERSION") },
         "rootUri": root,
         "workspaceFolders": folders,
+        "initializationOptions": init_options,
         "capabilities": {
             "general": { "positionEncodings": ["utf-8", "utf-16"] },
             "textDocument": {
@@ -836,6 +899,7 @@ fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> Initia
             "workspace": {
                 "symbol": { "dynamicRegistration": false },
                 "configuration": true,
+                "didChangeConfiguration": { "dynamicRegistration": false },
                 "workspaceFolders": true,
                 "applyEdit": true,
                 "inlayHint": { "refreshSupport": true },
@@ -861,7 +925,7 @@ mod tests {
     #[test]
     fn initialize_params_declare_our_capabilities() {
         let root = uri::from_path(&std::env::current_dir().unwrap());
-        let params = initialize_params(root.clone(), Vec::new());
+        let params = initialize_params(root.clone(), Vec::new(), None);
         assert_eq!(params.process_id, Some(std::process::id()));
         let caps = params.capabilities;
         let general = caps.general.unwrap();

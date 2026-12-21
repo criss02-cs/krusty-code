@@ -16,13 +16,13 @@ use std::future::Future;
 use std::io;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use lsp_types::notification::Notification;
 use lsp_types::request::Request;
 use lsp_types::{InitializeParams, InitializeResult, InitializedParams, WorkspaceFolder};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 use tokio::process::{Child, Command};
 use tokio::runtime::Handle;
@@ -30,6 +30,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::jsonrpc::{self, Incoming, METHOD_NOT_FOUND, ResponseError};
 use crate::log::Log;
+use crate::servers;
 use crate::transport::{FrameReader, write_frame};
 
 /// Identifies a server among the running ones (never reused).
@@ -135,6 +136,9 @@ pub struct Client {
     inner: Arc<Inner>,
 }
 
+/// The settings of a server, which may change while it runs.
+pub type SharedSettings = Arc<RwLock<Map<String, Value>>>;
+
 /// What the client needs besides the byte streams.
 #[derive(Clone)]
 pub struct Options {
@@ -146,6 +150,8 @@ pub struct Options {
     pub name: String,
     /// Answer to `workspace/workspaceFolders`.
     pub folders: Vec<WorkspaceFolder>,
+    /// Answers to `workspace/configuration`.
+    pub settings: SharedSettings,
     pub events: EventSender,
     pub log: Option<Log>,
     pub rt: Handle,
@@ -250,7 +256,7 @@ impl Client {
         });
 
         let weak = Arc::downgrade(&inner);
-        let (events, folders) = (opts.events, opts.folders);
+        let (events, folders, settings) = (opts.events, opts.folders, opts.settings);
         let (id, name, log) = (inner.id, inner.name.clone(), inner.log.clone());
         let process = opts.process;
         let out = inner.out.clone();
@@ -308,7 +314,7 @@ impl Client {
                         method,
                         params,
                     }) => {
-                        let result = answer(&method, &params, &folders);
+                        let result = answer(&method, &params, &folders, &settings);
                         // Shown to the user like `window/showMessage`;
                         // registrations are kept by the manager (watched files).
                         let forwarded = match method.as_str() {
@@ -568,17 +574,18 @@ fn answer(
     method: &str,
     params: &Value,
     folders: &[WorkspaceFolder],
+    settings: &SharedSettings,
 ) -> Result<Value, ResponseError> {
     match method {
         #[cfg(test)]
         "test/panic" => panic!("prova"),
-        // One (null = default) setting per item asked.
+        // One setting per item asked, null (the default) if we have none.
         "workspace/configuration" => {
-            let n = params
-                .get("items")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            Ok(Value::Array(vec![Value::Null; n]))
+            let items = params["items"].as_array().into_iter().flatten();
+            let settings = settings.read().map(|s| s.clone()).unwrap_or_default();
+            Ok(items
+                .map(|item| servers::section(&settings, item["section"].as_str()))
+                .collect())
         }
         "window/workDoneProgress/create"
         | INLAY_HINT_REFRESH
@@ -657,6 +664,10 @@ pub(crate) mod tests {
                 process: 1,
                 name: "finto".into(),
                 folders: Vec::new(),
+                settings: Arc::new(RwLock::new(Map::from_iter([(
+                    "rust-analyzer".to_owned(),
+                    json!({ "check": { "command": "clippy" } }),
+                )]))),
                 events,
                 log: None,
                 rt: Handle::current(),
@@ -712,7 +723,7 @@ pub(crate) mod tests {
             .send(ask(
                 1,
                 "workspace/configuration",
-                json!({ "items": [{ "section": "rust-analyzer" }, {}] }),
+                json!({ "items": [{ "section": "rust-analyzer.check" }, { "section": "x" }] }),
             ))
             .await;
         server
@@ -737,7 +748,10 @@ pub(crate) mod tests {
                 other => panic!("{other:?}"),
             }
         }
-        assert_eq!(answers[0], (json!(1), Ok(json!([null, null]))));
+        assert_eq!(
+            answers[0],
+            (json!(1), Ok(json!([{ "command": "clippy" }, null])))
+        );
         assert_eq!(answers[1], (json!(2), Ok(Value::Null)));
         assert_eq!(answers[2], (json!(3), Ok(Value::Null)));
         assert!(matches!(&answers[3].1, Err(e) if e.code == METHOD_NOT_FOUND));

@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 use editor_core::{Command, Ctx, DocId, Document, Range, Selection, Workspace};
 use editor_lsp::lsp_types::FileChangeType;
 use editor_lsp::manager::{Manager, Status};
-use editor_lsp::servers::ServerConfig;
+use editor_lsp::servers::{ServerConfig, ServerSettings};
 use editor_lsp::{Event, ServerEvent};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 fn registry(args: &[&str]) -> Vec<ServerConfig> {
@@ -697,5 +697,61 @@ async fn a_prepared_server_is_the_one_documents_use() {
     );
     assert_eq!(manager.servers().len(), 1);
     assert_eq!(published(&mut events).await.0, "fn main() {}\n");
+    manager.shutdown_all().await;
+}
+
+/// What the server knows of its settings, once it is `expected`:
+/// `initializationOptions`, the last notification, the last answer.
+async fn told(manager: &Manager, expected: Value) {
+    let start = Instant::now();
+    loop {
+        let client = manager.target(doc_id()).unwrap().client;
+        let told = client.request_raw("test/settings", Value::Null).1.await;
+        if told.as_ref() == Ok(&expected) {
+            return;
+        }
+        assert!(start.elapsed().as_secs() < 5, "{told:?}");
+    }
+}
+
+#[tokio::test]
+async fn settings_are_given_at_the_start_and_when_they_change() {
+    let settings = |value: &str, init: Option<Value>| {
+        let Value::Object(settings) = json!({ "fake": { "sezione": value } }) else {
+            unreachable!()
+        };
+        let init_options = init;
+        let settings = ServerSettings {
+            settings,
+            init_options,
+        };
+        std::collections::HashMap::from([("fake".to_owned(), settings)])
+    };
+    let all = |value: &str| json!({ "fake": { "sezione": value } });
+    let mut manager = Manager::with_registry(registry(&[])).unwrap();
+    let mut events = manager.take_events().unwrap();
+    assert!(manager.set_settings(settings("a", None)).is_empty());
+    let doc = Document::from_text("x");
+    let id = start(&mut manager, &doc).await;
+    told(&manager, json!([{ "sezione": "a" }, all("a"), ["a"]])).await;
+
+    // While it runs: nothing to restart, unless the options change.
+    assert!(manager.set_settings(settings("b", None)).is_empty());
+    told(&manager, json!([{ "sezione": "a" }, all("b"), ["b"]])).await;
+    let new = || settings("b", Some(json!({ "o": 1 })));
+    assert_eq!(manager.set_settings(new()), ["fake"]);
+    assert!(manager.set_settings(new()).is_empty(), "said once");
+
+    manager
+        .target(doc_id())
+        .unwrap()
+        .client
+        .notify_raw("test/crash", Value::Null);
+    next_closed(&mut events).await;
+    manager.closed(id, false, None);
+    let start = manager.restart(id).unwrap();
+    let result = start.init.await;
+    manager.initialized(start.server, start.process, result);
+    told(&manager, json!([{ "o": 1 }, all("b"), ["b"]])).await;
     manager.shutdown_all().await;
 }

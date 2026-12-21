@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde_json::{Map, Value, json};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerConfig {
     /// Shown in the status bar and the log.
@@ -60,6 +62,85 @@ pub fn defaults() -> Vec<ServerConfig> {
             &[("C#", "csharp")],
         ),
     ]
+}
+
+/// What a server is told about how to work.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServerSettings {
+    /// By section: the answers to `workspace/configuration`, and the content
+    /// of `workspace/didChangeConfiguration`.
+    pub settings: Map<String, Value>,
+    pub init_options: Option<Value>,
+}
+
+impl ServerSettings {
+    /// The settings `user` on top of the defaults of server `name`.
+    pub fn for_server(name: &str, user: Self) -> Self {
+        let mut settings = default_settings(name);
+        merge(&mut settings, user.settings);
+        Self {
+            settings,
+            init_options: user.init_options,
+        }
+    }
+
+    /// The `initializationOptions` of server `name`: without any, the section
+    /// with its own name (rust-analyzer reads its settings there at the start).
+    pub fn initialization(&self, name: &str) -> Option<Value> {
+        let own = || self.settings.get(name).cloned();
+        self.init_options.clone().or_else(own)
+    }
+}
+
+/// The part of `settings` a server asks for: `python.analysis` is the table
+/// `analysis` in `python`. Null, that is the server's default, if missing.
+pub fn section(settings: &Map<String, Value>, section: Option<&str>) -> Value {
+    let Some(section) = section.filter(|s| !s.is_empty()) else {
+        return Value::Object(settings.clone());
+    };
+    let mut keys = section.split('.');
+    let first = keys.next().and_then(|key| settings.get(key));
+    keys.fold(first, |value, key| value?.get(key))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// Settings of ours: a server that gives inlay hints only when asked to
+/// gives them (`[editor] inlay_hints` hides them).
+fn default_settings(name: &str) -> Map<String, Value> {
+    let settings = match name {
+        "typescript-language-server" => {
+            // Not "all": `...data:` in every `console.log`.
+            let hints = json!({ "inlayHints": {
+                "includeInlayParameterNameHints": "literals",
+                "includeInlayParameterNameHintsWhenArgumentMatchesName": false,
+                "includeInlayFunctionParameterTypeHints": true,
+                "includeInlayVariableTypeHints": true,
+                "includeInlayVariableTypeHintsWhenTypeMatchesName": false,
+                "includeInlayPropertyDeclarationTypeHints": true,
+                "includeInlayFunctionLikeReturnTypeHints": true,
+                "includeInlayEnumMemberValueHints": true
+            } });
+            json!({ "typescript": hints, "javascript": hints })
+        }
+        _ => Value::Null,
+    };
+    match settings {
+        Value::Object(settings) => settings,
+        _ => Map::new(),
+    }
+}
+
+/// `over` into `base`: objects key by key, anything else is replaced.
+fn merge(base: &mut Map<String, Value>, over: Map<String, Value>) {
+    for (key, value) in over {
+        match (base.get_mut(&key), value) {
+            (Some(Value::Object(b)), Value::Object(o)) => merge(b, o),
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
 }
 
 /// The LSP languageId of `language` according to the defaults (the
@@ -150,6 +231,54 @@ mod tests {
         assert_eq!(id("TOML", "Cargo.toml"), None);
         assert_eq!(language_id("TSX"), "typescriptreact");
         assert_eq!(language_id("Go"), "go");
+    }
+
+    #[test]
+    fn settings_have_sections_and_go_over_the_defaults() {
+        let Value::Object(settings) = json!({
+            "python": { "analysis": { "typeCheckingMode": "strict" } },
+            "rust-analyzer": { "check": { "command": "clippy" } }
+        }) else {
+            unreachable!()
+        };
+        let get = |s: &str| section(&settings, Some(s));
+        assert_eq!(
+            get("python.analysis"),
+            json!({ "typeCheckingMode": "strict" })
+        );
+        assert_eq!(get("python.analysis.typeCheckingMode"), json!("strict"));
+        assert_eq!(get("python.altro.x"), Value::Null);
+        assert_eq!(get("pyright"), Value::Null);
+        assert_eq!(section(&settings, None), Value::Object(settings.clone()));
+
+        // At the start: the server's own section, or what is asked for.
+        let user = ServerSettings {
+            settings,
+            init_options: None,
+        };
+        let mut rust = ServerSettings::for_server("rust-analyzer", user);
+        let own = json!({ "check": { "command": "clippy" } });
+        assert_eq!(rust.initialization("rust-analyzer"), Some(own));
+        assert_eq!(rust.initialization("pyright"), None);
+        rust.init_options = Some(json!({ "a": 1 }));
+        assert_eq!(
+            rust.initialization("rust-analyzer"),
+            Some(json!({ "a": 1 }))
+        );
+
+        // One value of ours is replaced, the others stay.
+        let hints = json!({ "inlayHints": { "includeInlayParameterNameHints": "none" } });
+        let user = ServerSettings {
+            settings: Map::from_iter([("typescript".to_owned(), hints)]),
+            init_options: None,
+        };
+        let ts = ServerSettings::for_server("typescript-language-server", user).settings;
+        let get = |s: &str| section(&ts, Some(s));
+        let names = "inlayHints.includeInlayParameterNameHints";
+        assert_eq!(get(&format!("typescript.{names}")), json!("none"));
+        assert_eq!(get(&format!("javascript.{names}")), json!("literals"));
+        let types = "typescript.inlayHints.includeInlayVariableTypeHints";
+        assert_eq!(get(types), json!(true));
     }
 
     #[test]

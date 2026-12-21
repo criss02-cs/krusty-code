@@ -37,6 +37,7 @@ piccolo Zed/Lapce). Si lavora per milestone.
   server e `workspace/applyEdit` (vedi Code action).
 - **Inlay hint (fatto):** tipi e nomi dei parametri del server in mezzo al codice (vedi Inlay hint).
 - **Semantic tokens (fatto):** i nomi colorati secondo il server (vedi Semantic tokens).
+- **Impostazioni dei server (fatto):** `[lsp.<nome>]` nella configurazione (vedi Impostazioni dei server).
 - Da fare: debug (DAP).
 
 ## Comandi
@@ -147,7 +148,7 @@ crates/lsp   (editor-lsp) lsp-types 0.97, serde_json, tokio (runtime proprio)
                   completamento, firma, formattazione, riferimenti, rename
   tests/process.rs  test con il server finto come processo
 crates/config (editor-config) serde, toml 1, directories; nessuna dipendenza di UI
-  config.rs       Config tipizzata con default (editor, languages, files, keys)
+  config.rs       Config tipizzata con default (editor, languages, lsp, files, keys)
   load.rs         lettura, validazione per file, merge globale + progetto, ConfigError
   last_folder.rs  ultima cartella aperta (riaperta avviando dal Finder) e cartelle recenti
   keys.rs         combinazioni di tasti: Binding, Chord, parsing e Display
@@ -1193,7 +1194,8 @@ iced non permette.
   richieste del server con risposta immediata), task che legge stderr (log; l'ultima
   riga va nel messaggio di crash). `connect` funziona su qualsiasi stream (i test usano
   `tokio::io::duplex`).
-- Richieste del server: `workspace/configuration` → `null` per ogni voce,
+- Richieste del server: `workspace/configuration` → le impostazioni di ogni sezione chiesta
+  (vedi Impostazioni dei server), `null` se non ci sono,
   `workDoneProgress/create`, `client/(un)registerCapability`, `showMessageRequest` →
   `null` (il messaggio è mostrato), `workspaceFolders`, il resto `MethodNotFound`.
   `workspace/inlayHint/refresh` e `semanticTokens/refresh` → `null`, e passano all'app come
@@ -1223,6 +1225,23 @@ iced non permette.
 - `Manager::stop_unused(radice)`: i server di altre cartelle si spengono quando non hanno
   più documenti; quelli della cartella aperta restano.
   Chiudendo la finestra l'app aspetta `shutdown_all` e poi esce.
+
+### Impostazioni dei server (`servers.rs`, `Manager::set_settings`, `Settings::server_settings`)
+- Per **nome del server**, non per linguaggio (TypeScript, TSX e JavaScript ne hanno uno solo):
+  `[lsp.rust-analyzer.settings.rust-analyzer] check.command = "clippy"`. Dentro `settings` ci sono
+  le sezioni di VS Code, senza controlli: le conosce solo il server. Il nome di un server
+  configurato è quello del programma senza estensione. Un nome sconosciuto è un errore di
+  configurazione. Una chiave tra virgolette con i punti resta una chiave sola.
+- Le stesse impostazioni arrivano in tre modi, perché ogni server ne usa uno: risposta a
+  `workspace/configuration` (`section`: `python.analysis` scende nelle tabelle),
+  `workspace/didChangeConfiguration` (dopo `initialized`, prima dei `didOpen`, e a ogni
+  cambiamento), `initializationOptions`. Queste ultime sono `init_options` se c'è, altrimenti la
+  sezione con il nome del server (come fa l'estensione di rust-analyzer).
+- Una modifica vale subito, senza riavviare; `init_options` dal prossimo avvio (lo dice la barra
+  di stato). `ServerConfig` non le contiene: cambiarle non deve far nascere un altro server.
+- `default_settings`: typescript-language-server dà gli inlay hint solo se li chiediamo (i nomi dei
+  parametri solo davanti ai valori letterali, altrimenti `...data:` in ogni `console.log`); le chiavi
+  dell'utente vanno sopra le nostre una per una (`merge`).
 
 ### Posizioni e sincronizzazione
 - `position.rs`: `to_lsp(rope, char, enc)` e `from_lsp(rope, Position, enc)`; utf-16
@@ -1601,8 +1620,15 @@ Da fare quando serve (non sono stub nel codice):
   (un npm bloccato dalla rete resta "installazione…"); npm prende l'ultima
   typescript-language-server, che può volere un Node più nuovo di quello installato. Provata
   dai test con un npm finto e un server finto, non a mano con i programmi veri.
-- LSP: nessuna risposta a `workspace/configuration` (null: impostazioni di default
-  del server); documenti fuori dalla radice usano comunque il
+- Impostazioni dei server: niente comando per riavviare un server in esecuzione (serve per
+  `init_options`), niente controlli nella vista delle impostazioni; un server senza
+  `inlayHint/refresh` mostra gli hint nuovi alla prossima modifica. Provate con rust-analyzer e
+  typescript-language-server 6.1 + TypeScript 5 su macOS (test ignorati
+  `rust_analyzer_follows_the_configuration` e `typescript_hints_follow_the_configuration`), non
+  con pyright (che comunque non dà inlay hint) e csharp-ls.
+  TypeScript 7 non ha `tsserver`: con solo quello typescript-language-server non parte; serve un
+  TypeScript 5 nel progetto o `init_options` con `tsserver.path = ".../typescript/lib/tsserver.js"`.
+- LSP: documenti fuori dalla radice usano comunque il
   server della radice; il popup
   dell'hover non scorre (contenuto lungo tagliato); le diagnostiche dei file non aperti
   si vedono solo nella tab Problemi; un server bloccato dopo l'avvio accumula i `didChange` in memoria e "Riavvia"
@@ -1616,8 +1642,8 @@ Da fare quando serve (non sono stub nel codice):
 - Inlay hint: niente tooltip, click sulle parti (vai al tipo) né doppio click per inserirli;
   su/giù usa le colonne del testo, senza contare le etichette, quindi il cursore può spostarsi in
   orizzontale. Provati con rust-analyzer su macOS (test ignorato
-  `rust_analyzer_gives_types_and_parameters`); gli altri server li danno solo se configurati,
-  e la loro configurazione non si può ancora mandare.
+  `rust_analyzer_gives_types_and_parameters`); e con
+  typescript-language-server; gli altri server li danno solo se configurati.
 - Code action: niente lampadina (bisogna chiedere), niente correzioni automatiche al
   salvataggio (`source.organizeImports`, `source.fixAll`); contano solo le diagnostiche toccate
   dalla selezione, non quelle sulla stessa riga; un'azione che crea, rinomina o elimina file è

@@ -76,6 +76,9 @@ struct Server {
     root: Option<PathBuf>,
     /// Completion requests so far (shown in an item, to see re-requests).
     completions: u64,
+    /// `initializationOptions`, the last `didChangeConfiguration` and the
+    /// last answer to `workspace/configuration` (`test/settings`).
+    settings: [Value; 3],
 }
 
 async fn send(out: &mut Stdout, body: Vec<u8>) {
@@ -90,6 +93,7 @@ async fn serve(opts: Opts) {
         docs: HashMap::new(),
         root: None,
         completions: 0,
+        settings: [Value::Null, Value::Null, Value::Null],
     };
     while let Ok(Some(body)) = reader.read().await {
         let Ok(msg) = Incoming::parse(&body) else {
@@ -107,17 +111,15 @@ async fn serve(opts: Opts) {
                     )
                     .await;
                 }
+                if method == "initialize" {
+                    server.settings[0] = params["initializationOptions"].clone();
+                }
                 let result = server.request(&method, &params);
                 send(&mut out, jsonrpc::response(&id, &Ok(result))).await;
             }
             Incoming::Notification { method, params } => match method.as_str() {
                 "initialized" => {
-                    let params = json!({ "items": [{ "section": "fake" }] });
-                    send(
-                        &mut out,
-                        jsonrpc::request(999, "workspace/configuration", &params),
-                    )
-                    .await;
+                    ask_settings(&mut out).await;
                     if opts.watch {
                         let params = json!({ "registrations": [{
                             "id": "txt",
@@ -132,6 +134,10 @@ async fn serve(opts: Opts) {
                         )
                         .await;
                     }
+                }
+                "workspace/didChangeConfiguration" => {
+                    server.settings[1] = params["settings"].clone();
+                    ask_settings(&mut out).await;
                 }
                 "workspace/didChangeWatchedFiles" => {
                     for change in params["changes"].as_array().into_iter().flatten() {
@@ -175,9 +181,21 @@ async fn serve(opts: Opts) {
                     publish(&mut out, &uri, &format!("applied {applied}"), &Value::Null).await;
                 }
             }
+            Incoming::Response { id, result } if id == SETTINGS => {
+                server.settings[2] = result.unwrap_or_default();
+            }
             Incoming::Response { .. } => {}
         }
     }
+}
+
+/// The id of our `workspace/configuration` requests.
+const SETTINGS: i64 = 999;
+
+async fn ask_settings(out: &mut Stdout) {
+    let params = json!({ "items": [{ "section": "fake.sezione" }] });
+    let body = jsonrpc::request(SETTINGS, "workspace/configuration", &params);
+    send(out, body).await;
 }
 
 /// The id of our `workspace/applyEdit` requests.
@@ -195,6 +213,7 @@ impl Server {
     fn request(&mut self, method: &str, params: &Value) -> Value {
         let utf8 = self.opts.utf8;
         match method {
+            "test/settings" => json!(self.settings),
             "initialize" => {
                 self.root = params["rootUri"]
                     .as_str()
