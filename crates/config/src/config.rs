@@ -58,6 +58,8 @@ pub struct Editor {
     /// The indentation of the text wins over `tab_size`/`insert_spaces`
     /// (`.editorconfig` wins over both).
     pub detect_indentation: bool,
+    /// Typing an opening bracket or quote also inserts the closing one.
+    pub auto_close_brackets: bool,
     /// None: each language's default (on for Rust).
     pub format_on_save: Option<bool>,
 }
@@ -72,6 +74,7 @@ impl Default for Editor {
             tab_size: 4,
             insert_spaces: true,
             detect_indentation: true,
+            auto_close_brackets: true,
             format_on_save: None,
         }
     }

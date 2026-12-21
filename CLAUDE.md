@@ -31,6 +31,8 @@ piccolo Zed/Lapce). Si lavora per milestone.
   crash; prestazioni (vedi Prestazioni); log (vedi Log). Da fare: CI dei test, firma e installer (la release c'è, vedi Comandi).
 - **Restyling (fatto, branch `restyling-carapace`):** nuovo aspetto "Carapace" (vedi Aspetto):
   finestra senza decorazioni, pannelli a gusci, struttura del file, breadcrumb, omnibar (Ctrl+Shift+K).
+- **Editing di base (fatto):** rientro automatico, parentesi a coppie, commenti, comandi sulle
+  righe, doppio/triplo click, Ctrl+A, Ctrl+Backspace, "Salva con nome" (vedi Digitazione e righe).
 - Da fare: code action, semantic tokens, inlay hint, debug (DAP).
 
 ## Comandi
@@ -107,6 +109,10 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
   command.rs      enum Command
   document.rs     Document::execute: unico punto con logica di editing
   document/view.rs  PaneId, View (selezione e tab stop di un pannello)
+  editing.rs      Editing: commenti, virgolette e due punti del linguaggio
+  document/typing.rs  Invio con rientro, coppie, cancellazione di parole, edit_at
+  document/lines.rs   rientro, commenti, sposta/duplica/elimina/copia righe
+  document/lines_tests.rs  i loro test (`|` cursore, `<>` selezione)
   document/disk.rs  check_disk, reload_from_disk, keep_mine: file cambiato sul disco
   byte_edit.rs    ByteEdit/Point (byte, riga+colonna in byte) da Transaction
   workspace.rs    Workspace (documenti, pannelli con le loro tab, radice, recenti,
@@ -199,6 +205,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   panes.rs        split: griglia dei pannelli (pane_grid), focus, trascinamento tab
   terminal.rs     pannello dei terminali: tab, avvio delle shell, focus, copia/incolla
   ui_test.rs      solo test: l'App vera senza finestra (eventi, focus, screenshot)
+  editing_test.rs solo test: digitazione, click, Ctrl+A, Salva con nome
   files_test.rs   solo test: salvare, chiudere, uscire senza perdere lavoro
   git.rs          stato del repository, modifiche dei documenti, popup "Ripristina"
   git/log.rs      elenco dei commit nella vista GIT, con il grafo e i loro file
@@ -455,6 +462,27 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   `similar` (Myers, scadenza 100 ms), poi di char nei blocchi sostituiti. Così i
   cursori fuori dal testo cambiato non si muovono.
 
+### Digitazione e righe (`document/typing.rs`, `document/lines.rs`)
+- `Editing` (commento, virgolette, `colon_indents`, `auto_close`) lo dà l'app con `set_editing` in
+  `sync_prefs`, da `language::editing(nome)`: un linguaggio nuovo va aggiunto anche lì. Il default
+  non chiude niente (così i test del core).
+- Invio: il rientro della riga **prima del cursore**, un livello in più dopo `( [ {` (o `:` in
+  Python); la chiusura subito dopo va su una riga sua; una riga di soli spazi resta vuota.
+  Una chiusura scritta per prima sulla riga torna al rientro della riga che apre (al più
+  100.000 char indietro; contano anche le parentesi in stringhe e commenti).
+- Coppie: niente prima di una parola, e per le virgolette neanche dopo (apostrofi). Le chiusure
+  inserite dall'editor sono in `View::auto_closed` finché il cursore resta prima di loro sulla
+  riga: solo quelle si saltano scrivendole e si cancellano con Backspace. Con tutte le
+  selezioni non vuote la coppia le circonda. `[editor] auto_close_brackets`.
+- I comandi sulle righe lavorano su `blocks` (righe toccate, blocchi adiacenti uniti; una
+  selezione che finisce a inizio riga non la tocca), una transazione e un undo. Tab rientra se
+  la selezione tocca più righe, altrimenti la sostituisce; Shift+Tab (`BackTab`) fuori da uno
+  snippet toglie un livello.
+- Copia e taglia senza selezione: le righe dei cursori; `App::copied_lines` ricorda il testo, e
+  incollarlo (`PasteLines`) lo mette sopra la riga del cursore.
+- `SelectUnits { unit, origin, pos }`: doppio/triplo click e trascinamento per parole o righe.
+  Dopo Ctrl+A il widget non segue il cursore (`State::hold`) finché tutto resta selezionato.
+
 ### Comportamenti scelti
 - Home "intelligente": primo carattere non blank, poi colonna 0 (alterna).
 - Su dalla prima riga → inizio documento; giù dall'ultima → fine documento (la colonna
@@ -463,7 +491,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   a inizio/fine riga attraversano il `\n`.
 - Sinistra/destra senza Shift su una selezione la chiudono sul bordo.
 - Backspace/Canc cancellano un grafema intero (anche `e` + accento combinante).
-- Tab inserisce il rientro del documento (`Document::settings`): una tabulazione,
+- Tab (senza più righe selezionate) inserisce il rientro del documento (`Document::settings`): una tabulazione,
   oppure spazi fino al livello successivo della colonna visiva (2 spazi a colonna 3
   con rientro 2 → 1 spazio), come VS Code; su una selezione la sostituisce.
   Il testo inserito (incolla, IME) è normalizzato: CRLF e CR → LF.
@@ -1109,8 +1137,8 @@ iced non permette.
 - `Keymap::new(&config.keys)`: per ogni comando i default, o quelli configurati che
   li sostituiscono (`""` = nessuna); una combinazione configurata toglie la stessa
   ai default degli altri comandi. Id sconosciuti → errore di configurazione.
-- Risoluzione: i comandi di ambito **Editor** (undo/redo, copia/taglia/incolla,
-  Ctrl+D, Ctrl+Shift+L, cursori sopra/sotto) li risolve il widget, solo con il
+- Risoluzione: i comandi di ambito **Editor** (undo/redo, copia/taglia/incolla, righe,
+  Ctrl+A, Ctrl+D, Ctrl+Shift+L, cursori sopra/sotto) li risolve il widget, solo con il
   focus: i campi (ricerca, rename) tengono i loro Ctrl+C/V. Quelli di ambito
   **App** e tutti gli accordi su due tasti li risolve l'app: la subscription
   (`listen_with` accetta solo un `fn`, senza il keymap) manda `Message::Key`, e
@@ -1130,6 +1158,9 @@ iced non permette.
   Ctrl+Tab (Ctrl anche su macOS), Ctrl+Space, Ctrl+Shift+Space, Shift+Alt+F,
   F2/F8/F12, Alt+←/→ cronologia (su macOS Ctrl+- / Ctrl+Shift+-), Ctrl+B barra
   laterale, Ctrl+Shift+E esplora file, Ctrl+Shift+F cerca nel progetto.
+  Ctrl+/ o Ctrl+Shift+7 (il `/` italiano) commenta, Alt+↑/↓ sposta le righe, Shift+Alt+↑/↓ le
+  duplica, Ctrl+] / Ctrl+[ rientro, Ctrl+Shift+S salva con nome; `edit.delete_lines` non ha tasti
+  (Ctrl+Shift+K è l'omnibar).
   Ctrl+Shift+O simboli: sul PC Windows usato per i test è anche un tasto rapido globale di un
   altro programma (`RegisterHotKey` → errore 1409) e lì non arriva all'app.
 - Il tema scelto si scrive in `theme` della configurazione globale con `toml_edit` (commenti e
@@ -1489,8 +1520,7 @@ Da fare quando serve (non sono stub nel codice):
   i file si riaprono tutti prima della finestra. Crash (panic vero, `kill -9`) provati solo
   su macOS.
 - Log: due editor aperti insieme scrivono nello stesso file, e le righe non dicono quale dei due.
-- M4b: Invio non rientra la riga nuova (niente auto-indent), quindi neanche i
-  rientri degli snippet su più righe oltre il primo livello; snippet annidati: vale
+- M4b: snippet annidati: vale
   l'ultimo; le choice (`${1|a,b|}`) inseriscono la prima senza menu; il popup del
   completamento ha altezza fissa (10 righe) anche con poche voci; un'accettazione
   che aspetta il resolve si perde se nel frattempo arriva una nuova lista; la
@@ -1501,8 +1531,7 @@ Da fare quando serve (non sono stub nel codice):
   solo rientro, `trim_trailing_whitespace` e `insert_final_newline` (questi due solo
   verso il server, non al salvataggio); `end_of_line`, `charset`,
   `max_line_length` sono ignorati. La larghezza visiva della tabulazione resta 4
-  (`TAB_WIDTH`) anche con `tab_width` diverso. Shift+Tab fuori da uno snippet non
-  toglie rientro.
+  (`TAB_WIDTH`) anche con `tab_width` diverso.
 - Installazione dei server: niente download diretti (senza Node.js, rustup o .NET SDK si
   spiega solo cosa installare), niente aggiornamenti né disinstallazione, niente scadenza
   (un npm bloccato dalla rete resta "installazione…"); npm prende l'ultima
@@ -1519,9 +1548,10 @@ Da fare quando serve (non sono stub nel codice):
   riga) (righe enormi).
 - Errori: apertura e salvataggio dalla UI mostrano un dialogo; gli errori all'avvio
   (`editor <file>` non leggibile) vanno ancora solo su stderr.
-- Salva con nome esiste solo per i buffer senza file (Ctrl+S); nessun comando per un
-  file che ne ha già uno. Salvare con il nome di un file già aperto in un'altra tab
-  non le unisce.
+- Salva con nome (Ctrl+Shift+S) rifiuta il nome di un file già aperto in un'altra tab.
+- Digitazione: le coppie non guardano se si è in una stringa o in un commento; incollare non
+  adatta il rientro; niente commenti nei file senza linguaggio (YAML, shell): lo dice la barra di
+  stato; `///` si decommenta in `/`.
 - `ReplaceFileW` non accetta percorsi oltre `MAX_PATH` senza prefisso `\\?\`: per
   file con percorsi molto lunghi il salvataggio può fallire (non verificato).
 - Il codice `cfg(unix)` di `save.rs` è provato dai test su macOS, mai su Linux. La copia di
@@ -1536,8 +1566,6 @@ Da fare quando serve (non sono stub nel codice):
 - Righe molto lunghe: ogni modifica ricalcola le colonne di tutta la riga (~15 ms su 10 MB);
   su/giù e Tab la copiano in una `String` (`visual_col`, 30–50 ms su 10 MB), la ricerca
   anche. Appena sotto i 10.000 char una riga colorata costa ancora ~12 ms per tasto.
-- Nessun doppio/triplo click (parola/riga), Ctrl+A, Ctrl+Backspace, Shift+Tab,
-  copia della riga intera senza selezione: non erano nel perimetro.
 - Ricerca: niente occorrenze su più righe (servirebbe `regex-automata` con un cursore
   sui chunk del rope), occorrenze vuote ignorate.
 - Ricerca nel progetto: nessuna esclusione di singoli file o righe prima di

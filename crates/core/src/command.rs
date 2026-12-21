@@ -44,6 +44,14 @@ pub enum Command {
     SelectNextOccurrence,
     /// Ctrl+Shift+L: tutte le occorrenze della selezione (o della parola).
     SelectAllOccurrences,
+    SelectAll,
+    /// Doppio e triplo click (e trascinamento): dalla parola o riga in
+    /// `origin` a quella in `pos`, intere.
+    SelectUnits {
+        unit: Unit,
+        origin: usize,
+        pos: usize,
+    },
     /// Sostituisci / Sostituisci tutto: `(from, to, testo)` ordinati, in una
     /// sola transazione. Le selezioni sono mappate attraverso la modifica.
     ReplaceRanges(Vec<(usize, usize, String)>),
@@ -51,15 +59,38 @@ pub enum Command {
     CollapseToPrimary,
     /// Sostituisce l'intera selezione (es. occorrenza trovata dalla ricerca).
     SetSelection(Selection),
-    /// Testo digitato (anche più char: emoji ZWJ, IME).
+    /// Testo digitato (anche più char: emoji ZWJ, IME). Un carattere solo può
+    /// chiudere una parentesi o circondare la selezione (vedi `Editing`).
     InsertText(String),
     /// Incolla: se il testo ha tante righe quanti sono i cursori (più di uno),
     /// una riga per cursore; altrimenti il testo intero su ognuno.
     Paste(String),
+    /// Righe copiate intere (senza selezione): sopra quelle dei cursori.
+    PasteLines(String),
+    /// Invio, con il rientro della riga.
     InsertNewline,
+    /// Tab: il prossimo tab stop dello snippet, il rientro delle righe se la
+    /// selezione ne tocca più di una, altrimenti il rientro del documento.
     InsertTab,
+    /// Un livello in più o in meno per le righe toccate.
+    IndentLines,
+    OutdentLines,
+    ToggleComment,
+    MoveLines {
+        down: bool,
+    },
+    DuplicateLines {
+        down: bool,
+    },
+    DeleteLines,
     DeleteBackward,
     DeleteForward,
+    /// Ctrl+Backspace, Ctrl+Canc.
+    DeleteWord {
+        forward: bool,
+    },
+    /// Cmd+Backspace su macOS.
+    DeleteToLineStart,
     /// Cancella il testo selezionato (usato dal "taglia").
     DeleteSelection,
     Undo,
@@ -68,8 +99,16 @@ pub enum Command {
     /// tab stop, Tab e Shift+Tab ci si spostano finché il cursore resta nel
     /// testo inserito.
     Complete(Completion),
-    /// Shift+Tab: il tab stop precedente dello snippet (niente fuori da uno snippet).
-    PrevTabStop,
+    /// Shift+Tab: il tab stop precedente dello snippet; fuori da uno snippet toglie
+    /// un livello di rientro.
+    BackTab,
     /// Esc in uno snippet: i tab stop non servono più, la selezione resta.
     LeaveSnippet,
+}
+
+/// Cosa seleziona un click ripetuto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    Word,
+    Line,
 }

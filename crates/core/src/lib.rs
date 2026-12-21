@@ -9,6 +9,7 @@ pub mod columns;
 pub mod command;
 pub mod diff;
 pub mod document;
+pub mod editing;
 pub mod editorconfig;
 pub mod grapheme;
 pub mod history;
@@ -24,8 +25,9 @@ pub mod workspace;
 
 pub use buffer::Buffer;
 pub use byte_edit::{ByteEdit, Point};
-pub use command::{Command, Completion};
+pub use command::{Command, Completion, Unit};
 pub use document::{Ctx, DiskChange, Document, PaneId};
+pub use editing::Editing;
 pub use line_ending::LineEnding;
 pub use movement::Movement;
 pub use ropey;

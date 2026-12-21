@@ -1,4 +1,8 @@
 mod disk;
+mod lines;
+#[cfg(test)]
+mod lines_tests;
+mod typing;
 mod view;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -10,6 +14,7 @@ use ropey::Rope;
 
 use crate::buffer::Buffer;
 use crate::command::{Command, Completion};
+use crate::editing::{Editing, closing};
 use crate::grapheme::{next_grapheme_boundary, prev_grapheme_boundary, visual_col};
 use crate::history::{EditKind, History};
 use crate::indent::{Prefs, Settings};
@@ -45,6 +50,8 @@ pub struct Document {
     /// Rientro (Tab, snippet) e opzioni di formattazione: da `.editorconfig`
     /// o dal testo, all'apertura e a ogni "salva con nome".
     settings: Settings,
+    /// Comments, brackets and quotes of its language.
+    editing: Editing,
     /// The configured indentation (see `indent::Settings::for_file`).
     prefs: Prefs,
     /// The file was deleted on disk (see `check_disk`).
@@ -52,6 +59,7 @@ pub struct Document {
 }
 
 pub use disk::DiskChange;
+use typing::Insertion;
 pub use view::PaneId;
 use view::{TabStops, View};
 
@@ -71,6 +79,7 @@ impl Document {
             saved_state: 0,
             log: Log::default(),
             settings: Settings::default(),
+            editing: Editing::default(),
             prefs: Prefs::default(),
             deleted: false,
         }
@@ -107,6 +116,14 @@ impl Document {
     pub fn set_prefs(&mut self, prefs: Prefs) {
         self.prefs = prefs;
         self.settings = Settings::for_file(self.buffer.path(), self.rope(), &prefs);
+    }
+
+    pub fn set_editing(&mut self, editing: Editing) {
+        self.editing = editing;
+    }
+
+    pub fn editing(&self) -> Editing {
+        self.editing
     }
 
     pub fn settings(&self) -> Settings {
@@ -233,7 +250,7 @@ impl Document {
         let v = &mut view;
         let keeps_snippet = matches!(
             cmd,
-            Command::InsertTab | Command::PrevTabStop | Command::Complete(_)
+            Command::InsertTab | Command::BackTab | Command::Complete(_)
         ) || v.tab_stops.is_some()
             && matches!(
                 cmd,
@@ -241,6 +258,8 @@ impl Document {
                     | Command::Paste(_)
                     | Command::DeleteBackward
                     | Command::DeleteForward
+                    | Command::DeleteWord { .. }
+                    | Command::DeleteToLineStart
                     | Command::Move { .. }
                     | Command::SetCursor { .. }
                     | Command::InsertNewline
@@ -251,6 +270,7 @@ impl Document {
             v.tab_stops = None;
         }
         self.run(v, cmd, ctx);
+        v.sync_auto_closed(self.buffer.rope());
         // Leaving the inserted text ends the snippet.
         if let Some(t) = &v.tab_stops {
             let head = v.selection.primary().head;
@@ -288,6 +308,11 @@ impl Document {
             Command::AddCursorVertical { down } => self.add_cursor_vertical(v, down),
             Command::SelectNextOccurrence => self.select_next_occurrence(v),
             Command::SelectAllOccurrences => self.select_all_occurrences(v),
+            Command::SelectAll => {
+                self.history.break_group();
+                v.selection = Selection::single(Range::new(0, self.rope().len_chars()));
+            }
+            Command::SelectUnits { unit, origin, pos } => self.select_units(v, unit, origin, pos),
             Command::ReplaceRanges(edits) => self.replace_ranges(v, edits, ctx.now),
             Command::CollapseToPrimary => {
                 self.history.break_group();
@@ -297,16 +322,26 @@ impl Document {
                 self.history.break_group();
                 v.selection = sel.clamp(self.rope().len_chars());
             }
-            Command::InsertText(text) => self.insert(v, &normalize_input(&text), ctx.now),
+            Command::InsertText(text) => self.type_text(v, &normalize_input(&text), ctx.now),
             Command::Paste(text) => self.paste(v, &normalize_input(&text), ctx.now),
-            Command::InsertNewline => self.insert(v, "\n", ctx.now),
+            Command::PasteLines(text) => self.paste_lines(v, &normalize_input(&text), ctx.now),
+            Command::InsertNewline => self.newline(v, ctx.now),
             Command::InsertTab if v.tab_stops.is_some() => self.tab_stop(v, true),
+            Command::InsertTab if self.spans_lines(v) => self.indent_lines(v, true, ctx.now),
             Command::InsertTab => self.insert_tab(v, ctx.now),
-            Command::PrevTabStop => self.tab_stop(v, false),
+            Command::BackTab if v.tab_stops.is_some() => self.tab_stop(v, false),
+            Command::BackTab | Command::OutdentLines => self.indent_lines(v, false, ctx.now),
+            Command::IndentLines => self.indent_lines(v, true, ctx.now),
+            Command::ToggleComment => self.toggle_comment(v, ctx.now),
+            Command::MoveLines { down } => self.move_lines(v, down, ctx.now),
+            Command::DuplicateLines { down } => self.duplicate_lines(v, down, ctx.now),
+            Command::DeleteLines => self.delete_lines(v, ctx.now),
             Command::LeaveSnippet => v.tab_stops = None,
             Command::Complete(c) => self.complete(v, c, ctx.now),
             Command::DeleteBackward => self.delete(v, false, ctx.now),
             Command::DeleteForward => self.delete(v, true, ctx.now),
+            Command::DeleteWord { forward } => self.delete_word(v, forward, ctx.now),
+            Command::DeleteToLineStart => self.delete_to_line_start(v, ctx.now),
             Command::DeleteSelection => {
                 self.edit(v, EditKind::Other, ctx.now, |_, _, r| {
                     (!r.is_empty()).then(|| (r.from(), r.to(), String::new()))
@@ -533,6 +568,13 @@ impl Document {
         }
     }
 
+    /// Tab indents the lines instead of replacing them.
+    fn spans_lines(&self, v: &View) -> bool {
+        let line = |pos| self.rope().char_to_line(pos);
+        let ranges = v.selection.ranges();
+        ranges.iter().any(|r| line(r.from()) != line(r.to()))
+    }
+
     /// Tab: the document's indentation, up to the next level (spaces) or a
     /// tab, at every cursor; a selection is replaced.
     fn insert_tab(&mut self, v: &mut View, now: Instant) {
@@ -548,20 +590,18 @@ impl Document {
     }
 
     fn delete(&mut self, v: &mut View, forward: bool, now: Instant) {
-        let kind = if v.selection.ranges().iter().any(|r| !r.is_empty()) {
-            EditKind::Other
-        } else {
-            EditKind::Delete
-        };
-        self.edit(v, kind, now, |rope, _, r| {
-            let (from, to) = if !r.is_empty() {
-                (r.from(), r.to())
-            } else if forward {
-                (r.head, next_grapheme_boundary(rope.slice(..), r.head))
-            } else {
-                (prev_grapheme_boundary(rope.slice(..), r.head), r.head)
+        let closers = v.auto_closed.clone();
+        self.delete_with(v, now, |rope, head| {
+            if forward {
+                return (head, next_grapheme_boundary(rope.slice(..), head));
+            }
+            // An empty pair inserted by the editor goes whole.
+            let pair = head > 0 && closers.contains(&head) && {
+                let open = rope.char(head - 1);
+                rope.get_char(head) == Some(closing(open).unwrap_or(open))
             };
-            (from != to).then(|| (from, to, String::new()))
+            let from = prev_grapheme_boundary(rope.slice(..), head);
+            (from, head + usize::from(pair))
         });
     }
 
@@ -699,10 +739,7 @@ impl Document {
         }
     }
 
-    /// Replaces each range as decided by `f(rope, index, range)`, all in one
-    /// transaction built on the text *before* the edit, then maps every cursor
-    /// through it (never adjusting offsets by hand) and puts one after each
-    /// replacement.
+    /// [`Self::edit_at`] with every cursor after its replacement.
     fn edit(
         &mut self,
         v: &mut View,
@@ -710,31 +747,14 @@ impl Document {
         now: Instant,
         f: impl Fn(&Rope, usize, &Range) -> Option<(usize, usize, String)>,
     ) {
-        let before = v.selection.clone();
-        let rope = self.buffer.rope();
-        let mut edits = Vec::new();
-        let mut cursor_src = Vec::new();
-        for (i, r) in before.ranges().iter().enumerate() {
-            match f(rope, i, r) {
-                Some(e) => {
-                    cursor_src.push(e.1);
-                    edits.push(e);
-                }
-                None => cursor_src.push(r.head),
-            }
-        }
-        let txn = Transaction::replace(rope, edits);
-        if txn.is_empty() {
-            return;
-        }
-        let ranges = cursor_src
-            .into_iter()
-            .map(|p| Range::point(txn.map_pos(p, Assoc::After)))
-            .collect();
-        self.apply(v, &txn);
-        v.selection = Selection::new(ranges, before.primary_index());
-        self.history
-            .record(txn, before, v.selection.clone(), kind, now);
+        self.edit_at(v, kind, now, |rope, i, r| {
+            f(rope, i, r).map(|(from, to, text)| Insertion {
+                from,
+                to,
+                text,
+                back: 0,
+            })
+        });
     }
 }
 
@@ -1408,13 +1428,13 @@ mod tests {
         assert_eq!(sel(&t), [(6, 7)]);
         t.run(Command::InsertTab);
         assert_eq!(sel(&t), [(9, 10)]);
-        t.run(Command::PrevTabStop);
+        t.run(Command::BackTab);
         assert_eq!(sel(&t), [(6, 7)]);
         // An empty placeholder grows while typing.
         t.run(Command::DeleteBackward);
         t.run(Command::InsertText("abc".into()));
         t.run(Command::InsertTab);
-        t.run(Command::PrevTabStop);
+        t.run(Command::BackTab);
         assert_eq!(sel(&t), [(6, 9)]);
         // A completion without tab stops inside the snippet keeps it.
         t.run(Command::Move {

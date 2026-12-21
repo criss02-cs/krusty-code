@@ -181,6 +181,30 @@ pub fn word_at(rope: &Rope, pos: usize) -> Option<(usize, usize)> {
         .copied()
 }
 
+/// What a double click at `pos` selects: the word there, or the run of
+/// spaces or punctuation (empty only on an empty line).
+pub fn run_at(rope: &Rope, pos: usize) -> (usize, usize) {
+    if let Some(word) = word_at(rope, pos) {
+        return word;
+    }
+    let pos = pos.min(rope.len_chars());
+    let line = rope.char_to_line(pos);
+    let mut at = line_start(rope, line);
+    let mut run = (at, at, None);
+    for g in line_text(rope, line).graphemes(true) {
+        let kind = Some(class(g));
+        if run.2 != kind {
+            if at > pos {
+                break;
+            }
+            run = (at, at, kind);
+        }
+        at += g.chars().count();
+        run.1 = at;
+    }
+    (run.0, run.1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

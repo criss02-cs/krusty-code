@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use editor_core::grapheme::{line_end, line_start, line_text};
 use editor_core::ropey::Rope;
-use editor_core::{Command, DocId, Document, Movement, PaneId, Range, Searcher, Selection};
+use editor_core::{Command, DocId, Document, Movement, PaneId, Range, Searcher, Selection, Unit};
 use editor_git::Kind;
 use editor_syntax::{Span, Syntax};
 use iced::advanced::graphics::text::cosmic_text::FontSystem;
@@ -30,6 +30,7 @@ use iced::{
     Color, Element, Event, Length, Point, Rectangle, Size, Theme, Vector, keyboard, window,
 };
 
+use crate::commands::Cmd;
 use crate::diagnostics::{Diagnostic, Severity};
 use crate::frame_times::FrameTimes;
 use crate::keymap::{self, Action, Keymap};
@@ -356,6 +357,12 @@ struct State {
     preedit: Option<input_method::Preedit>,
     /// Left button held after a click in the editor: moving extends the selection.
     is_dragging: bool,
+    /// After a double or triple click the drag goes by words or lines: the
+    /// unit, where it started, where the mouse was last.
+    drag_unit: Option<(Unit, usize, usize)>,
+    last_click: Option<mouse::Click>,
+    /// "Select all" was just asked: the view stays where it is.
+    hold: bool,
     /// The document shown: `scroll` and `last_seen` belong to it.
     doc_id: Option<DocId>,
     /// Scroll and `last_seen` of the other documents, restored when they
@@ -395,6 +402,9 @@ impl Default for State {
             told_scroll: None,
             preedit: None,
             is_dragging: false,
+            drag_unit: None,
+            last_click: None,
+            hold: false,
             doc_id: None,
             views: HashMap::new(),
             hover: None,
@@ -855,6 +865,11 @@ impl<Message> EditorView<'_, Message> {
         self.selection().primary().head
     }
 
+    fn is_all_selected(&self) -> bool {
+        let r = self.selection().primary();
+        r.from() == 0 && r.to() == self.doc.rope().len_chars()
+    }
+
     fn publish(
         &self,
         shell: &mut Shell<'_, Message>,
@@ -1034,7 +1049,11 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     state.center_on_cursor(self.doc, self.head(), bounds);
                     state.last_seen = Some(seen);
                     state.blink_start = *now;
+                } else if state.hold && self.is_all_selected() {
+                    // `last_seen` waits: the next move is followed, wherever
+                    // it goes.
                 } else if state.last_seen != Some(seen) {
+                    state.hold = false;
                     if state.last_seen.is_some() {
                         state.scroll_to_cursor(self.doc, self.head(), bounds);
                     }
@@ -1139,6 +1158,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     state.scroll.y += if m == Movement::PageUp { -delta } else { delta };
                     state.clamp_scroll(self.doc, bounds);
                 }
+                state.hold |= action == Action::Run(Cmd::SelectAll);
                 self.publish(shell, state, action, bounds.height);
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
@@ -1207,11 +1227,29 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                         }
                         // Alt+click adds a cursor; it does not start a drag.
                         let command = if state.modifiers.alt() {
+                            state.last_click = None;
                             Command::AddCursor { pos }
                         } else {
                             state.is_dragging = true;
                             let extend = state.modifiers.shift();
-                            Command::SetCursor { pos, extend }
+                            let button = mouse::Button::Left;
+                            let click = mouse::Click::new(point, button, state.last_click);
+                            state.last_click = Some(click);
+                            let unit = match click.kind() {
+                                _ if extend => None,
+                                mouse::click::Kind::Single => None,
+                                mouse::click::Kind::Double => Some(Unit::Word),
+                                mouse::click::Kind::Triple => Some(Unit::Line),
+                            };
+                            state.drag_unit = unit.map(|unit| (unit, pos, pos));
+                            match unit {
+                                Some(unit) => Command::SelectUnits {
+                                    unit,
+                                    origin: pos,
+                                    pos,
+                                },
+                                None => Command::SetCursor { pos, extend },
+                            }
                         };
                         self.publish(shell, state, command, bounds.height);
                     }
@@ -1223,7 +1261,17 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 // Outside the widget too: dragging past the edges scrolls via
                 // the cursor-following logic.
                 let pos = state.pos_at(self.doc, bounds, *position);
-                if pos != self.selection().primary().head {
+                if let Some((unit, origin, last)) = &mut state.drag_unit {
+                    if pos != *last {
+                        *last = pos;
+                        let command = Command::SelectUnits {
+                            unit: *unit,
+                            origin: *origin,
+                            pos,
+                        };
+                        self.publish(shell, state, command, bounds.height);
+                    }
+                } else if pos != self.selection().primary().head {
                     let command = Command::SetCursor { pos, extend: true };
                     self.publish(shell, state, command, bounds.height);
                 }

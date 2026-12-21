@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
+use editor_core::Editing;
 use editor_core::ropey::Rope;
 use tree_sitter::{Language, Query};
 
@@ -234,6 +235,25 @@ pub static LANGUAGES: [LanguageConfig; 9] = [
     ),
 ];
 
+/// Comments, blocks and quotes of the language `name` (`auto_close` is a
+/// setting: off here). Without a language there are no comments.
+pub fn editing(name: Option<&str>) -> Editing {
+    let (comment, quotes) = match name {
+        Some("Rust" | "JSON") => (Some(("//", "")), "\""),
+        Some("C#") => (Some(("//", "")), "\"'"),
+        Some("JavaScript" | "TypeScript" | "TSX") => (Some(("//", "")), "\"'`"),
+        Some("Python" | "TOML") => (Some(("#", "")), "\"'"),
+        Some("Markdown") => (Some(("<!--", "-->")), "\"`"),
+        _ => (None, "\""),
+    };
+    Editing {
+        comment,
+        quotes,
+        colon_indents: name == Some("Python"),
+        auto_close: false,
+    }
+}
+
 /// The language of `path`, from its file name or extension.
 pub fn for_path(path: &Path) -> Option<&'static LanguageConfig> {
     let file_name = path.file_name()?.to_str()?;
@@ -353,6 +373,17 @@ pub fn by_name(name: &str) -> Option<&'static LanguageConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_language_has_comments() {
+        for config in &LANGUAGES {
+            assert!(
+                editing(Some(config.name)).comment.is_some(),
+                "{}",
+                config.name
+            );
+        }
+    }
 
     #[test]
     fn every_language_loads() {

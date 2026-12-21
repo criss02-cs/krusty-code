@@ -10,6 +10,8 @@ mod diagnostics;
 mod dialog;
 #[cfg(target_os = "macos")]
 mod dock_menu;
+#[cfg(test)]
+mod editing_test;
 mod file_tree;
 #[cfg(test)]
 mod files_test;
@@ -97,6 +99,9 @@ struct App {
     panes: panes::Panes,
     /// None if the system clipboard is unavailable (copy/paste become no-ops).
     clipboard: Option<arboard::Clipboard>,
+    /// The last text copied without a selection: whole lines, pasted above
+    /// the cursor's while the clipboard still holds them.
+    copied_lines: Option<String>,
     /// The find/replace bar, when open. It works on the active document.
     search: Option<SearchBar>,
     /// The omnibar (Ctrl+Shift+K), or another list in its panel.
@@ -297,6 +302,7 @@ impl App {
         Self {
             panes: panes::Panes::new(ws.pane()),
             ws,
+            copied_lines: None,
             clipboard: arboard::Clipboard::new()
                 .inspect_err(|e| tracing::warn!("appunti non disponibili: {e}"))
                 .ok(),
@@ -1071,6 +1077,7 @@ impl App {
             }
             Cmd::FolderOpen => self.open_folder(),
             Cmd::FileSave => self.save(self.ws.active_id(), false),
+            Cmd::FileSaveAs => self.ask_path(self.ws.active_id(), false),
             Cmd::Quit => self.request_quit(),
             Cmd::OpenLog => self.open_log(false),
             Cmd::OpenLspLog => self.open_log(true),
@@ -1106,6 +1113,24 @@ impl App {
             Cmd::Redo => self.edit(Action::Edit(Command::Redo)),
             Cmd::SelectNextOccurrence => self.edit(Action::Edit(Command::SelectNextOccurrence)),
             Cmd::SelectAllOccurrences => self.edit(Action::Edit(Command::SelectAllOccurrences)),
+            Cmd::SelectAll => self.edit(Action::Edit(Command::SelectAll)),
+            Cmd::IndentLines => self.edit(Action::Edit(Command::IndentLines)),
+            Cmd::OutdentLines => self.edit(Action::Edit(Command::OutdentLines)),
+            Cmd::ToggleComment => {
+                if self.doc().editing().comment.is_none() {
+                    self.notice = Some("Nessun commento noto per questo linguaggio".to_owned());
+                }
+                self.edit(Action::Edit(Command::ToggleComment))
+            }
+            Cmd::MoveLinesUp | Cmd::MoveLinesDown => self.edit(Action::Edit(Command::MoveLines {
+                down: cmd == Cmd::MoveLinesDown,
+            })),
+            Cmd::DuplicateLinesUp | Cmd::DuplicateLinesDown => {
+                self.edit(Action::Edit(Command::DuplicateLines {
+                    down: cmd == Cmd::DuplicateLinesDown,
+                }))
+            }
+            Cmd::DeleteLines => self.edit(Action::Edit(Command::DeleteLines)),
             Cmd::CursorAbove | Cmd::CursorBelow => {
                 self.edit(Action::Edit(Command::AddCursorVertical {
                     down: cmd == Cmd::CursorBelow,
@@ -1117,7 +1142,11 @@ impl App {
             }
             Cmd::Cut => {
                 if self.copy() {
-                    self.execute(Command::DeleteSelection);
+                    self.execute(if self.copied_lines.is_some() {
+                        Command::DeleteLines
+                    } else {
+                        Command::DeleteSelection
+                    });
                 }
                 Task::none()
             }
@@ -1125,7 +1154,13 @@ impl App {
                 self.close_completion();
                 let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
                 if let Some(text) = text.filter(|t| !t.is_empty()) {
-                    self.execute(Command::Paste(text));
+                    // Windows may give back CRLF.
+                    let lines = self.copied_lines.as_deref() == Some(&*text.replace("\r\n", "\n"));
+                    self.execute(if lines {
+                        Command::PasteLines(text)
+                    } else {
+                        Command::Paste(text)
+                    });
                 }
                 Task::none()
             }
@@ -1285,9 +1320,16 @@ impl App {
         self.ws.execute(command, self.page_lines, Instant::now());
     }
 
-    /// Copies the selection; returns false if there was nothing to copy.
+    /// Copies the selection, or the lines of the cursors if nothing is
+    /// selected (`copied_lines`); returns false if it could not.
     fn copy(&mut self) -> bool {
-        let Some(text) = self.doc().copy_text(self.ws.pane()) else {
+        let pane = self.ws.pane();
+        let selected = self.doc().copy_text(pane);
+        self.copied_lines = match selected {
+            Some(_) => None,
+            None => Some(self.doc().copy_lines(pane)),
+        };
+        let Some(text) = selected.or_else(|| self.copied_lines.clone()) else {
             return false;
         };
         let Some(clipboard) = self.clipboard.as_mut() else {
@@ -1309,14 +1351,22 @@ impl App {
             return Task::none();
         };
         if doc.buffer().path().is_none() {
-            let task = dialog::save_file(self.ws.root());
-            return self.dialog(task, move |path| Message::SavePicked { id, path, closing });
+            return self.ask_path(id, closing);
         }
         // Closing does not wait for the server.
         if !closing && let Some(task) = self.format_before_save(id) {
             return task;
         }
         self.save_now(id, closing)
+    }
+
+    /// "Save as": where to save `id`, starting from its file.
+    fn ask_path(&mut self, id: DocId, closing: bool) -> Task<Message> {
+        let path = self.ws.get(id).and_then(|d| d.buffer().path());
+        let name = path.and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
+        let dir = path.and_then(Path::parent).or(self.ws.root());
+        let task = dialog::save_file(dir, name);
+        self.dialog(task, move |path| Message::SavePicked { id, path, closing })
     }
 
     /// Saves `id` to its file as it is.
@@ -1350,6 +1400,20 @@ impl App {
     }
 
     fn save_picked(&mut self, id: DocId, path: Option<PathBuf>, closing: bool) -> Task<Message> {
+        // Two documents on one file would overwrite each other.
+        if let Some(path) = &path
+            && self.ws.find_path(path).is_some_and(|other| other != id)
+        {
+            self.closing = None;
+            self.show_modal(Modal::Error {
+                title: "Il file è già aperto in un'altra tab".to_owned(),
+                details: format!(
+                    "{}\nChiudi quella tab o scegli un altro nome.",
+                    path.display()
+                ),
+            });
+            return Task::none();
+        }
         let (Some(path), Some(doc)) = (path, self.ws.get_mut(id)) else {
             // "Save as" cancelled: so is the close.
             self.closing = None;

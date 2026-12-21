@@ -336,14 +336,19 @@ fn edit_command(key: &Key, modifiers: Modifiers, text: Option<&str>) -> Option<C
     if let Key::Named(named) = key {
         let command = match named {
             Named::Enter => Some(Command::InsertNewline),
+            Named::Backspace if macos_line_jump(modifiers) => Some(Command::DeleteToLineStart),
+            Named::Backspace if word_jump(modifiers) => {
+                Some(Command::DeleteWord { forward: false })
+            }
+            Named::Delete if word_jump(modifiers) => Some(Command::DeleteWord { forward: true }),
             Named::Backspace => Some(Command::DeleteBackward),
             Named::Delete => Some(Command::DeleteForward),
             // Tab with Ctrl never inserts a tab (Ctrl+Tab switches tabs).
             Named::Tab if !modifiers.shift() && !primary(modifiers) && !modifiers.control() => {
                 Some(Command::InsertTab)
             }
-            // Shift+Tab: previous snippet placeholder (nothing outside a snippet).
-            Named::Tab if modifiers == Modifiers::SHIFT => Some(Command::PrevTabStop),
+            // Shift+Tab: previous snippet placeholder, or less indentation.
+            Named::Tab if modifiers == Modifiers::SHIFT => Some(Command::BackTab),
             _ => movement(*named, modifiers).map(|movement| Command::Move {
                 movement,
                 extend: modifiers.shift(),
@@ -459,7 +464,7 @@ mod tests {
         assert_eq!(tab, Some(Action::Edit(Command::InsertTab)));
         assert_eq!(
             edit(&named(Named::Tab), Modifiers::SHIFT, Some("\t")),
-            Some(Action::Edit(Command::PrevTabStop))
+            Some(Action::Edit(Command::BackTab))
         );
         assert_eq!(
             edit(&named(Named::ArrowLeft), Modifiers::SHIFT, None),
@@ -470,6 +475,31 @@ mod tests {
         );
         assert_eq!(edit(&named(Named::Tab), Modifiers::CTRL, None), None);
         assert_eq!(edit(&named(Named::Escape), NONE, None), None);
+    }
+
+    #[test]
+    fn deleting_words_and_lines() {
+        let word = |forward| Some(Action::Edit(Command::DeleteWord { forward }));
+        let jump = if cfg!(target_os = "macos") {
+            Modifiers::ALT
+        } else {
+            Modifiers::CTRL
+        };
+        assert_eq!(edit(&named(Named::Backspace), jump, None), word(false));
+        assert_eq!(edit(&named(Named::Delete), jump, None), word(true));
+        let run = |c| Some(Action::Run(c));
+        let primary = Modifiers::COMMAND;
+        assert_eq!(edit(&ch("a"), primary, None), run(Cmd::SelectAll));
+        // `/` on the American and on the Italian layout.
+        assert_eq!(edit(&ch("/"), primary, None), run(Cmd::ToggleComment));
+        assert_eq!(
+            edit(&ch("7"), primary | Modifiers::SHIFT, None),
+            run(Cmd::ToggleComment)
+        );
+        assert_eq!(
+            edit(&named(Named::ArrowUp), Modifiers::ALT, None),
+            run(Cmd::MoveLinesUp)
+        );
     }
 
     #[test]

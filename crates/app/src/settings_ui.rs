@@ -28,6 +28,7 @@ pub enum Key {
     TabSize,
     InsertSpaces,
     DetectIndentation,
+    AutoClose,
     FormatOnSave,
     Ignored,
     Shell,
@@ -37,7 +38,7 @@ pub enum Key {
 }
 
 impl Key {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::FontFamily,
         Self::FontSize,
         Self::LineHeight,
@@ -45,6 +46,7 @@ impl Key {
         Self::TabSize,
         Self::InsertSpaces,
         Self::DetectIndentation,
+        Self::AutoClose,
         Self::FormatOnSave,
         Self::Ignored,
         Self::Shell,
@@ -63,6 +65,7 @@ impl Key {
             Self::TabSize => ("editor", "tab_size"),
             Self::InsertSpaces => ("editor", "insert_spaces"),
             Self::DetectIndentation => ("editor", "detect_indentation"),
+            Self::AutoClose => ("editor", "auto_close_brackets"),
             Self::FormatOnSave => ("editor", "format_on_save"),
             Self::Ignored => ("files", "ignored"),
             Self::Shell => ("terminal", "shell"),
@@ -81,6 +84,7 @@ impl Key {
             Self::TabSize => "Larghezza del rientro",
             Self::InsertSpaces => "Rientro con",
             Self::DetectIndentation => "Rientro dal testo",
+            Self::AutoClose => "Parentesi a coppie",
             Self::FormatOnSave => "Formatta al salvataggio",
             Self::Ignored => "File ignorati",
             Self::Shell => "Shell",
@@ -99,6 +103,7 @@ impl Key {
             Self::TabSize => "Colonne per livello, se il file non dice altro",
             Self::InsertSpaces => "Cosa inserisce Tab",
             Self::DetectIndentation => "Il rientro già usato nel file vince",
+            Self::AutoClose => "Aprendo una parentesi o le virgolette si scrive anche la chiusura",
             Self::FormatOnSave => "Predefinito: solo Rust",
             Self::Ignored => "Quelli di .gitignore, nell'albero dei file",
             Self::Shell => "Programma del terminale; vuoto: quella di sistema",
@@ -168,6 +173,7 @@ impl Key {
         Some(match self {
             Self::InlineDiagnostics => yes_no(e.inline_diagnostics),
             Self::DetectIndentation => yes_no(e.detect_indentation),
+            Self::AutoClose => yes_no(e.auto_close_brackets),
             Self::LspMessages => yes_no(config.log.lsp_messages),
             Self::InsertSpaces => vec![
                 ("Spazi", Some(true.into()), e.insert_spaces),
@@ -222,6 +228,7 @@ const SECTIONS: [(&str, &[Key]); 5] = [
             Key::TabSize,
             Key::InsertSpaces,
             Key::DetectIndentation,
+            Key::AutoClose,
             Key::FormatOnSave,
         ],
     ),

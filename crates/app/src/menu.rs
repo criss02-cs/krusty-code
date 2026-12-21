@@ -58,6 +58,7 @@ impl Menu {
                 entry("Apri cartella…", Cmd::FolderOpen),
                 separator(theme),
                 entry("Salva", Cmd::FileSave),
+                entry("Salva con nome…", Cmd::FileSaveAs),
                 entry("Chiudi tab", Cmd::TabClose),
                 entry("Chiudi tutte le tab", Cmd::TabCloseAll),
                 separator(theme),

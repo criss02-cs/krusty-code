@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use editor_config::{Config, ConfigError, Loaded};
-use editor_core::DocId;
 use editor_core::indent::Prefs;
+use editor_core::{DocId, Editing};
 use editor_lsp::servers::{self, ServerConfig};
 use editor_syntax::language;
 use iced::Task;
@@ -36,6 +36,8 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # insert_spaces = true
 # Il rientro del testo vince su tab_size/insert_spaces (.editorconfig vince su tutto).
 # detect_indentation = true
+# Parentesi e virgolette a coppie.
+# auto_close_brackets = true
 # Formattazione al salvataggio (di default solo per Rust).
 # format_on_save = false
 
@@ -265,6 +267,10 @@ impl App {
                 continue;
             }
             doc.set_prefs(self.settings.prefs(language));
+            doc.set_editing(Editing {
+                auto_close: self.settings.config.editor.auto_close_brackets,
+                ..language::editing(language)
+            });
             self.settings.applied.insert(id, key);
         }
     }
