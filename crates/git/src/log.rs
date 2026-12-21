@@ -10,7 +10,7 @@ use gix::traverse::commit::simple::CommitTimeOrder::NewestFirst;
 
 use crate::{Oid, discover};
 
-const DATE: CustomFormat = CustomFormat::new("%d/%m/%Y %H:%M");
+pub(crate) const DATE: CustomFormat = CustomFormat::new("%d/%m/%Y %H:%M");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RefKind {
@@ -104,13 +104,7 @@ fn read(repo: &gix::Repository, limit: usize) -> gix::Result<Log> {
     }
 
     let mut tips = vec![head];
-    let upstream = current.as_ref().and_then(|name| {
-        let name =
-            repo.branch_remote_tracking_ref_name(name.as_ref(), gix::remote::Direction::Fetch);
-        let mut upstream = repo.find_reference(name?.ok()?.as_ref()).ok()?;
-        upstream.peel_to_id().ok().map(gix::Id::detach)
-    });
-    tips.extend(upstream.filter(|id| *id != head));
+    tips.extend(upstream(repo).filter(|id| *id != head));
 
     // By time: the topological orders read the whole history first.
     let sorting = gix::revision::walk::Sorting::ByCommitTime(NewestFirst);
@@ -150,6 +144,31 @@ fn read(repo: &gix::Repository, limit: usize) -> gix::Result<Log> {
         });
     }
     Ok(log)
+}
+
+/// Where the remote branch followed by the current one is.
+fn upstream(repo: &gix::Repository) -> Option<gix::ObjectId> {
+    let name = repo.head_name().ok()??;
+    let name = repo.branch_remote_tracking_ref_name(name.as_ref(), gix::remote::Direction::Fetch);
+    let mut upstream = repo.find_reference(name?.ok()?.as_ref()).ok()?;
+    upstream.peel_to_id().ok().map(gix::Id::detach)
+}
+
+/// Counted up to here.
+pub const MAX_AWAY: usize = 1000;
+
+/// The commits to push and those to pull, as of the last fetch; None without
+/// a remote branch to follow.
+pub(crate) fn away(repo: &gix::Repository) -> Option<(usize, usize)> {
+    let (head, upstream) = (repo.head_id().ok()?.detach(), upstream(repo)?);
+    if head == upstream {
+        return Some((0, 0));
+    }
+    let count = |from, hidden| {
+        let walk = repo.rev_walk([from]).with_hidden([hidden]).all().ok()?;
+        Some(walk.take(MAX_AWAY).filter_map(Result::ok).count())
+    };
+    Some((count(head, upstream)?, count(upstream, head)?))
 }
 
 /// The columns of the graph: each waits for a commit, the parent of one

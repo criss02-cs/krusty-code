@@ -1032,6 +1032,12 @@ impl App {
             Cmd::GitCommit => self.git_command(git::Op::Commit),
             Cmd::GitPush => self.git_command(git::Op::Push),
             Cmd::GitPull => self.git_command(git::Op::Pull),
+            Cmd::GitFetch => self.git_command(git::Op::Fetch),
+            Cmd::GitStash => self.git_command(git::Op::Stash),
+            Cmd::GitAmend => self.amend_command(),
+            Cmd::GitUnstash => self.open_stashes(),
+            Cmd::GitStageLines => self.stage_lines(),
+            Cmd::GitLineCommit => self.open_line_commit(),
             Cmd::MarkdownPreview => self.toggle_preview(),
             Cmd::MarkdownOpenPreview => self.show_preview(self.ws.pane(), preview::Show::Only),
             Cmd::NewTerminal => self.new_terminal(),
@@ -1665,6 +1671,19 @@ impl App {
                 _ => Task::none(),
             };
         }
+        if let Modal::SwitchUnsaved { to, .. } = modal {
+            return match choice {
+                Choice::Save => self.save_and_switch(to),
+                Choice::Discard => self.switch_now(to, false),
+                Choice::Dismiss => Task::none(),
+            };
+        }
+        if let Modal::SwitchBlocked { to, .. } = modal {
+            return match choice {
+                Choice::Save => self.switch_now(to, true),
+                _ => Task::none(),
+            };
+        }
         if let Modal::ConfirmDelete { path, .. } = &modal {
             return match choice {
                 Choice::Save => self.delete_file(path),
@@ -1831,6 +1850,7 @@ impl App {
             line_ending: doc.buffer().line_ending(),
             servers: self.lsp.statuses(self.ws.active_id()),
             counts: self.diagnostics.counts(),
+            blame: self.blame_words(line),
             message: self.notice.as_deref(),
         }
     }

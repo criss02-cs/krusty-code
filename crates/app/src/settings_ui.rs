@@ -26,6 +26,7 @@ pub enum Key {
     LineHeight,
     InlineDiagnostics,
     InlayHints,
+    Blame,
     SemanticTokens,
     TabSize,
     InsertSpaces,
@@ -43,12 +44,13 @@ pub enum Key {
 }
 
 impl Key {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::FontFamily,
         Self::FontSize,
         Self::LineHeight,
         Self::InlineDiagnostics,
         Self::InlayHints,
+        Self::Blame,
         Self::SemanticTokens,
         Self::TabSize,
         Self::InsertSpaces,
@@ -73,6 +75,7 @@ impl Key {
             Self::LineHeight => ("editor", "line_height"),
             Self::InlineDiagnostics => ("editor", "inline_diagnostics"),
             Self::InlayHints => ("editor", "inlay_hints"),
+            Self::Blame => ("editor", "blame"),
             Self::SemanticTokens => ("editor", "semantic_tokens"),
             Self::TabSize => ("editor", "tab_size"),
             Self::InsertSpaces => ("editor", "insert_spaces"),
@@ -97,6 +100,7 @@ impl Key {
             Self::LineHeight => "Altezza della riga",
             Self::InlineDiagnostics => "Messaggi a fine riga",
             Self::InlayHints => "Suggerimenti nel codice",
+            Self::Blame => "Autore della riga",
             Self::SemanticTokens => "Colori dal server",
             Self::TabSize => "Larghezza del rientro",
             Self::InsertSpaces => "Rientro con",
@@ -121,6 +125,7 @@ impl Key {
             Self::LineHeight => "In pixel; vuoto: in proporzione al font",
             Self::InlineDiagnostics => "Errori e avvisi accanto alla loro riga",
             Self::InlayHints => "Tipi e nomi dei parametri, se il server li dà",
+            Self::Blame => "Chi l'ha cambiata per ultimo, nella barra di stato",
             Self::SemanticTokens => "I nomi colorati secondo quello che sono per il server",
             Self::TabSize => "Colonne per livello, se il file non dice altro",
             Self::InsertSpaces => "Cosa inserisce Tab",
@@ -198,6 +203,7 @@ impl Key {
         Some(match self {
             Self::InlineDiagnostics => yes_no(e.inline_diagnostics),
             Self::InlayHints => yes_no(e.inlay_hints),
+            Self::Blame => yes_no(e.blame),
             Self::SemanticTokens => yes_no(e.semantic_tokens),
             Self::DetectIndentation => yes_no(e.detect_indentation),
             Self::AutoClose => yes_no(e.auto_close_brackets),
@@ -251,6 +257,7 @@ const SECTIONS: [(&str, &[Key]); 5] = [
             Key::LineHeight,
             Key::InlineDiagnostics,
             Key::InlayHints,
+            Key::Blame,
             Key::SemanticTokens,
         ],
     ),

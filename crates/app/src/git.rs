@@ -3,6 +3,7 @@
 //! calcolate in un thread; il popup di una modifica con "Ripristina"; il
 //! confronto affiancato con l'ultimo commit, aperto dall'elenco dei file.
 
+mod blame;
 mod branch;
 mod log;
 mod menu;
@@ -19,7 +20,10 @@ use editor_core::ropey::Rope;
 use editor_core::{Command, DocId, Document, PaneId, Range};
 use editor_git::{Against, CommitFiles, Head, Hunk, Oid, Snapshot, Status};
 use editor_syntax::{Syntax, language};
-use iced::widget::{Column, button, column, container, opaque, row, scrollable, space, text};
+use iced::widget::tooltip::Position;
+use iced::widget::{
+    Column, button, column, container, hover, mouse_area, opaque, row, scrollable, space, text,
+};
 use iced::{Alignment, Color, Element, Length, Padding, Task};
 use past::{Past, PastDiff};
 
@@ -76,22 +80,35 @@ pub enum Msg {
     /// The branches, for the list (None: the reading failed).
     Branches(Option<Box<Result<Option<editor_git::Branches>, String>>>),
     /// `git switch` ended: the name of the branch, or what git said.
-    Switched(Option<Result<String, String>>),
+    Switched(editor_git::Switch, bool, Option<Result<String, String>>),
     /// The commit message was edited.
     Message(String),
     FocusMessage,
     Run(remote::Op),
     /// A commit, push or pull ended: what to say, or what git said.
     Done(remote::Op, Option<Result<String, String>>),
-    /// The menu of a changed file.
-    RightClick(PathBuf, Status),
+    /// "Correggi l'ultimo": on or off.
+    ToggleAmend,
+    /// Asks for the changes put aside, and shows them.
+    Stashes,
+    StashList(Option<Result<Vec<editor_git::Stash>, String>>),
+    /// The blame of a document at a commit (None: not readable).
+    Blame(DocId, Oid, Option<editor_git::Blame>),
+    /// The files of the commit of a line, with file and line there.
+    LineCommit(Oid, PathBuf, usize, Option<CommitFiles>),
+    /// A file into the index (true) or out of it.
+    Stage(PathBuf, bool),
+    StageAll(bool),
+    /// "Metti in staging" in the popup of a change.
+    StageChange,
+    /// The menu of a changed file, or (true) of a staged one.
+    RightClick(PathBuf, Status, bool),
     Menu(menu::Action),
     CloseMenu,
     /// The text of a file in the last commit (None: it has none).
     Head(Option<(PathBuf, String)>),
-    /// A discard (true) or `git add` ended; for a discard, whether the file
-    /// is in the last commit.
-    FileDone(PathBuf, bool, Option<Result<bool, String>>),
+    /// For a discard, whether the file is in the last commit.
+    FileDone(PathBuf, menu::FileOp, Option<Result<bool, String>>),
 }
 
 /// None: no highlighting for this language.
@@ -178,8 +195,13 @@ pub struct Git {
     history: log::History,
     /// The commit message being written.
     message: String,
+    /// The commit the next one replaces, with its message.
+    amend: Option<(Oid, String)>,
     /// A commit, push or pull running.
     busy: Option<remote::Op>,
+    blames: HashMap<DocId, blame::DocBlame>,
+    /// One is being read.
+    blaming: bool,
     /// The menu of a changed file (right click).
     menu: Option<menu::FileMenu>,
 }
@@ -199,7 +221,10 @@ impl Default for Git {
             centered: 0,
             history: log::History::default(),
             message: String::new(),
+            amend: None,
             busy: None,
+            blames: HashMap::new(),
+            blaming: false,
             menu: None,
         }
     }
@@ -208,6 +233,7 @@ impl Default for Git {
 impl Git {
     pub fn folder_changed(&mut self) {
         self.snapshot = None;
+        self.amend = None;
         self.history.clear();
         self.folder += 1;
         self.stale = true;
@@ -241,6 +267,11 @@ impl Git {
     /// The files that differ from the last commit.
     pub fn files(&self) -> &[(PathBuf, Status)] {
         self.snapshot.as_ref().map_or(&[], Snapshot::changes)
+    }
+
+    /// Those of them the next commit has.
+    fn staged(&self) -> &[(PathBuf, Status)] {
+        self.snapshot.as_ref().map_or(&[], Snapshot::staged)
     }
 
     /// The sidebar: the changed files and, below, the commits. `active` is
@@ -295,31 +326,67 @@ impl Git {
         let muted = color(theme.ui.muted);
         let note =
             |s: String| container(text(s).size(ui::TEXT).color(muted)).padding([GRID, 2.0 * GRID]);
-        let files = self.files();
-        if files.is_empty() {
+        let snapshot = self.snapshot.as_ref();
+        let Some(snapshot) = snapshot.filter(|s| !s.changes().is_empty()) else {
             let label = match &self.snapshot {
                 Some(_) => "Nessuna modifica dall'ultimo commit",
                 None if self.running => "Lettura del repository…",
                 None => "La cartella non è in un repository git",
             };
             return note(label.to_owned()).into();
-        }
-        let mut rows = Column::new().push(title("Modifiche", theme));
-        for (path, status) in files.iter().take(MAX_FILES) {
-            let row = file_row(
-                (path, *status, None),
-                root,
-                active == Some(path.as_path()),
-                Msg::Open(path.clone()),
-                theme,
-            );
-            rows = rows.push(
-                iced::widget::mouse_area(row)
-                    .on_right_press(Msg::RightClick(path.clone(), *status)),
-            );
-        }
-        if files.len() > MAX_FILES {
-            rows = rows.push(note(format!("… altri {} file", files.len() - MAX_FILES)));
+        };
+        let icon = |icon, message, words| {
+            let button = ui::small_icon_button(icon, false, theme).on_press(message);
+            ui::tip(button, words, Position::Bottom, theme)
+        };
+        let mut rows = Column::new();
+        for (files, staged) in [(snapshot.staged(), true), (snapshot.unstaged(), false)] {
+            if files.is_empty() {
+                continue;
+            }
+            let (words, tools) = if staged {
+                let all = icon(Icon::Minimize, Msg::StageAll(false), "Togli tutto");
+                ("In staging", row![all])
+            } else {
+                let aside = Msg::Run(Op::Stash);
+                let tools = row![
+                    icon(Icon::Archive, aside, "Metti tutto da parte (stash)"),
+                    icon(Icon::Plus, Msg::StageAll(true), "Metti tutto in staging"),
+                ];
+                ("Modifiche", tools)
+            };
+            let words = title(&format!("{words} ({})", files.len()), theme);
+            rows = rows
+                .push(row![container(words).width(Length::Fill), tools].align_y(Alignment::Center));
+            for (path, status) in files.iter().take(MAX_FILES) {
+                let row = file_row(
+                    (path, *status, None),
+                    root,
+                    active == Some(path.as_path()),
+                    Msg::Open(path.clone()),
+                    theme,
+                );
+                let (which, words) = if staged {
+                    (Icon::Minimize, "Togli dallo staging")
+                } else {
+                    (Icon::Plus, "Metti in staging")
+                };
+                let hover_color = color(theme.ui.row_hover);
+                let button = icon(which, Msg::Stage(path.clone(), !staged), words);
+                // Before the letter, over the end of the folder.
+                let button =
+                    container(container(button).style(move |_| container::background(hover_color)))
+                        .width(Length::Fill)
+                        .height(ui::ROW)
+                        .padding(Padding::ZERO.right(6.0 * GRID))
+                        .align_x(Alignment::End)
+                        .align_y(Alignment::Center);
+                let menu = Msg::RightClick(path.clone(), *status, staged);
+                rows = rows.push(mouse_area(hover(row, button)).on_right_press(menu));
+            }
+            if files.len() > MAX_FILES {
+                rows = rows.push(note(format!("… altri {} file", files.len() - MAX_FILES)));
+            }
         }
         rows.into()
     }
@@ -509,15 +576,18 @@ impl App {
             self.sync_git_status(),
             self.sync_git_log(),
             self.sync_compare(),
+            self.sync_blame(),
         ];
         let compare = self.git.compare.as_ref();
         let compared = compare.filter(|c| c.past.is_none()).map(|c| c.doc);
+        let blamed = self.blamed();
+        let with_head = |id| compared == Some(id) || blamed == Some(id);
         self.git.docs.retain(|(id, against), _| {
-            self.ws.get(*id).is_some() && (*against == Against::Index || compared == Some(*id))
+            self.ws.get(*id).is_some() && (*against == Against::Index || with_head(*id))
         });
         for id in self.ws.visible() {
             tasks.push(self.sync_git_diff(id, Against::Index));
-            if compared == Some(id) {
+            if with_head(id) {
                 tasks.push(self.sync_git_diff(id, Against::Head));
             }
         }
@@ -614,6 +684,7 @@ impl App {
                     && folder == self.git.folder
                 {
                     self.git.snapshot = *snapshot;
+                    self.git.check_amend();
                 }
             }
             Msg::Diff(id, against, diff) => {
@@ -652,17 +723,37 @@ impl App {
             Msg::Past(oid, index, diff) => self.past_read((oid, index), diff),
             Msg::OpenFile(path) => return self.open_from_past(path),
             Msg::Branches(result) => return self.branches_read(result),
-            Msg::Switched(result) => self.switched(result),
+            Msg::Switched(to, aside, result) => self.switched(to, aside, result),
             Msg::Message(message) => self.git.message = message,
             Msg::FocusMessage => return iced::widget::operation::focus(remote::MESSAGE_ID),
             Msg::Run(op) => return self.git_run(op),
             Msg::Done(op, result) => self.git_done(op, result),
-            Msg::RightClick(path, status) => self.git_menu(path, status),
+            Msg::ToggleAmend => {
+                self.git.toggle_amend();
+                return iced::widget::operation::focus(remote::MESSAGE_ID);
+            }
+            Msg::Stashes => return self.open_stashes(),
+            Msg::StashList(result) => return self.stashes_read(result),
+            Msg::Blame(id, commit, blame) => self.blame_read(id, commit, blame),
+            Msg::LineCommit(oid, path, line, files) => {
+                return self.line_commit_read(oid, &path, line, files);
+            }
+            Msg::Stage(path, stage) => {
+                let op = if stage {
+                    menu::FileOp::Stage
+                } else {
+                    menu::FileOp::Unstage
+                };
+                return self.git_file_op(path, op);
+            }
+            Msg::StageAll(stage) => return self.stage_everything(stage),
+            Msg::StageChange => return self.stage_change(),
+            Msg::RightClick(path, status, staged) => self.git_menu(path, status, staged),
             Msg::Menu(action) => return self.git_menu_action(action),
             Msg::CloseMenu => self.git.menu = None,
             Msg::Head(read) => self.head_read(read),
-            Msg::FileDone(path, discard, result) => {
-                return self.git_file_done(path, discard, result);
+            Msg::FileDone(path, op, result) => {
+                return self.git_file_done(path, op, result);
             }
         }
         Task::none()
@@ -915,6 +1006,18 @@ impl App {
         }
     }
 
+    /// The change goes into the index as it is.
+    fn stage_change(&mut self) -> Task<Message> {
+        let Some(popup) = self.git.popup.take() else {
+            return Task::none();
+        };
+        let hunks = self.current_diff(Against::Index).map(|(_, h)| h);
+        let Some(chosen) = hunks.and_then(|h| h.get(popup.index)).cloned() else {
+            return Task::none();
+        };
+        self.stage_changes(|hunk| (*hunk == chosen).then(|| hunk.clone()))
+    }
+
     fn revert_hunk(&mut self, against: Against, index: usize) {
         let edit = self.current_diff(against).and_then(|(base, hunks)| {
             let revert = editor_git::revert(base, hunks.get(index)?);
@@ -978,6 +1081,9 @@ impl Popup {
         let header = row![
             ui::small(title).color(color(theme.ui.muted)),
             space().width(6.0 * GRID),
+            ui::action("Metti in staging", Kind::Secondary, theme)
+                .padding([0.5 * GRID, 2.0 * GRID])
+                .on_press(Msg::StageChange),
             ui::action("Ripristina", Kind::Secondary, theme)
                 .padding([0.5 * GRID, 2.0 * GRID])
                 .on_press(Msg::Revert),
@@ -1089,13 +1195,42 @@ mod tests {
 
         // Git refuses: its words in a modal.
         dir.write("a.txt", "non salvato su disco\n");
+        ui.send(Message::Fs(vec![FsEvent::Changed(a.clone())]));
+        ui.wait("modificato", |app| app.git.change_count() == 1);
         ui.send(run(crate::commands::Cmd::SwitchBranch));
         ui.wait("elenco", |app| app.omnibar.is_some());
         ui.type_text("main");
         ui.key(Named::Enter, Modifiers::empty());
-        ui.wait("errore", |app| {
-            matches!(app.modal, Some(crate::modal::Modal::Error { .. }))
+        ui.wait("rifiuto", |app| {
+            matches!(app.modal, Some(Modal::SwitchBlocked { .. }))
         });
+        ui.shot("git-switch-blocked");
+        // Put aside, then taken back in the other branch.
+        ui.key(Named::Enter, Modifiers::empty());
+        ui.wait(
+            "da parte",
+            notice("Branch: main (le modifiche sono da parte)"),
+        );
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "main\n");
+        ui.wait("contate", |app| {
+            app.git.snapshot.as_ref().is_some_and(|s| s.stashes == 1)
+        });
+
+        // With something not saved, first a question.
+        ui.send(Message::Fs(vec![FsEvent::Changed(a.clone()), FsEvent::Git]));
+        ui.type_text("mio ");
+        ui.send(run(crate::commands::Cmd::SwitchBranch));
+        ui.wait("elenco", |app| app.omnibar.is_some());
+        ui.type_text("altro");
+        ui.key(Named::Enter, Modifiers::empty());
+        let asked = Some(Modal::SwitchUnsaved {
+            to: editor_git::Switch::To("altro".into()),
+            count: 1,
+        });
+        assert_eq!(ui.app.modal, asked);
+        ui.key(Named::Escape, Modifiers::empty());
+        assert_eq!(ui.app.git.branch().as_deref(), Some("main"));
+        assert!(ui.app.doc().is_modified());
     }
 
     #[test]
@@ -1312,7 +1447,7 @@ mod tests {
         ui.wait("elenco", |app| app.git.files().len() == 2);
         let right_click = |ui: &mut Ui, path: &PathBuf| {
             let status = ui.app.git.snapshot.as_ref().unwrap().status(path).unwrap();
-            ui.send(Message::Git(Msg::RightClick(path.clone(), status)));
+            ui.send(Message::Git(Msg::RightClick(path.clone(), status, false)));
         };
         // The text of the last commit, in a tab named after it.
         right_click(&mut ui, &b);
@@ -1351,9 +1486,6 @@ mod tests {
         });
         right_click(&mut ui, &other);
         ui.click_on("Metti in staging");
-        ui.wait("staging", |app| {
-            app.notice.as_deref().is_some_and(|n| n.contains("staging"))
-        });
         ui.wait("aggiunto", |app| {
             app.git.snapshot.as_ref().and_then(|s| s.status(&other)) == Some(Status::New)
         });
@@ -1365,5 +1497,108 @@ mod tests {
             ui.app.sidebar.tree.selected.as_deref(),
             Some(other.as_path())
         );
+    }
+
+    #[test]
+    fn files_and_lines_are_staged() {
+        let (dir, mut ui) = repo("git-staging");
+        let a = dir.0.join("a.txt");
+        let b = dir.write("sub/b.txt", "cambiato\n");
+        ui.send(Message::Fs(vec![FsEvent::Changed(b.clone())]));
+        ui.chord("g", MOD | Modifiers::SHIFT);
+        ui.wait("elenco", |app| app.git.files().len() == 1);
+        let sides = |app: &App| {
+            let s = app.git.snapshot.as_ref().unwrap();
+            (s.staged().to_vec(), s.unstaged().to_vec())
+        };
+        let changed = |path: &PathBuf| vec![(path.clone(), Status::Modified)];
+        // The button over the row, before the letter.
+        let row = ui.find("b.txt");
+        let bounds = ui.app.sidebar.width;
+        ui.click(8.0 + bounds - 40.0, row.center_y());
+        ui.wait("in staging", |app| sides(app) == (changed(&b), vec![]));
+        ui.shot("git-staged");
+        ui.send(Message::Git(Msg::Stage(b.clone(), false)));
+        ui.wait("tolto", |app| sides(app) == (vec![], changed(&b)));
+        ui.send(Message::Git(Msg::StageAll(true)));
+        ui.wait("tutto", |app| sides(app) == (changed(&b), vec![]));
+        ui.send(Message::Git(Msg::StageAll(false)));
+        ui.wait("niente", |app| sides(app) == (vec![], changed(&b)));
+
+        // Three lines changed, saved: only the second goes.
+        let text = std::fs::read_to_string(&a).unwrap();
+        let edited = (4..7).fold(text.clone(), |t, i| {
+            t.replace(&format!("riga {i}\n"), &format!("RIGA {i}\n"))
+        });
+        let at = |line| ui.app.doc().rope().line_to_char(line);
+        let lines = (3..6).map(|l| (at(l), at(l) + 4, "RIGA".to_owned()));
+        let lines = lines.collect();
+        ui.app.execute(Command::ReplaceRanges(lines));
+        ui.chord("s", MOD);
+        ui.wait("salvato", |app| !app.doc().is_modified());
+        ui.wait("diff", |app| kinds(app) == [(3..6, Kind::Modified)]);
+        let at = ui.app.doc().rope().line_to_char(4);
+        ui.app.execute(Command::SetCursor {
+            pos: at,
+            extend: false,
+        });
+        ui.send(Message::Status(crate::status_bar::Msg::Run(
+            crate::commands::Cmd::GitStageLines,
+        )));
+        let index = || editor_git::base(&a, Against::Index).unwrap();
+        ui.wait("una riga", |app| {
+            kinds(app) == [(3..4, Kind::Modified), (5..6, Kind::Modified)]
+        });
+        assert_eq!(index(), text.replace("riga 5\n", "RIGA 5\n"));
+        ui.shot("git-staged-line");
+        // The rest from the popup of its mark; what is not saved goes too.
+        ui.type_text("mio ");
+        ui.wait("digitato", |app| kinds(app) == [(3..6, Kind::Modified)]);
+        click_mark(&mut ui, 3.5);
+        ui.frame();
+        ui.shot("git-popup-staging");
+        ui.click_on("Metti in staging");
+        ui.wait("tutte", |app| {
+            app.current_diff(Against::Index).is_some() && kinds(app).is_empty()
+        });
+        assert_eq!(index(), edited.replace("RIGA 5", "mio RIGA 5"));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), edited);
+        assert_eq!(ui.app.modal, None);
+    }
+
+    #[test]
+    fn the_status_bar_says_who_wrote_the_line() {
+        let (dir, mut ui) = repo("git-blame");
+        let a = dir.0.join("a.txt");
+        let text = std::fs::read_to_string(&a).unwrap();
+        dir.write("a.txt", &text.replace("riga 9\n", "nove\n"));
+        git(&dir, &["commit", "-q", "-am", "nove in lettere"]);
+        ui.send(Message::Fs(vec![FsEvent::Changed(a), FsEvent::Git]));
+        let words = |app: &App, line: usize| app.blame_words(line).map(|(short, _)| short);
+        let said = |app: &App, line, what: &str| words(app, line).is_some_and(|w| w.contains(what));
+        ui.wait("autore", |app| said(app, 8, "nove in lettere"));
+        assert!(said(&ui.app, 0, "t, "), "{:?}", words(&ui.app, 0));
+        // Two lines above: the others keep their commit.
+        ui.app.execute(Command::Paste("mia\nmia\n".to_owned()));
+        ui.send(Message::Fs(Vec::new()));
+        ui.wait("spostate", |app| {
+            said(app, 10, "nove in lettere") && said(app, 0, "Non ancora")
+        });
+        let at = ui.app.doc().rope().line_to_char(10);
+        ui.app.execute(Command::SetCursor {
+            pos: at,
+            extend: false,
+        });
+        ui.frame();
+        ui.shot("git-blame");
+        // Its commit, on that change.
+        ui.send(Message::Status(crate::status_bar::Msg::Run(
+            crate::commands::Cmd::GitLineCommit,
+        )));
+        ui.wait("confronto", |app| {
+            let past = app.git.compare.as_ref().and_then(|c| c.past.as_ref());
+            past.is_some_and(|p| p.hunks().len() == 1)
+        });
+        ui.shot("git-line-commit");
     }
 }

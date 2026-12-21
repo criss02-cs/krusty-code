@@ -26,6 +26,8 @@ pub struct Info<'a> {
     pub servers: Vec<ServerStatus>,
     /// Errors and warnings in the workspace.
     pub counts: (usize, usize),
+    /// Who changed the line last: in short, and the whole.
+    pub blame: Option<(String, String)>,
     /// See `App::notice`.
     pub message: Option<&'a str>,
 }
@@ -108,6 +110,14 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
             Some(Msg::DismissMessage),
             theme,
         ));
+    }
+
+    // Last: it is what one can do without if there is no room.
+    if let Some((short, whole)) = info.blame.filter(|_| !info.blank) {
+        let words = ui::small(shorten(&short)).color(color(theme.ui.muted));
+        let open = Msg::Run(Cmd::GitLineCommit);
+        let pill = ui::pill(words, PillTone::Normal, Some(open), theme);
+        left = left.push(ui::tip(pill, whole, tooltip::Position::Top, theme));
     }
 
     let place = format!("Riga {}, Col {}", info.line, info.column);

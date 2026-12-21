@@ -89,6 +89,7 @@ impl Filter {
                     "HEAD",
                     "index",
                     "packed-refs",
+                    "refs/stash",
                     "MERGE_HEAD",
                     "CHERRY_PICK_HEAD",
                     "REVERT_HEAD",

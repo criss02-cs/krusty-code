@@ -3,12 +3,10 @@
 //! I file cambiati sul disco arrivano dal watcher: le tab si ricaricano, e
 //! un documento con modifiche non salvate va in conflitto come sempre.
 
-use std::ffi::OsString;
-
 use editor_git::{Branches, Switch};
 use iced::Task;
 
-use super::{Msg, background};
+use super::{Msg, Op, background};
 use crate::modal::Modal;
 use crate::omnibar::{Item, Target};
 use crate::{App, Message};
@@ -73,41 +71,73 @@ impl App {
         self.open_branch_list(items)
     }
 
-    /// Runs `git switch`; the files follow through the watcher.
+    /// Another branch: first a question, if there are documents not saved.
     pub(crate) fn switch_branch(&mut self, to: Switch) -> Task<Message> {
-        let Some(root) = self.ws.root().map(ToOwned::to_owned) else {
+        let count = self.unsaved_in_folder().len();
+        // A new one starts from here: no file changes.
+        if count > 0 && !matches!(to, Switch::New(_)) {
+            self.show_modal(Modal::SwitchUnsaved { to, count });
             return Task::none();
-        };
-        let path = self
-            .lsp
-            .manager()
-            .and_then(|m| m.path())
-            .map(OsString::from);
-        background(
-            move || {
-                editor_git::switch(&root, &to, path.as_deref())?;
-                Ok(match to {
-                    Switch::To(name) | Switch::New(name) => name,
-                    Switch::Track(name) => name
-                        .split_once('/')
-                        .map_or(name.clone(), |(_, b)| b.to_owned()),
+        }
+        self.switch_now(to, false)
+    }
+
+    pub(crate) fn save_and_switch(&mut self, to: Switch) -> Task<Message> {
+        let ids = self.unsaved_in_folder();
+        let saves: Vec<_> = ids.into_iter().map(|id| self.save_now(id, false)).collect();
+        let saves = Task::batch(saves);
+        // One was not saved: a modal says why.
+        if !self.unsaved_in_folder().is_empty() {
+            return saves;
+        }
+        Task::batch([saves, self.switch_now(to, false)])
+    }
+
+    /// Runs `git switch`; the files follow through the watcher. `aside`:
+    /// puts aside the changes first.
+    pub(crate) fn switch_now(&mut self, to: Switch, aside: bool) -> Task<Message> {
+        let target = to.clone();
+        self.git_task(
+            Op::Switch,
+            move |root, path| {
+                let name = match &to {
+                    Switch::To(name) | Switch::New(name) => name.as_str(),
+                    Switch::Track(name) => name.split_once('/').map_or(name.as_str(), |(_, b)| b),
+                };
+                if aside {
+                    editor_git::stash(root, &format!("Prima del cambio su {name}"), path)?;
+                }
+                if let Err(e) = editor_git::switch(root, &to, path) {
+                    if aside && let Some(last) = editor_git::stashes(root, path)?.first() {
+                        editor_git::unstash(root, last, path)?;
+                    }
+                    return Err(e);
+                }
+                Ok(if aside {
+                    format!("Branch: {name} (le modifiche sono da parte)")
+                } else {
+                    format!("Branch: {name}")
                 })
             },
-            Msg::Switched,
+            move |result| Msg::Switched(target.clone(), aside, result),
         )
     }
 
-    pub(super) fn switched(&mut self, result: Option<Result<String, String>>) {
+    pub(super) fn switched(
+        &mut self,
+        to: Switch,
+        aside: bool,
+        result: Option<Result<String, String>>,
+    ) {
         match result {
-            Some(Ok(name)) => {
-                self.notice = Some(format!("Branch: {name}"));
-                self.git.commits_changed();
+            // With nothing changed, putting aside would not help.
+            Some(Err(details))
+                if !aside && !matches!(to, Switch::New(_)) && self.git.change_count() > 0 =>
+            {
+                self.git.busy = None;
+                self.show_modal(Modal::SwitchBlocked { to, details });
             }
-            Some(Err(details)) => self.show_modal(Modal::Error {
-                title: "Impossibile cambiare branch".to_owned(),
-                details,
-            }),
-            None => {}
+            result => self.git_done(Op::Switch, result),
         }
     }
 }

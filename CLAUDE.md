@@ -24,8 +24,7 @@ piccolo Zed/Lapce). Si lavora per milestone.
   sostituzione nel progetto (Ctrl+Shift+F).
 - **M5b (fatto):** split (pannelli annidati con le loro tab, stesso documento in più
   viste), terminale integrato, git (modifiche nel gutter con "Ripristina", colori di
-  albero e tab, branch). Staging per file e blame: fuori perimetro, c'è il terminale
-  (commit, push e pull sono arrivati dopo, vedi Git).
+  albero e tab, branch). Il resto di git è arrivato dopo (vedi Git).
 - **M6 (in corso, branch `m6-solidita`):** solidità, nessuna funzione nuova. Fatto: audit
   (`docs/audit.md`) e correzioni A1–A6, B1–B6, C1, C2; hot exit, backup e recupero dei
   crash; prestazioni (vedi Prestazioni); log (vedi Log). Da fare: CI dei test, firma e installer (la release c'è, vedi Comandi).
@@ -43,6 +42,8 @@ piccolo Zed/Lapce). Si lavora per milestone.
   chiusi da soli in JSX/TSX.
 - **Rifiniture (fatto):** formattare la selezione, correzioni e import al salvataggio, hover che
   scorre, rientro di ciò che si incolla, tab da riordinare e sempre in vista.
+- **Git completo (fatto):** staging di file e righe, amend, conteggi accanto alle frecce, stash,
+  avviso al cambio di branch, blame della riga (vedi Git).
 - Da fare: debug (DAP).
 
 ## Comandi
@@ -179,8 +180,11 @@ crates/git   (editor-git) gix 0.91 (sola lettura), similar; nessuna dipendenza d
   lib.rs          Snapshot (branch, stato dei file), base (testo di riferimento), git_dirs
   diff.rs         Hunk: differenze per righe; revert
   log.rs          Log: ultimi commit con branch, tag e colonne del grafo
-  remote.rs       commit, push, pull, stage e discard di un file, l'esecuzione del
-                  programma `git` (anche per switch)
+  remote.rs       commit (anche amend), push, pull, fetch, discard di un file, l'esecuzione
+                  del programma `git` (run, run_with, turn)
+  index.rs        staging di file, di tutto e di singole righe (part, stage_hunks)
+  stash.rs        modifiche messe da parte: stash, stashes, unstash
+  blame.rs        Blame: da che commit viene ogni riga (`git blame --porcelain`)
   commit.rs       CommitFiles: file cambiati da un commit e i loro due testi
 crates/session (editor-session) serde_json; nessuna dipendenza di UI
   lib.rs          Session (formato di session.json), Snapshot (sessione + testi)
@@ -223,7 +227,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   git/log.rs      elenco dei commit nella vista GIT, con il grafo e i loro file
   git/past.rs     confronto di un file di un commit con il genitore
   git/branch.rs   cambio di branch: elenco nell'omnibar, `git switch` in un thread
-  git/remote.rs   commit (messaggio e pulsante nella vista GIT), push e pull
+  git/remote.rs   commit e amend (in cima alla vista GIT), push, pull, fetch, stash; git_task
+  git/blame.rs    autore della riga del cursore nella barra di stato, e il suo commit
   git/menu.rs     menu di un file modificato nella vista GIT (scarta, staging, HEAD...)
   watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
   problems.rs     tab "Problemi" del pannello in basso: diagnostiche di tutti i file
@@ -888,7 +893,10 @@ iced non permette.
   la scrittura nel repository la fa il programma `git` (`remote::run`: `git switch`, `--track`
   per i remoti, `-c` per i nuovi; PATH della shell se noto, `GIT_TERMINAL_PROMPT=0`, senza
   console su Windows), che rifiuta se si perderebbero
-  modifiche: il suo messaggio va in un modale. I file cambiati arrivano dal watcher (le tab si
+  modifiche: il suo messaggio va in un modale, che propone di metterle da parte e riprovare
+  (`Modal::SwitchBlocked`; se il cambio fallisce ancora si riprendono). Con documenti della
+  cartella non salvati si chiede prima (`SwitchUnsaved`: salva e cambia, cambia senza salvare),
+  tranne creando un branch. I file cambiati arrivano dal watcher (le tab si
   ricaricano; un documento con modifiche non salvate va in conflitto). Serve git installato.
 - **gix e non git2**: ha tutto quello che serve in lettura (stato, indice, HEAD, esclusioni),
   è Rust puro (niente libgit2 in C da compilare) e non scrive mai nel repository. Feature:
@@ -912,13 +920,38 @@ iced non permette.
   `ReplaceRanges`, un undo. Si chiude con Esc (che non fa altro), con un tasto, un click
   nell'editor o una modifica. Colori: `[git]` nei temi.
 
+- **Staging**: la vista GIT ha due gruppi, "In staging" (`Snapshot::staged`) e "Modifiche"
+  (`unstaged`; un file può stare in entrambi, un conflitto solo nel secondo), con `+`/`−` sulla
+  riga sotto il mouse e nel titolo per tutti. Le righe: "Metti in staging" nel popup del gutter
+  (la modifica intera) o `git.stage_lines` (le righe selezionate; `part` divide una modifica solo
+  se ha tante righe quante prima, o se sono tutte aggiunte). `stage_hunks` scrive nell'indice il
+  testo che c'era con solo quelle righe (`hash-object -w` + `update-index --cacheinfo`), con i
+  suoi fine riga e il suo modo, e rifiuta se l'indice è cambiato rispetto al diff. Entra il testo
+  **in memoria**, anche non salvato. Un file che git non conosce si aggiunge solo intero.
+- I comandi che scrivono si aspettano a vicenda (`remote::turn`): in due sull'indice il secondo
+  fallirebbe. `GIT_LITERAL_PATHSPECS` (nomi come `[id].tsx`) solo con un percorso (`--`): con
+  `git stash` lascerebbe i file nuovi sul disco.
+- **Amend** ("Correggi l'ultimo", `git.amend`): il messaggio dell'ultimo commit va nel campo; entra
+  solo ciò che è in staging (mai `add -A`: può servire solo per il messaggio). Se è già sul remoto
+  lo dice; il push forzato resta al terminale. Si spegne se l'ultimo commit cambia (`check_amend`).
+- **Conteggi** (`Snapshot::away`): commit da mandare e da prendere rispetto al branch remoto seguito,
+  com'era all'ultimo fetch, al più 999. Il fetch si fa solo a mano (⟳, `git.fetch`).
+- **Stash**: "Metti tutto da parte" (icona accanto a "Modifiche", `git.stash`; file nuovi compresi, il
+  messaggio è quello del campo) e "Da parte: n" (`git.unstash`), un elenco nell'omnibar; Invio = `pop`
+  di quella voce, ritrovata per id e non per posto. Se non ci sta, git lo dice e la tiene.
+- **Blame** (`git/blame.rs`, `[editor] blame`): una pillola nella barra di stato per la riga del cursore
+  (autore, quanto tempo fa, messaggio; il resto nel tooltip). Un `git blame HEAD` per documento attivo
+  e commit, uno alla volta; le righe di adesso si riportano a quelle con le differenze da HEAD
+  (`Against::Head`, calcolate quindi anche senza confronto). Click o `git.line_commit` = il
+  confronto di quel commit sulla riga (`show_past`).
+
 - Vista **GIT** della barra laterale (Ctrl+Shift+G, `view.git`; `Git::view`): i file diversi
   dall'ultimo commit (`Snapshot::changes`; A aggiunto, U non tracciato, M modificato, D eliminato, ! conflitto),
   il loro numero nell'etichetta. Click = confronto affiancato (un file nuovo si apre e
   basta).
 - **Commit, push e pull** (`git/remote.rs`, `editor_git::{commit, push, pull}`): in cima alla
   vista GIT, fuori dalla parte che cambia quando arrivano i commit (lì il campo perdeva il
-  focus), il messaggio (Invio = commit), "Commit" e le frecce ↓ pull e ↑ push; comandi "Git:
+  focus), il messaggio (Invio = commit), "Commit" e i pulsanti ⟳ fetch, ↓ pull e ↑ push; comandi "Git:
   commit/push/pull" (commit senza messaggio porta il focus nel campo, con un messaggio
   `FocusMessage` perché il campo esiste solo dopo la vista). Commit come VS Code: con file in
   staging solo quelli, altrimenti `git add -A` e tutto (file nuovi compresi); entra il testo
@@ -933,7 +966,7 @@ iced non permette.
   "nome (HEAD)" e prende il linguaggio dal percorso; `Workspace::add_tab`), Scarta le
   modifiche (conferma `Modal::ConfirmDiscard`, poi `editor_git::discard`: `checkout HEAD --`,
   o `rm --cached` per un file che l'ultimo commit non ha, che poi va nel cestino come Canc
-  nell'albero, annullabile con Ctrl+Z lì), Metti in staging (`git add -A -- file`), Aggiungi a
+  nell'albero, annullabile con Ctrl+Z lì), Metti in staging (`git add -A -- file`) o Togli dallo staging (`git reset -- file`), Aggiungi a
   .gitignore (`/percorso` in fondo a quello della radice; solo non tracciati), Mostra in
   Esplora file / nel Finder (`explorer /select,`, `open -R`; su Linux la cartella), Mostra
   nell'albero. Le voci che non valgono per lo stato del file non ci sono.
@@ -1763,12 +1796,15 @@ Da fare quando serve (non sono stub nel codice):
   Nel confronto non si scrive, non si seleziona e non si cerca; niente barra di scroll
   orizzontale (trackpad, Shift+rotella, ←/→). Un file con modifiche solo in staging non ha
   segni nel gutter. Niente filtri (`working-tree-encoding`, LFS).
-  Su Windows e Linux mai provato. Del cambio di branch: niente stash, niente avviso prima per i
-  documenti non salvati (arriva il conflitto dopo), niente eliminazione o rinomina di branch.
-  Del commit: niente staging di singoli file o righe dall'app, niente amend, niente firma
+  Su Windows e Linux mai provato. Del cambio di branch: niente
+  eliminazione o rinomina di branch. Del commit: niente firma
   interattiva; credenziali solo senza domande (`GIT_TERMINAL_PROMPT=0`: una chiave SSH con
-  passphrase senza agent o HTTPS senza credential manager falliscono con un errore); niente
-  conteggio dei commit da mandare o da prendere sulle frecce.
+  passphrase senza agent o HTTPS senza credential manager falliscono con un errore); i
+  conteggi valgono all'ultimo fetch, che non parte da solo. Dello staging: non si tolgono singole
+  righe (solo il file), e il popup del gutter non mostra ciò che è già in staging. Dello stash:
+  non si vede cosa contiene, non si elimina senza riprenderlo; `pop` rimette tutto come non in
+  staging. Del blame: solo la riga del cursore (niente colonna con tutto il file), niente
+  `.git-blame-ignore-revs`. Provati a mano solo su macOS.
 - Le selezioni che si toccano si uniscono: Ctrl+Shift+L su `a` in `aaaa` dà **una**
   selezione `0..4` (VS Code le terrebbe separate).
 - Ctrl+D è sempre esatto (maiuscole, non parola intera); non usa le opzioni della barra.
