@@ -174,7 +174,8 @@ crates/log   (editor-log)  tracing, tracing-subscriber; nessuna dipendenza di UI
 crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore, trash
   build.rs        su Windows icona e nome del prodotto nell'exe (winresource, rc.exe)
   assets/         icon.png (512), krustycode.ico (PNG 16..256), window.rgba (64×64
-                  RGBA grezzo per l'icona della finestra, senza il crate `image`)
+                  RGBA grezzo per l'icona della finestra, senza il crate `image`),
+                  logo.png (64, il granchio nella barra del titolo: `ui::mark`)
   main.rs         App (Workspace, Syntax per documento, appunti, barra di ricerca,
                   omnibar, chiusure, dialoghi), Message, update/view, subscription
   background.rs   thread con nome: run (None se va in panic), guard, report
@@ -542,7 +543,9 @@ Regole per ogni vista nuova:
   (test `text_is_readable`).
 - Font inclusi: Inter (interfaccia: 11/12/13/14) e JetBrains Mono (codice 13,5/22). Mai
   widget, decorazioni, icone o emoji di sistema: l'aspetto è lo stesso ovunque. Icone = Lucide
-  in `assets/icons`, nell'elenco di `ui/icon.rs`.
+  in `assets/icons`, nell'elenco di `ui/icon.rs`. Unica immagine a colori: il marchio
+  (`ui::mark`, `assets/logo.png`) nella barra del titolo; `Icon::Logo` (le graffe) resta nella
+  pagina di benvenuto.
 - Niente transizioni: i `button` di iced 0.14 non ne hanno e servirebbero widget nostri.
 
 Finestra (`titlebar.rs`): Windows e Linux `decorations: false`, con bordi nostri per ridimensionare;
@@ -1416,7 +1419,7 @@ iced non permette.
 - Nome e icona: il pacchetto resta `editor` (`cargo run -p editor`), l'eseguibile è
   `krustycode`, il titolo "file — cartella — KrustyCode". Le icone vengono da
   un'immagine 1024×1024 ritagliata sul riquadro arrotondato (angoli trasparenti);
-  rigenerarle = rifare i tre file di `assets/`. Anche le cartelle della
+  rigenerarle = rifare i quattro file di `assets/` (anche `logo.png`). Anche le cartelle della
   configurazione si chiamano `krustycode` (vedi Configurazione, migrazione).
 - `arboard` senza feature di default (solo testo, niente crate `image`). Su Linux
   quindi niente `wayland-data-control`: funziona via X11/XWayland.

@@ -3,6 +3,7 @@
 
 use std::sync::LazyLock;
 
+use iced::widget::image::{self, Image};
 use iced::widget::svg::{self, Handle, Svg};
 use iced::{Color, Length};
 
@@ -60,4 +61,16 @@ pub fn icon<'a>(icon: Icon, size: f32, color: Color) -> Svg<'a> {
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .style(move |_, _| svg::Style { color: Some(color) })
+}
+
+/// The application's mark (the crab of its icon), in full colour: an image,
+/// not an icon of the theme. 64 px, drawn smaller (24 in the title bar).
+static MARK: LazyLock<image::Handle> =
+    LazyLock::new(|| image::Handle::from_bytes(include_bytes!("../../assets/logo.png").as_slice()));
+
+pub fn mark(size: f32) -> Image<image::Handle> {
+    Image::new(MARK.clone())
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .filter_method(image::FilterMethod::Linear)
 }

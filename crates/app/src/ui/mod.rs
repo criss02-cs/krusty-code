@@ -10,6 +10,6 @@ mod tokens;
 
 pub use caption::caption;
 pub use controls::*;
-pub use icon::{Icon, icon};
+pub use icon::{Icon, icon, mark};
 pub use surface::*;
 pub use tokens::*;

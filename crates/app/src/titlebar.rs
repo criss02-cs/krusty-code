@@ -119,14 +119,7 @@ impl App {
         };
         let narrow = width < 2.0 * SIDES + 200.0;
 
-        let mark = container(ui::icon(Icon::Logo, 20.0, color(ui.on_accent)))
-            .center(24)
-            .style(move |_| container::Style {
-                background: Some(color(ui.accent).into()),
-                border: Border::default().rounded(6),
-                ..container::Style::default()
-            });
-        let logo = button(mark)
+        let logo = button(ui::mark(24.0))
             .padding(GRID)
             .style(move |_, status| {
                 let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
