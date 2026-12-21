@@ -60,7 +60,8 @@ cargo fmt --all
 $env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # log LSP con il traffico, in un file a scelta
 ```
 
-- **Release**: alzare `version` nel `Cargo.toml` del workspace, commit, poi
+- **Release**: alzare `version` nel `Cargo.toml` del workspace e nelle dipendenze `editor-*` dei
+  `crates/*/Cargo.toml` (altrimenti cargo non risolve), commit, poi
   `git tag -a vX.Y.Z -m "Krusty Code X.Y.Z"` e `git push origin main --tags`. Il workflow
   `.github/workflows/release.yml` controlla che tag e versione coincidano, compila macOS
   arm64 e x86_64 (`cargo bundle`, `--target` sullo stesso runner: zip dell'`.app` e `.dmg`)

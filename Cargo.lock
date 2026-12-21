@@ -1145,7 +1145,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "editor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "editor-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "directories",
  "serde",
@@ -1188,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "editor-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "regex",
@@ -1201,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "editor-git"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gix",
  "similar",
@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "editor-log"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -1217,7 +1217,7 @@ dependencies = [
 
 [[package]]
 name = "editor-lsp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "editor-core",
  "editor-log",
@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "editor-project"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "editor-core",
  "grep-matcher",
@@ -1243,7 +1243,7 @@ dependencies = [
 
 [[package]]
 name = "editor-session"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "editor-core",
  "serde",
@@ -1252,7 +1252,7 @@ dependencies = [
 
 [[package]]
 name = "editor-syntax"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "editor-core",
  "tracing",
@@ -1274,7 +1274,7 @@ dependencies = [
 
 [[package]]
 name = "editor-terminal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
  "portable-pty",
