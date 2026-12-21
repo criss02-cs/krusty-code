@@ -78,6 +78,7 @@ pub enum Switch {
 /// Runs `git switch` in `folder`; the error is what git wrote. `path`: the
 /// `PATH` to find git with (an app opened from the Finder has a short one).
 pub fn switch(folder: &Path, to: &Switch, path: Option<&OsStr>) -> Result<(), String> {
+    let _turn = crate::remote::turn();
     let (args, name): (&[&str], &str) = match to {
         Switch::To(name) => (&["switch"], name),
         Switch::Track(name) => (&["switch", "--track"], name),

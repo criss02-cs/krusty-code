@@ -21,6 +21,10 @@ impl fmt::Display for ResponseError {
 }
 
 pub const METHOD_NOT_FOUND: i64 = -32601;
+/// LSP: the server dropped the request because something changed: it can be
+/// sent again.
+pub const CONTENT_MODIFIED: i64 = -32801;
+pub const SERVER_CANCELLED: i64 = -32802;
 /// LSP: the request was cancelled by the client.
 pub const REQUEST_CANCELLED: i64 = -32800;
 

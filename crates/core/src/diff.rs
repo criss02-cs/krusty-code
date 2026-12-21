@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use ropey::Rope;
-use similar::{Algorithm, DiffOp, capture_diff_slices_deadline};
+use similar::{Algorithm, DiffOp, DiffTag, capture_diff_slices_deadline};
 
 /// Beyond this the line diff gives up and stops refining (a still correct,
 /// coarser result).
@@ -23,6 +23,62 @@ pub fn minimize(rope: &Rope, edits: Vec<(usize, usize, String)>) -> Vec<(usize, 
         let from = from.min(to);
         let old = rope.slice(from..to).to_string();
         split(&old, &new, from, deadline, &mut out);
+    }
+    out
+}
+
+/// Like [`minimize`], but only what changes lines `first..=last` (formatting
+/// a selection with a server that formats whole files). A group of lines
+/// that changes in more than its spaces is taken whole: a part of it would
+/// not make sense.
+pub fn minimize_lines(
+    rope: &Rope,
+    edits: Vec<(usize, usize, String)>,
+    first: usize,
+    last: usize,
+) -> Vec<(usize, usize, String)> {
+    let deadline = Instant::now() + DEADLINE;
+    let old = rope.to_string();
+    let new = crate::transaction::Transaction::replace(rope, edits);
+    let mut changed = rope.clone();
+    new.apply(&mut changed);
+    let new = changed.to_string();
+    let a: Vec<&str> = old.split_inclusive('\n').collect();
+    let b: Vec<&str> = new.split_inclusive('\n').collect();
+    let start = |line: usize| match line {
+        l if l < a.len() => rope.line_to_char(l),
+        _ => rope.len_chars(),
+    };
+    let squeezed = |s: &str| s.split_whitespace().collect::<String>();
+    let mut out = Vec::new();
+    for op in capture_diff_slices_deadline(Algorithm::Myers, &a, &b, Some(deadline)) {
+        let (_, from, to) = op.as_tag_tuple();
+        if op.tag() == DiffTag::Equal {
+            continue;
+        }
+        let spaces = from.len() == to.len()
+            && from
+                .clone()
+                .zip(to.clone())
+                .all(|(o, n)| squeezed(a[o]) == squeezed(b[n]));
+        if spaces {
+            for (o, n) in from.zip(to) {
+                if (first..=last).contains(&o) {
+                    chars(a[o], b[n], start(o), deadline, &mut out);
+                }
+            }
+            continue;
+        }
+        let touched = if from.is_empty() {
+            first < from.start && from.start <= last
+        } else {
+            from.start <= last && first < from.end
+        };
+        if touched {
+            let old = a[from.clone()].concat();
+            let new = b[to].concat();
+            split(&old, &new, start(from.start), deadline, &mut out);
+        }
     }
     out
 }
@@ -173,5 +229,25 @@ mod tests {
         let small = check("uno due\ntre", vec![(0, 3, "UNO"), (8, 11, "tre\n")]);
         assert_eq!(small.last(), Some(&(11, 11, "\n".into())));
         assert!(check("abc", vec![(0, 3, "abc")]).is_empty());
+    }
+
+    #[test]
+    fn only_the_lines_asked_change() {
+        let rope = Rope::from_str("a  b\n  c\nd( e,\n f)\n  g\n");
+        let new = "a b\nc\nd(e, f)\n\ng\n";
+        let only = |first, last| {
+            let edits = vec![(0, rope.len_chars(), new.to_owned())];
+            let mut rope = rope.clone();
+            for (from, to, text) in minimize_lines(&rope, edits, first, last).into_iter().rev() {
+                rope.remove(from..to);
+                rope.insert(from, &text);
+            }
+            rope.to_string()
+        };
+        assert_eq!(only(0, 4), new);
+        assert_ne!(only(3, 3), rope.to_string());
+        let rope2 = Rope::from_str("  a\n  b\n  c\n");
+        let edits = vec![(0, rope2.len_chars(), "a\nb\nc\n".to_owned())];
+        assert_eq!(minimize_lines(&rope2, edits, 1, 1), [(4, 6, String::new())]);
     }
 }

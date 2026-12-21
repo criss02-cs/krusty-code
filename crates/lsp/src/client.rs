@@ -16,13 +16,13 @@ use std::future::Future;
 use std::io;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use lsp_types::notification::Notification;
 use lsp_types::request::Request;
 use lsp_types::{InitializeParams, InitializeResult, InitializedParams, WorkspaceFolder};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 use tokio::process::{Child, Command};
 use tokio::runtime::Handle;
@@ -30,6 +30,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::jsonrpc::{self, Incoming, METHOD_NOT_FOUND, ResponseError};
 use crate::log::Log;
+use crate::servers;
 use crate::transport::{FrameReader, write_frame};
 
 /// Identifies a server among the running ones (never reused).
@@ -48,6 +49,11 @@ const INIT_TIMEOUT: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(60)
 };
+
+/// The server has other inlay hints, or semantic tokens: also passed on as
+/// notifications.
+pub const INLAY_HINT_REFRESH: &str = "workspace/inlayHint/refresh";
+pub const SEMANTIC_TOKENS_REFRESH: &str = "workspace/semanticTokens/refresh";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
@@ -79,6 +85,13 @@ pub enum Event {
     /// A notification from the server (`publishDiagnostics`, `$/progress`,
     /// `window/showMessage`...).
     Notification { method: String, params: Value },
+    /// A request only the UI can answer (`workspace/applyEdit`), with
+    /// [`Client::respond`].
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
     /// The connection ended. `expected` after a shutdown we asked for;
     /// `status` is the exit status of the process, if there was one.
     Closed {
@@ -123,6 +136,9 @@ pub struct Client {
     inner: Arc<Inner>,
 }
 
+/// The settings of a server, which may change while it runs.
+pub type SharedSettings = Arc<RwLock<Map<String, Value>>>;
+
 /// What the client needs besides the byte streams.
 #[derive(Clone)]
 pub struct Options {
@@ -134,6 +150,8 @@ pub struct Options {
     pub name: String,
     /// Answer to `workspace/workspaceFolders`.
     pub folders: Vec<WorkspaceFolder>,
+    /// Answers to `workspace/configuration`.
+    pub settings: SharedSettings,
     pub events: EventSender,
     pub log: Option<Log>,
     pub rt: Handle,
@@ -238,7 +256,7 @@ impl Client {
         });
 
         let weak = Arc::downgrade(&inner);
-        let (events, folders) = (opts.events, opts.folders);
+        let (events, folders, settings) = (opts.events, opts.folders, opts.settings);
         let (id, name, log) = (inner.id, inner.name.clone(), inner.log.clone());
         let process = opts.process;
         let out = inner.out.clone();
@@ -280,14 +298,31 @@ impl Client {
                         id: req_id,
                         method,
                         params,
+                    }) if method == "workspace/applyEdit" => {
+                        let _ = events.send(ServerEvent {
+                            server: id,
+                            process,
+                            event: Event::Request {
+                                id: req_id,
+                                method,
+                                params,
+                            },
+                        });
+                    }
+                    Ok(Incoming::Request {
+                        id: req_id,
+                        method,
+                        params,
                     }) => {
-                        let result = answer(&method, &params, &folders);
+                        let result = answer(&method, &params, &folders, &settings);
                         // Shown to the user like `window/showMessage`;
                         // registrations are kept by the manager (watched files).
                         let forwarded = match method.as_str() {
                             "window/showMessageRequest" => Some("window/showMessage"),
                             "client/registerCapability" => Some("client/registerCapability"),
                             "client/unregisterCapability" => Some("client/unregisterCapability"),
+                            INLAY_HINT_REFRESH => Some(INLAY_HINT_REFRESH),
+                            SEMANTIC_TOKENS_REFRESH => Some(SEMANTIC_TOKENS_REFRESH),
                             _ => None,
                         };
                         if let Some(method) = forwarded {
@@ -436,6 +471,11 @@ impl Client {
         self.notify_raw(N::METHOD, params);
     }
 
+    /// Answers request `id` of the server (see [`Event::Request`]).
+    pub fn respond(&self, id: &Value, result: Value) {
+        let _ = self.inner.out.send(jsonrpc::response(id, &Ok(result)));
+    }
+
     /// Asks the server to drop request `id`; its answer, if any, is ignored.
     pub fn cancel(&self, id: i64) {
         self.inner.forget(id);
@@ -527,30 +567,33 @@ async fn wait(mut child: Child) -> String {
     }
 }
 
-/// Answers a request from the server. We declare no capability that needs
+/// Answers a request from the server that does not concern the documents.
+/// We declare no capability that needs
 /// more than this; an unanswered request could block the server.
 fn answer(
     method: &str,
     params: &Value,
     folders: &[WorkspaceFolder],
+    settings: &SharedSettings,
 ) -> Result<Value, ResponseError> {
     match method {
         #[cfg(test)]
         "test/panic" => panic!("prova"),
-        // One (null = default) setting per item asked.
+        // One setting per item asked, null (the default) if we have none.
         "workspace/configuration" => {
-            let n = params
-                .get("items")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            Ok(Value::Array(vec![Value::Null; n]))
+            let items = params["items"].as_array().into_iter().flatten();
+            let settings = settings.read().map(|s| s.clone()).unwrap_or_default();
+            Ok(items
+                .map(|item| servers::section(&settings, item["section"].as_str()))
+                .collect())
         }
         "window/workDoneProgress/create"
+        | INLAY_HINT_REFRESH
+        | SEMANTIC_TOKENS_REFRESH
         | "client/registerCapability"
         | "client/unregisterCapability"
         | "window/showMessageRequest" => Ok(Value::Null),
         "workspace/workspaceFolders" => Ok(serde_json::to_value(folders).unwrap_or(Value::Null)),
-        "workspace/applyEdit" => Ok(json!({ "applied": false })),
         _ => Err(ResponseError {
             code: METHOD_NOT_FOUND,
             message: format!("metodo non supportato: {method}"),
@@ -621,6 +664,10 @@ pub(crate) mod tests {
                 process: 1,
                 name: "finto".into(),
                 folders: Vec::new(),
+                settings: Arc::new(RwLock::new(Map::from_iter([(
+                    "rust-analyzer".to_owned(),
+                    json!({ "check": { "command": "clippy" } }),
+                )]))),
                 events,
                 log: None,
                 rt: Handle::current(),
@@ -676,7 +723,7 @@ pub(crate) mod tests {
             .send(ask(
                 1,
                 "workspace/configuration",
-                json!({ "items": [{ "section": "rust-analyzer" }, {}] }),
+                json!({ "items": [{ "section": "rust-analyzer.check" }, { "section": "x" }] }),
             ))
             .await;
         server
@@ -701,7 +748,10 @@ pub(crate) mod tests {
                 other => panic!("{other:?}"),
             }
         }
-        assert_eq!(answers[0], (json!(1), Ok(json!([null, null]))));
+        assert_eq!(
+            answers[0],
+            (json!(1), Ok(json!([{ "command": "clippy" }, null])))
+        );
         assert_eq!(answers[1], (json!(2), Ok(Value::Null)));
         assert_eq!(answers[2], (json!(3), Ok(Value::Null)));
         assert!(matches!(&answers[3].1, Err(e) if e.code == METHOD_NOT_FOUND));
@@ -729,6 +779,24 @@ pub(crate) mod tests {
         // A late answer is ignored; the future fails.
         server.reply(req_id, json!("tardi")).await;
         assert_eq!(result.await, Err(Error::ServerGone));
+    }
+
+    #[tokio::test]
+    async fn refreshes_are_announced() {
+        let (_client, mut server, mut events) = pair();
+        for refresh in [INLAY_HINT_REFRESH, SEMANTIC_TOKENS_REFRESH] {
+            let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": refresh });
+            server.send(ask).await;
+            assert!(matches!(
+                server.recv().await,
+                Incoming::Response {
+                    result: Ok(Value::Null),
+                    ..
+                }
+            ));
+            let event = events.recv().await.unwrap().event;
+            assert!(matches!(event, Event::Notification { method, .. } if method == refresh));
+        }
     }
 
     #[tokio::test]

@@ -25,9 +25,16 @@ pub enum Key {
     FontSize,
     LineHeight,
     InlineDiagnostics,
+    InlayHints,
+    Blame,
+    SemanticTokens,
     TabSize,
     InsertSpaces,
     DetectIndentation,
+    AutoClose,
+    PasteIndent,
+    FixOnSave,
+    ImportsOnSave,
     FormatOnSave,
     Ignored,
     Shell,
@@ -37,15 +44,22 @@ pub enum Key {
 }
 
 impl Key {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 20] = [
         Self::FontFamily,
         Self::FontSize,
         Self::LineHeight,
         Self::InlineDiagnostics,
+        Self::InlayHints,
+        Self::Blame,
+        Self::SemanticTokens,
         Self::TabSize,
         Self::InsertSpaces,
         Self::DetectIndentation,
+        Self::AutoClose,
+        Self::PasteIndent,
         Self::FormatOnSave,
+        Self::FixOnSave,
+        Self::ImportsOnSave,
         Self::Ignored,
         Self::Shell,
         Self::Scrollback,
@@ -60,10 +74,17 @@ impl Key {
             Self::FontSize => ("editor", "font_size"),
             Self::LineHeight => ("editor", "line_height"),
             Self::InlineDiagnostics => ("editor", "inline_diagnostics"),
+            Self::InlayHints => ("editor", "inlay_hints"),
+            Self::Blame => ("editor", "blame"),
+            Self::SemanticTokens => ("editor", "semantic_tokens"),
             Self::TabSize => ("editor", "tab_size"),
             Self::InsertSpaces => ("editor", "insert_spaces"),
             Self::DetectIndentation => ("editor", "detect_indentation"),
+            Self::AutoClose => ("editor", "auto_close_brackets"),
+            Self::PasteIndent => ("editor", "indent_on_paste"),
             Self::FormatOnSave => ("editor", "format_on_save"),
+            Self::FixOnSave => ("editor", "fix_on_save"),
+            Self::ImportsOnSave => ("editor", "organize_imports_on_save"),
             Self::Ignored => ("files", "ignored"),
             Self::Shell => ("terminal", "shell"),
             Self::Scrollback => ("terminal", "scrollback"),
@@ -78,10 +99,17 @@ impl Key {
             Self::FontSize => "Dimensione del font",
             Self::LineHeight => "Altezza della riga",
             Self::InlineDiagnostics => "Messaggi a fine riga",
+            Self::InlayHints => "Suggerimenti nel codice",
+            Self::Blame => "Autore della riga",
+            Self::SemanticTokens => "Colori dal server",
             Self::TabSize => "Larghezza del rientro",
             Self::InsertSpaces => "Rientro con",
             Self::DetectIndentation => "Rientro dal testo",
+            Self::AutoClose => "Parentesi a coppie",
+            Self::PasteIndent => "Rientro di ciò che si incolla",
             Self::FormatOnSave => "Formatta al salvataggio",
+            Self::FixOnSave => "Correggi al salvataggio",
+            Self::ImportsOnSave => "Import al salvataggio",
             Self::Ignored => "File ignorati",
             Self::Shell => "Shell",
             Self::Scrollback => "Cronologia",
@@ -96,10 +124,17 @@ impl Key {
             Self::FontSize => "In punti, da 6 a 72",
             Self::LineHeight => "In pixel; vuoto: in proporzione al font",
             Self::InlineDiagnostics => "Errori e avvisi accanto alla loro riga",
+            Self::InlayHints => "Tipi e nomi dei parametri, se il server li dà",
+            Self::Blame => "Chi l'ha cambiata per ultimo, nella barra di stato",
+            Self::SemanticTokens => "I nomi colorati secondo quello che sono per il server",
             Self::TabSize => "Colonne per livello, se il file non dice altro",
             Self::InsertSpaces => "Cosa inserisce Tab",
             Self::DetectIndentation => "Il rientro già usato nel file vince",
-            Self::FormatOnSave => "Predefinito: solo Rust",
+            Self::AutoClose => "Aprendo una parentesi o le virgolette si scrive anche la chiusura",
+            Self::PasteIndent => "Le righe prendono quello del punto in cui finiscono",
+            Self::FormatOnSave => "Per tutti i linguaggi, o solo per quelli accesi qui sotto",
+            Self::FixOnSave => "Le correzioni di cui il server è sicuro",
+            Self::ImportsOnSave => "In ordine e senza quelli non usati, se il server lo sa fare",
             Self::Ignored => "Quelli di .gitignore, nell'albero dei file",
             Self::Shell => "Programma del terminale; vuoto: quella di sistema",
             Self::Scrollback => "Righe del terminale che si possono rileggere",
@@ -167,7 +202,14 @@ impl Key {
         };
         Some(match self {
             Self::InlineDiagnostics => yes_no(e.inline_diagnostics),
+            Self::InlayHints => yes_no(e.inlay_hints),
+            Self::Blame => yes_no(e.blame),
+            Self::SemanticTokens => yes_no(e.semantic_tokens),
             Self::DetectIndentation => yes_no(e.detect_indentation),
+            Self::AutoClose => yes_no(e.auto_close_brackets),
+            Self::PasteIndent => yes_no(e.indent_on_paste),
+            Self::FixOnSave => yes_no(e.fix_on_save),
+            Self::ImportsOnSave => yes_no(e.organize_imports_on_save),
             Self::LspMessages => yes_no(config.log.lsp_messages),
             Self::InsertSpaces => vec![
                 ("Spazi", Some(true.into()), e.insert_spaces),
@@ -214,6 +256,9 @@ const SECTIONS: [(&str, &[Key]); 5] = [
             Key::FontSize,
             Key::LineHeight,
             Key::InlineDiagnostics,
+            Key::InlayHints,
+            Key::Blame,
+            Key::SemanticTokens,
         ],
     ),
     (
@@ -222,7 +267,11 @@ const SECTIONS: [(&str, &[Key]); 5] = [
             Key::TabSize,
             Key::InsertSpaces,
             Key::DetectIndentation,
+            Key::AutoClose,
+            Key::PasteIndent,
             Key::FormatOnSave,
+            Key::FixOnSave,
+            Key::ImportsOnSave,
         ],
     ),
     ("File", &[Key::Ignored]),
@@ -242,6 +291,8 @@ pub enum Msg {
     Scope(Scope),
     /// A choice: the value to write (`None`: remove the key).
     Set(Key, Option<Value>),
+    /// Formats this language on save, or not.
+    Language(&'static str, bool),
     Draft(Key, String),
     /// Enter in a field.
     Submit(Key),
@@ -320,6 +371,61 @@ pub(crate) fn set_key(text: &str, key: Key, value: Option<Value>) -> Result<Stri
     Ok(doc.to_string())
 }
 
+/// `text` with `format_on_save` of `language` set to `value`, or removed.
+fn set_language(text: &str, language: &str, value: Option<bool>) -> Result<String, String> {
+    const KEY: &str = "format_on_save";
+    let mut doc: DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    // As `Config::language` reads it.
+    let plain = |s: &str| s.to_ascii_lowercase().replace('#', "sharp");
+    let known = doc.get("languages").and_then(|t| t.as_table_like());
+    let known = known.and_then(|t| {
+        let mut names = t.iter().map(|(name, _)| name.to_owned());
+        names.find(|name| plain(name) == plain(language))
+    });
+    let Some(value) = value else {
+        if let Some(name) = known
+            && let Some(t) = doc["languages"][&name].as_table_like_mut()
+        {
+            t.remove(KEY);
+        }
+        return Ok(doc.to_string());
+    };
+    if doc.get("languages").is_none() {
+        let mut table = toml_edit::Table::new();
+        table.set_implicit(true);
+        doc["languages"] = toml_edit::Item::Table(table);
+    }
+    let name = known.unwrap_or_else(|| plain(language));
+    let Some(languages) = doc["languages"].as_table_like_mut() else {
+        return Err("[languages] non è una tabella".into());
+    };
+    if !languages.contains_key(&name) {
+        languages.insert(&name, toml_edit::table());
+    }
+    let table = languages.get_mut(&name).and_then(|t| t.as_table_like_mut());
+    let Some(table) = table else {
+        return Err(format!("[languages.{name}] non è una tabella"));
+    };
+    table.insert(KEY, toml_edit::value(value));
+    Ok(doc.to_string())
+}
+
+/// The languages with a server.
+fn languages() -> Vec<&'static str> {
+    let mut names = Vec::new();
+    for server in editor_lsp::servers::defaults() {
+        for (language, _) in &server.languages {
+            let known = editor_syntax::language::by_name(language);
+            if let Some(name) = known.map(|l| l.name)
+                && !names.contains(&name)
+            {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
 impl SettingsUi {
     fn new(pane: PaneId, root: Option<&Path>) -> Self {
         let mut this = Self {
@@ -365,6 +471,7 @@ impl App {
         {
             return iced::widget::operation::focus(crate::widget::EDITOR_ID);
         }
+        self.close_popups();
         self.settings_ui = Some(SettingsUi::new(self.ws.pane(), self.ws.root()));
         Task::none()
     }
@@ -407,6 +514,24 @@ impl App {
                 }
             }
             Msg::Set(key, value) => self.write_setting(key, value),
+            Msg::Language(name, on) => {
+                // The global file, under the project's.
+                let below = (view.scope == Scope::Project)
+                    .then(|| read(editor_config::global_file().as_deref()))
+                    .flatten();
+                self.write_file(Key::FormatOnSave, |text| {
+                    let bare = set_language(text, name, None)?;
+                    let file = (PathBuf::new(), bare.clone());
+                    let sources: Vec<_> = below.into_iter().chain([file]).collect();
+                    let config = editor_config::from_sources(&sources).config;
+                    // Written only if it is not so already.
+                    if config.format_on_save(name) == on {
+                        Ok(bare)
+                    } else {
+                        set_language(&bare, name, Some(on))
+                    }
+                });
+            }
             Msg::Reset(key) => self.write_setting(key, None),
             Msg::OpenFile => {
                 let project = view.scope == Scope::Project;
@@ -421,6 +546,11 @@ impl App {
     /// Writes `key` in the file of the view's scope, if the result is valid;
     /// then the configuration is loaded again.
     fn write_setting(&mut self, key: Key, value: Option<Value>) {
+        self.write_file(key, |text| set_key(text, key, value));
+    }
+
+    /// The same with any `change` of the text; an error is shown under `key`.
+    fn write_file(&mut self, key: Key, change: impl FnOnce(&str) -> Result<String, String>) {
         let root = self.ws.root().map(Path::to_path_buf);
         let Some(view) = &mut self.settings_ui else {
             return;
@@ -436,7 +566,7 @@ impl App {
                 }
                 Err(e) => return Err(e.to_string()),
             };
-            let text = set_key(&text, key, value)?;
+            let text = change(&text)?;
             let loaded = editor_config::from_sources(&[(path.clone(), text.clone())]);
             if let Some(e) = loaded.errors.first() {
                 return Err(e.message.clone());
@@ -525,6 +655,9 @@ impl App {
             list = list.push(section_title(title, theme));
             for &key in keys {
                 list = list.push(self.setting_row(view, key));
+                if key == Key::FormatOnSave {
+                    list = list.push(self.language_row(view));
+                }
             }
         }
         list = list.push(space().height(2.0 * GRID));
@@ -547,6 +680,25 @@ impl App {
                 .style(move |_| container::background(bg)),
         )
         .map(Message::SettingsUi)
+    }
+
+    /// The languages formatted on save, to turn on and off one by one.
+    fn language_row<'a>(&'a self, view: &'a SettingsUi) -> Element<'a, Msg> {
+        let pills = languages().into_iter().map(|name| {
+            let on = view.shown.format_on_save(name);
+            let tone = if on {
+                PillTone::Accent
+            } else {
+                PillTone::Normal
+            };
+            let press = Some(Msg::Language(name, !on));
+            ui::pill(ui::small(name), tone, press, &self.theme)
+        });
+        row(pills)
+            .spacing(1.5 * GRID)
+            .wrap()
+            .vertical_spacing(1.5 * GRID)
+            .into()
     }
 
     fn setting_row<'a>(&'a self, view: &'a SettingsUi, key: Key) -> Element<'a, Msg> {
@@ -634,6 +786,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn languages_are_formatted_one_by_one() {
+        let format = |text: &str, name: &str| {
+            let loaded = editor_config::from_sources(&[(PathBuf::from("x"), text.to_owned())]);
+            assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+            loaded.config.format_on_save(name)
+        };
+        let text = set_language(crate::settings::EXAMPLE, "C#", Some(true)).unwrap();
+        assert!(text.contains("[languages.csharp]"), "{text}");
+        assert!(format(&text, "C#") && !format(&text, "Python"));
+        // The name as the user wrote it, and what is beside it.
+        let mine = "[languages.\"C#\"]\ntab_size = 2 # due\n";
+        let text = set_language(mine, "C#", Some(true)).unwrap();
+        assert!(format(&text, "C#") && text.contains("tab_size = 2 # due"));
+        assert_eq!(set_language(&text, "C#", None).unwrap(), mine);
+        assert_eq!(set_language("", "Rust", None).unwrap(), "");
+        assert!(languages().contains(&"TypeScript"));
+    }
+
+    #[test]
     fn a_key_is_written_and_removed_keeping_the_rest() {
         let text = "# mio\ntheme = \"Chiaro\"\n\n[editor]\n# commento\ntab_size = 2\n";
         let text = set_key(text, Key::FontSize, Some(15.0.into())).unwrap();
@@ -713,6 +884,31 @@ mod tests {
         assert!(ui.app.settings_ui.is_none());
         ui.type_text("x");
         assert_eq!(ui.app.doc().rope().to_string(), "xtesto\n");
+    }
+
+    #[test]
+    fn the_popups_of_the_editor_close_under_what_opens_with_the_mouse() {
+        use crate::{Cmd, Message, menu, status_bar, ui_test};
+        let dir = ui_test::TempDir::new("popup-sotto");
+        let mut ws = editor_core::Workspace::new(&dir.0);
+        ws.open(dir.write("a.txt", "s\n")).unwrap();
+        let mut ui = ui_test::Ui::new(ws);
+        ui.app.execute(editor_core::Command::SetCursor {
+            pos: 1,
+            extend: false,
+        });
+        for opens in [
+            Message::OpenMenu(menu::Which::App),
+            Message::Menu(menu::Msg::Pick(Cmd::Settings)),
+            Message::Status(status_bar::Msg::Run(Cmd::Omnibar)),
+        ] {
+            crate::completion::tests::open(&mut ui.app, 0);
+            ui.send(Message::Fs(Vec::new()));
+            assert!(ui.app.completion.is_some());
+            ui.send(opens.clone());
+            assert!(ui.app.completion.is_none(), "{opens:?}");
+        }
+        assert!(ui.app.settings_ui.is_some() && ui.app.omnibar.is_some());
     }
 
     #[test]

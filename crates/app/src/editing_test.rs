@@ -1,0 +1,185 @@
+//! Editing di base dalla tastiera e dal mouse, fino al documento.
+
+use std::path::PathBuf;
+
+use editor_core::Workspace;
+use iced::keyboard::{Modifiers, key::Named};
+
+use crate::Message;
+use crate::modal::Modal;
+use crate::ui_test::{MOD, TempDir, Ui};
+
+const NONE: Modifiers = Modifiers::empty();
+
+fn open(test: &str, text: &str) -> (TempDir, PathBuf, Ui) {
+    let dir = TempDir::new(test);
+    let path = dir.write("a.toml", text);
+    let mut ws = Workspace::new(&dir.0);
+    ws.open(&path).unwrap();
+    (dir, path, Ui::new(ws))
+}
+
+fn text(ui: &Ui) -> String {
+    ui.app.doc().rope().to_string()
+}
+
+fn selected(ui: &Ui) -> String {
+    ui.app.doc().copy_text(ui.app.ws.pane()).unwrap_or_default()
+}
+
+#[test]
+fn typing_knows_the_language() {
+    let (_dir, _path, mut ui) = open("typing", "");
+    ui.type_text("a = [");
+    assert_eq!(text(&ui), "a = []");
+    ui.key(Named::Enter, NONE);
+    ui.type_text("\"x\"");
+    assert_eq!(text(&ui), "a = [\n    \"x\"\n]");
+    ui.chord("/", MOD);
+    assert_eq!(text(&ui), "a = [\n    # \"x\"\n]");
+    ui.chord("7", MOD | Modifiers::SHIFT);
+    ui.key(Named::Tab, Modifiers::SHIFT);
+    assert_eq!(text(&ui), "a = [\n\"x\"\n]");
+    ui.key(Named::ArrowUp, Modifiers::ALT);
+    assert_eq!(text(&ui), "\"x\"\na = [\n]");
+    ui.key(Named::ArrowDown, Modifiers::ALT | Modifiers::SHIFT);
+    assert_eq!(text(&ui), "\"x\"\n\"x\"\na = [\n]");
+    ui.chord("a", MOD);
+    ui.key(Named::Backspace, NONE);
+    assert_eq!(text(&ui), "");
+}
+
+#[test]
+fn a_page_is_edited_in_the_language_of_the_place() {
+    let dir = TempDir::new("page");
+    // Not the real server.
+    let config = "[languages.html]\nlsp = { command = \"nessun-server\" }\n";
+    dir.write(".krustycode/config.toml", config);
+    let page = "\n<script>\n  f()\n</script>\n<style>\n  a {}\n</style>\n";
+    let mut ws = Workspace::new(&dir.0);
+    ws.open(dir.write("a.html", page)).unwrap();
+    let mut ui = Ui::new(ws);
+    ui.app.load_settings();
+    ui.frame();
+    ui.type_text("<b>x");
+    ui.chord("/", MOD);
+    let line = |ui: &Ui, i: usize| text(ui).lines().nth(i).unwrap().to_owned();
+    assert_eq!(line(&ui, 0), "<!-- <b>x</b> -->");
+    ui.key(Named::ArrowDown, NONE);
+    ui.key(Named::ArrowDown, NONE);
+    ui.chord("/", MOD);
+    assert_eq!(line(&ui, 2), "  // f()");
+    // In a script `<b>` is not a tag.
+    ui.key(Named::End, NONE);
+    ui.type_text("<b>");
+    assert_eq!(line(&ui, 2), "  // f()<b>");
+    for _ in 0..3 {
+        ui.key(Named::ArrowDown, NONE);
+    }
+    ui.chord("/", MOD);
+    assert_eq!(line(&ui, 5), "  /* a {} */");
+}
+
+#[test]
+fn pairs_can_be_turned_off() {
+    let dir = TempDir::new("pairs-off");
+    dir.write(
+        ".krustycode/config.toml",
+        "[editor]\nauto_close_brackets = false\n",
+    );
+    let mut ws = Workspace::new(&dir.0);
+    ws.open(dir.write("a.toml", "")).unwrap();
+    let mut ui = Ui::new(ws);
+    ui.app.load_settings();
+    ui.frame();
+    ui.type_text("a[");
+    assert_eq!(text(&ui), "a[");
+}
+
+#[test]
+fn double_and_triple_click() {
+    let (_dir, _path, mut ui) = open("clicks", "foo_bar baz\nuno due\n");
+    let (x, y, line) = ui.mark_position();
+    let (x, y) = (x + 30.0, y + line / 2.0);
+    ui.click(x, y);
+    assert_eq!(selected(&ui), "");
+    ui.move_to(x, y);
+    ui.press();
+    assert_eq!(selected(&ui), "foo_bar");
+    // Dragging goes on by words.
+    ui.move_to(x, y + line);
+    assert_eq!(selected(&ui), "foo_bar baz\nuno");
+    ui.move_to(x, y);
+    ui.release();
+    ui.press();
+    ui.release();
+    assert_eq!(selected(&ui), "foo_bar baz\n");
+    // A click elsewhere starts again.
+    ui.click(x, y + line);
+    assert_eq!(selected(&ui), "");
+}
+
+#[test]
+fn select_all_does_not_scroll() {
+    let (_dir, _path, mut ui) = open("select-all", &"riga\n".repeat(500));
+    let scroll = |ui: &Ui| {
+        let app = &ui.app;
+        app.session.scrolls.get(app.ws.pane(), app.ws.active_id())
+    };
+    ui.frame();
+    let before = scroll(&ui);
+    ui.chord("a", MOD);
+    ui.frame();
+    assert_eq!(selected(&ui).lines().count(), 500);
+    assert_eq!(scroll(&ui), before);
+    // Moving follows the cursor again.
+    ui.key(Named::ArrowRight, NONE);
+    ui.frame();
+    assert_ne!(scroll(&ui), before);
+}
+
+#[test]
+fn save_as() {
+    let (dir, path, mut ui) = open("save-as", "a = 1\n");
+    let other = dir.write("b.toml", "b = 1\n");
+    ui.app.ws.open(&other).unwrap();
+    let id = ui.app.ws.open(&path).unwrap();
+    ui.frame();
+    let pick = |path: &PathBuf| Message::SavePicked {
+        id,
+        path: Some(path.clone()),
+        closing: false,
+    };
+    // Not over a file open in another tab.
+    ui.send(pick(&other));
+    assert!(matches!(ui.app.modal, Some(Modal::Error { .. })));
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "b = 1\n");
+    ui.key(Named::Enter, NONE);
+    let new = dir.0.join("c.toml");
+    ui.send(pick(&new));
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), "a = 1\n");
+    assert_eq!(ui.app.doc().buffer().path(), Some(new.as_path()));
+    assert!(path.exists());
+}
+
+#[test]
+fn jsx_tags_are_closed_among_code() {
+    let dir = TempDir::new("jsx");
+    // Not the real server.
+    let config = "[languages.javascript]\nlsp = { command = \"nessun-server\" }\n";
+    dir.write(".krustycode/config.toml", config);
+    let mut ws = Workspace::new(&dir.0);
+    ws.open(dir.write("a.js", "")).unwrap();
+    let mut ui = Ui::new(ws);
+    ui.app.load_settings();
+    ui.frame();
+    ui.type_text("x = <A b={() => 1}>c");
+    assert_eq!(text(&ui), "x = <A b={() => 1}>c</A>");
+    ui.key(Named::End, NONE);
+    ui.key(Named::Enter, NONE);
+    ui.type_text("y = '<b>");
+    assert_eq!(text(&ui).lines().last(), Some("y = '<b>'"));
+    ui.key(Named::End, NONE);
+    ui.type_text(" // <b>");
+    assert_eq!(text(&ui).lines().last(), Some("y = '<b>' // <b>"));
+}

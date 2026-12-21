@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use editor_core::PaneId;
 use editor_core::ropey::Rope;
-use editor_git::{Hunk, Oid};
+use editor_git::{CommitFile, Hunk, Oid};
 use editor_syntax::{Syntax, language};
 use iced::widget::{operation, row, space};
 use iced::{Element, Length, Task};
@@ -24,6 +24,8 @@ pub struct Past {
     key: Key,
     parent: Option<Oid>,
     path: PathBuf,
+    /// The line to start from, in the commit.
+    line: Option<usize>,
     diff: State,
 }
 
@@ -70,16 +72,25 @@ fn highlighted(text: &str, path: &Path) -> (Rope, Highlighted) {
 impl App {
     /// A file of a commit, over the editor of the active pane.
     pub(super) fn open_past(&mut self, commit: Oid, index: usize) -> Task<Message> {
-        let Some(root) = self.ws.root().map(Path::to_path_buf) else {
-            return Task::none();
-        };
         let Some(files) = self.git.history.files(commit) else {
             return Task::none();
         };
         let Some(file) = files.files.get(index).cloned() else {
             return Task::none();
         };
-        let parent = files.parent;
+        self.show_past((commit, index), files.parent, file, None)
+    }
+
+    pub(super) fn show_past(
+        &mut self,
+        (commit, index): Key,
+        parent: Option<Oid>,
+        file: CommitFile,
+        line: Option<usize>,
+    ) -> Task<Message> {
+        let Some(root) = self.ws.root().map(Path::to_path_buf) else {
+            return Task::none();
+        };
         self.git.centered += 1;
         self.git.compare = Some(Compare {
             pane: self.ws.pane(),
@@ -92,6 +103,7 @@ impl App {
                 key: (commit, index),
                 parent,
                 path: file.path.clone(),
+                line,
                 diff: State::Reading,
             }),
         });
@@ -111,10 +123,15 @@ impl App {
     }
 
     pub(super) fn past_read(&mut self, key: Key, diff: Option<PastDiff>) {
-        let compare = self.git.compare.as_mut();
-        if let Some(past) = compare.and_then(|c| c.past.as_mut())
+        if let Some(compare) = self.git.compare.as_mut()
+            && let Some(past) = compare.past.as_mut()
             && past.key == key
         {
+            if let Some((diff, line)) = diff.as_ref().zip(past.line) {
+                let at = diff.hunks.iter().position(|h| h.new.contains(&line));
+                compare.at = at.unwrap_or(0);
+                self.git.centered += 1;
+            }
             past.diff = diff.map_or(State::Nothing, State::Ready);
         }
     }

@@ -95,6 +95,8 @@ impl OutlineJob {
                 match names[capture.index as usize] {
                     "name" => name = Some(range),
                     "trait" => interface = Some(range),
+                    // `_x`: only for a predicate.
+                    kind if kind.starts_with('_') => {}
                     kind => whole = SymbolKind::by_capture(kind).map(|k| (k, range)),
                 }
             }
@@ -191,6 +193,38 @@ pub const C_SHARP: &str = r"
 (local_function_statement name: (_) @name) @function
 ";
 
+/// The elements with an id, and the headings.
+pub const HTML: &str = r#"
+((element (start_tag (attribute (attribute_name) @_attribute
+    [(attribute_value) @name (quoted_attribute_value (attribute_value) @name)]))) @object
+  (#eq? @_attribute "id"))
+((element (start_tag (tag_name) @_tag) . (text) @name) @section
+  (#match? @_tag "^[hH][1-6]$"))
+"#;
+
+pub const CSS: &str = r"
+(rule_set (selectors) @name) @section
+(keyframes_statement (keyframes_name) @name) @function
+(media_statement . (_) @name) @module
+";
+
+/// Besides those of CSS.
+pub const SCSS: &str = r"
+(mixin_statement name: (_) @name) @function
+(function_statement name: (_) @name) @function
+";
+
+/// The first two levels of keys.
+pub const YAML: &str = r"
+(document (block_node (block_mapping (block_mapping_pair key: (_) @name) @section)))
+(document (block_node (block_mapping (block_mapping_pair
+  value: (block_node (block_mapping (block_mapping_pair key: (_) @name) @section))))))
+";
+
+pub const SHELL: &str = r"
+(function_definition name: (_) @name) @function
+";
+
 /// Besides those of JavaScript.
 pub const TYPESCRIPT: &str = r"
 (abstract_class_declaration name: (_) @name) @struct
@@ -261,6 +295,41 @@ mod tests {
         assert_eq!(
             outline("TSX", "interface I {}\nenum E { A }\n"),
             ["Interface I", "Enum E"]
+        );
+        assert_eq!(
+            outline(
+                "HTML",
+                "<main id=\"app\"><h1>Uno due</h1><p class=\"x\">a</p></main>\n<br id=b>"
+            ),
+            ["Object app", "  Section Uno due", "Object b"]
+        );
+        let css = ".a > b, #c { d: e }\n@media (min-width: 1px) { p { q: r } }\n@keyframes k { from { a: b } }\n";
+        let expected = [
+            "Section .a > b, #c",
+            "Module (min-width: 1px)",
+            "  Section p",
+            "Function k",
+        ];
+        assert_eq!(outline("CSS", css), expected);
+        assert_eq!(
+            outline("SCSS", "@mixin m($a) { b: $a; }\n.x { .y { c: d; } }\n"),
+            ["Function m", "Section .x", "  Section .y"]
+        );
+        assert_eq!(
+            outline(
+                "YAML",
+                "name: ci\n\"on\": push\njobs:\n  build:\n    steps: 1\n"
+            ),
+            [
+                "Section name",
+                "Section on",
+                "Section jobs",
+                "  Section build"
+            ]
+        );
+        assert_eq!(
+            outline("Shell", "f() {\n  echo\n}\nfunction g { :; }\n"),
+            ["Function f", "Function g"]
         );
         let cs = "namespace N;\npublic class A {\n    public A() {}\n    int F(int x) => x;\n}\ninterface I {}\nenum E { X }\nrecord R(int X);\n";
         assert_eq!(

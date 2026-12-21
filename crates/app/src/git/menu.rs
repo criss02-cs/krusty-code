@@ -3,12 +3,12 @@
 //! annullare le modifiche, metterlo in staging, ignorarlo, mostrarlo nel
 //! sistema o nell'albero.
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use editor_core::{Buffer, Document};
-use editor_git::{Against, Status};
+use editor_git::{Against, Hunk, Status};
 use iced::widget::{Column, container, mouse_area, opaque};
 use iced::{Element, Length, Padding, Point, Task};
 
@@ -23,7 +23,18 @@ use crate::{App, Message};
 pub struct FileMenu {
     path: PathBuf,
     status: Status,
+    /// The row was among what is staged.
+    staged: bool,
     at: Point,
+}
+
+/// What git does to a file (or to some of its lines).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileOp {
+    Stage,
+    StageLines,
+    Unstage,
+    Discard,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +44,7 @@ pub enum Action {
     OpenHead,
     Discard,
     Stage,
+    Unstage,
     Ignore,
     RevealInSystem,
     RevealInTree,
@@ -46,6 +58,7 @@ impl Action {
             Self::OpenHead => "Apri il file (HEAD)",
             Self::Discard => "Scarta le modifiche",
             Self::Stage => "Metti in staging",
+            Self::Unstage => "Togli dallo staging",
             Self::Ignore => "Aggiungi a .gitignore",
             Self::RevealInSystem if cfg!(target_os = "macos") => "Mostra nel Finder",
             Self::RevealInSystem if cfg!(windows) => "Mostra in Esplora file",
@@ -55,7 +68,7 @@ impl Action {
     }
 
     /// The groups of the menu for a file in `status`.
-    fn groups(status: Status) -> Vec<Vec<Self>> {
+    fn groups(status: Status, staged: bool) -> Vec<Vec<Self>> {
         let deleted = status == Status::Deleted;
         // Not in the last commit: nothing to compare or to open from there.
         let new = matches!(status, Status::New | Status::Untracked);
@@ -69,7 +82,10 @@ impl Action {
         if !new {
             open.push(Self::OpenHead);
         }
-        let mut git = vec![Self::Discard, Self::Stage];
+        let mut git = vec![
+            Self::Discard,
+            if staged { Self::Unstage } else { Self::Stage },
+        ];
         if status == Status::Untracked {
             git.push(Self::Ignore);
         }
@@ -86,7 +102,10 @@ impl super::Git {
     pub fn menu_layer<'a>(&self, theme: &AppTheme) -> Option<Element<'a, Msg>> {
         let menu = self.menu.as_ref()?;
         let mut items = Column::new();
-        for (i, group) in Action::groups(menu.status).into_iter().enumerate() {
+        for (i, group) in Action::groups(menu.status, menu.staged)
+            .into_iter()
+            .enumerate()
+        {
             if i > 0 {
                 items = items.push(container(ui::divider(theme)).padding([GRID, 0.0]));
             }
@@ -105,10 +124,11 @@ impl super::Git {
 }
 
 impl App {
-    pub(super) fn git_menu(&mut self, path: PathBuf, status: Status) {
+    pub(super) fn git_menu(&mut self, path: PathBuf, status: Status, staged: bool) {
         self.git.menu = Some(FileMenu {
             path,
             status,
+            staged,
             at: crate::file_tree::cursor(),
         });
     }
@@ -136,7 +156,8 @@ impl App {
                 });
                 Task::none()
             }
-            Action::Stage => self.git_file_op(path, false),
+            Action::Stage => self.git_file_op(path, FileOp::Stage),
+            Action::Unstage => self.git_file_op(path, FileOp::Unstage),
             Action::Ignore => {
                 self.ignore(&path);
                 Task::none()
@@ -171,53 +192,115 @@ impl App {
         if untracked {
             return self.delete_file(&path);
         }
-        self.git_file_op(path, true)
+        self.git_file_op(path, FileOp::Discard)
     }
 
-    /// `git add` or the discard, in a thread.
-    fn git_file_op(&mut self, path: PathBuf, discard: bool) -> Task<Message> {
+    pub(super) fn git_file_op(&mut self, path: PathBuf, op: FileOp) -> Task<Message> {
+        let file = path.clone();
+        self.git_file_task(path, op, move |root, git_path| match op {
+            FileOp::Discard => editor_git::discard(root, &file, git_path),
+            FileOp::Unstage => editor_git::unstage(root, &file, git_path).map(|()| true),
+            FileOp::Stage | FileOp::StageLines => {
+                editor_git::stage(root, &file, git_path).map(|()| true)
+            }
+        })
+    }
+
+    /// Runs `f` in a thread: more files may be asked for in a row.
+    fn git_file_task(
+        &mut self,
+        path: PathBuf,
+        op: FileOp,
+        f: impl FnOnce(&Path, Option<&OsStr>) -> Result<bool, String> + Send + 'static,
+    ) -> Task<Message> {
         let Some(root) = self.ws.root().map(Path::to_path_buf) else {
             return Task::none();
         };
-        let git_path = self
-            .lsp
-            .manager()
-            .and_then(|m| m.path())
-            .map(OsString::from);
-        let done = path.clone();
+        let git_path = self.git_path();
         background(
-            move || {
-                let git_path = git_path.as_deref();
-                if discard {
-                    editor_git::discard(&root, &path, git_path)
-                } else {
-                    editor_git::stage(&root, &path, git_path).map(|()| true)
-                }
-            },
-            move |result| Msg::FileDone(done.clone(), discard, result),
+            move || f(&root, git_path.as_deref()),
+            move |result| Msg::FileDone(path.clone(), op, result),
         )
+    }
+
+    /// Everything in the index, or out of it.
+    pub(super) fn stage_everything(&mut self, stage: bool) -> Task<Message> {
+        let Some(root) = self.ws.root().map(Path::to_path_buf) else {
+            return Task::none();
+        };
+        let op = if stage {
+            FileOp::Stage
+        } else {
+            FileOp::Unstage
+        };
+        self.git_file_task(root, op, move |root, git_path| {
+            if stage {
+                editor_git::stage_all(root, git_path)?;
+            } else {
+                editor_git::unstage_all(root, git_path)?;
+            }
+            Ok(true)
+        })
+    }
+
+    /// The changes on the selected lines, or on that of the cursor.
+    pub(crate) fn stage_lines(&mut self) -> Task<Message> {
+        let (rope, range) = (self.doc().rope(), self.primary());
+        let first = rope.char_to_line(range.from());
+        let mut last = rope.char_to_line(range.to());
+        // Up to the start of a line: that one is not selected.
+        if last > first && rope.line_to_char(last) == range.to() {
+            last -= 1;
+        }
+        self.stage_changes(|hunk| editor_git::part(hunk, &(first..last + 1)))
+    }
+
+    /// Into the index what `pick` takes of each change of the document, as
+    /// it is in memory.
+    pub(super) fn stage_changes(&mut self, pick: impl Fn(&Hunk) -> Option<Hunk>) -> Task<Message> {
+        let Some((path, base, text, hunks)) = self
+            .git
+            .diff(self.ws.active_id(), Against::Index)
+            .filter(|d| d.revision == self.doc().revision())
+            .and_then(|d| Some((d.path.clone(), d.base.clone()?, d.text.clone(), &d.hunks)))
+        else {
+            self.notice = Some("git non conosce ancora il file: va messo in staging intero".into());
+            return Task::none();
+        };
+        let hunks: Vec<Hunk> = hunks.iter().filter_map(pick).collect();
+        if hunks.is_empty() {
+            self.notice = Some("Nessuna modifica da mettere in staging su queste righe".into());
+            return Task::none();
+        }
+        let file = path.clone();
+        self.git_file_task(path, FileOp::StageLines, move |_, git_path| {
+            let text = text.to_string();
+            editor_git::stage_hunks(&file, &base.text, &text, &hunks, git_path).map(|()| true)
+        })
     }
 
     pub(super) fn git_file_done(
         &mut self,
         path: PathBuf,
-        discard: bool,
+        op: FileOp,
         result: Option<Result<bool, String>>,
     ) -> Task<Message> {
         self.git.commits_changed();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         match result {
             // Out of the index; on disk it stays a file nobody tracks.
-            Some(Ok(false)) if discard => return self.delete_file(&path),
-            Some(Ok(_)) if discard => {
-                self.notice = Some(format!("«{name}» come nell'ultimo commit"))
-            }
-            Some(Ok(_)) => self.notice = Some(format!("«{name}» in staging")),
+            Some(Ok(false)) if op == FileOp::Discard => return self.delete_file(&path),
+            // The list says the rest.
+            Some(Ok(_)) => match op {
+                FileOp::Discard => self.notice = Some(format!("«{name}» come nell'ultimo commit")),
+                FileOp::StageLines => self.notice = Some(format!("«{name}»: righe in staging")),
+                FileOp::Stage | FileOp::Unstage => {}
+            },
             Some(Err(details)) => {
-                let title = if discard {
-                    "Modifiche non scartate"
-                } else {
-                    "Staging non riuscito"
+                let title = match op {
+                    FileOp::Discard => "Modifiche non scartate",
+                    FileOp::Unstage => "Non tolto dallo staging",
+                    FileOp::Stage | FileOp::StageLines => "Staging non riuscito",
                 };
                 self.show_modal(Modal::Error {
                     title: title.to_owned(),
@@ -307,7 +390,7 @@ mod tests {
     #[test]
     fn the_menu_has_what_the_file_allows() {
         let labels = |status| {
-            Action::groups(status)
+            Action::groups(status, false)
                 .concat()
                 .into_iter()
                 .map(Action::label)

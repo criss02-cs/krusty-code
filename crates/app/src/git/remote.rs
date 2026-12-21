@@ -1,17 +1,21 @@
-//! Commit, push e pull dalla vista GIT. Li fa il programma `git` in un thread
-//! (`editor_git::commit`/`push`/`pull`); stato e commit si rileggono quando
-//! arriva l'esito, e poi con il watcher.
+//! Commit, push, pull, fetch e modifiche messe da parte, dalla vista GIT. Li
+//! fa il programma `git` in un thread, uno alla volta; stato e commit si
+//! rileggono quando arriva l'esito, e poi con il watcher.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
-use iced::widget::{Id, column, container, row, space};
+use editor_core::DocId;
+use editor_git::Stash;
+use iced::widget::{Id, column, container, row};
 use iced::{Alignment, Element, Length, Task};
 
 use super::{Git, Msg, background};
 use crate::file_tree::{self, Mode};
 use crate::modal::Modal;
+use crate::omnibar::{Item, Target};
 use crate::theme::{AppTheme, color};
-use crate::ui::{self, GRID, Icon, Kind};
+use crate::ui::{self, GRID, Icon, Kind, PillTone};
 use crate::{App, Message};
 
 /// The field of the commit message.
@@ -22,6 +26,10 @@ pub enum Op {
     Commit,
     Push,
     Pull,
+    Fetch,
+    Stash,
+    Unstash,
+    Switch,
 }
 
 impl Op {
@@ -30,6 +38,9 @@ impl Op {
             Op::Commit => "Commit in corso…",
             Op::Push => "Push in corso…",
             Op::Pull => "Pull in corso…",
+            Op::Fetch => "Controllo…",
+            Op::Stash | Op::Unstash => "Stash in corso…",
+            Op::Switch => "Cambio…",
         }
     }
 
@@ -38,6 +49,10 @@ impl Op {
             Op::Commit => "Commit non riuscito",
             Op::Push => "Push non riuscito",
             Op::Pull => "Pull non riuscito",
+            Op::Fetch => "Remoto non raggiunto",
+            Op::Stash => "Modifiche non messe da parte",
+            Op::Unstash => "Modifiche non riprese",
+            Op::Switch => "Impossibile cambiare branch",
         }
     }
 }
@@ -50,39 +65,146 @@ impl Git {
         if idle {
             field = field.on_input(Msg::Message).on_submit(Msg::Run(Op::Commit));
         }
-        let can_commit = idle && !self.message.trim().is_empty() && !self.files().is_empty();
-        let commit = ui::action("Commit", Kind::Primary, theme)
+        let staged = self.staged().len();
+        let can_commit = idle
+            && !self.message.trim().is_empty()
+            && (self.amend.is_some() || self.change_count() > 0);
+        let commit = if self.amend.is_some() {
+            "Correggi"
+        } else {
+            "Commit"
+        };
+        let commit = ui::action(commit, Kind::Primary, theme)
             .padding([GRID, 3.0 * GRID])
             .on_press_maybe(can_commit.then_some(Msg::Run(Op::Commit)));
-        let remote = |icon, op, words| {
+        let muted = color(theme.ui.muted);
+        let (to_push, to_pull) = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.away)
+            .unwrap_or((0, 0));
+        let remote = |icon, op, count: usize, words: String| {
+            let button = ui::small_icon_button(icon, count > 0, theme)
+                .on_press_maybe(idle.then_some(Msg::Run(op)));
+            let count = (count > 0).then(|| ui::small(away(count)).color(muted));
+            let content = row![count, button].align_y(Alignment::Center);
             ui::tip(
-                ui::small_icon_button(icon, false, theme)
-                    .on_press_maybe(idle.then_some(Msg::Run(op))),
+                content,
                 words,
                 iced::widget::tooltip::Position::Bottom,
                 theme,
             )
         };
-        let state: Element<'_, Msg> = match self.busy {
-            Some(op) => ui::small(op.running()).color(color(theme.ui.muted)).into(),
-            None => space().into(),
+        let state = match (self.busy, staged) {
+            (Some(op), _) => op.running().to_owned(),
+            // What the button does.
+            (None, 0) if self.amend.is_some() => "nessun file".to_owned(),
+            (None, 0) => String::new(),
+            (None, n) => format!("{n} in staging"),
         };
         let buttons = row![
             commit,
-            state,
-            space().width(Length::Fill),
+            container(ui::small(state).color(muted))
+                .width(Length::Fill)
+                .clip(true),
+            remote(
+                Icon::Refresh,
+                Op::Fetch,
+                0,
+                "Fetch: controlla se il remoto ha commit nuovi".to_owned()
+            ),
             remote(
                 Icon::ArrowDown,
                 Op::Pull,
-                "Pull: prende i commit del remoto"
+                to_pull,
+                match to_pull {
+                    0 => "Pull: prende i commit del remoto".to_owned(),
+                    n => format!("Pull: commit da prendere {}", away(n)),
+                }
             ),
-            remote(Icon::ArrowUp, Op::Push, "Push: manda i commit al remoto"),
+            remote(
+                Icon::ArrowUp,
+                Op::Push,
+                to_push,
+                match to_push {
+                    0 => "Push: manda i commit al remoto".to_owned(),
+                    n => format!("Push: commit da mandare {}", away(n)),
+                }
+            ),
         ]
-        .spacing(2.0 * GRID)
+        .spacing(1.5 * GRID)
         .align_y(Alignment::Center);
-        container(column![field, buttons].spacing(2.0 * GRID))
+        let last = self.snapshot.as_ref().and_then(|s| s.last.as_ref());
+        let amend = last.map(|_| {
+            let tone = if self.amend.is_some() {
+                PillTone::Accent
+            } else {
+                PillTone::Normal
+            };
+            let press = idle.then_some(Msg::ToggleAmend);
+            let pill = ui::pill(ui::small("Correggi l'ultimo"), tone, press, theme);
+            let words = "Il commit sostituisce l'ultimo: messaggio e file in staging";
+            ui::tip(pill, words, iced::widget::tooltip::Position::Bottom, theme)
+        });
+        let stashes = self.snapshot.as_ref().map_or(0, |s| s.stashes);
+        let stashes = (stashes > 0).then(|| {
+            let words = ui::small(format!("Da parte: {stashes}"));
+            let press = idle.then_some(Msg::Stashes);
+            let pill = ui::pill(words, PillTone::Normal, press, theme);
+            let words = "Riprendi le modifiche messe da parte";
+            ui::tip(pill, words, iced::widget::tooltip::Position::Bottom, theme)
+        });
+        let published = self.amend.is_some()
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| matches!(s.away, Some((0, _))));
+        let warning = published.then(|| {
+            let words = "L'ultimo commit è già sul remoto: dopo averlo corretto il push verrà \
+                         rifiutato, a meno di forzarlo dal terminale.";
+            ui::small(words)
+                .wrapping(iced::widget::text::Wrapping::Word)
+                .color(color(theme.diagnostics.warning))
+        });
+        let more = row![amend, stashes].spacing(1.5 * GRID);
+        container(column![field, buttons, more, warning].spacing(2.0 * GRID))
             .padding([2.0 * GRID, 0.5 * GRID])
             .into()
+    }
+
+    /// The next commit replaces the last, or not any more. Its message is
+    /// there to be corrected, unless another one is being written.
+    pub(super) fn toggle_amend(&mut self) {
+        if let Some((_, message)) = self.amend.take() {
+            if self.message == message {
+                self.message.clear();
+            }
+            return;
+        }
+        let last = self.snapshot.as_ref().and_then(|s| s.last.clone());
+        if let Some((_, message)) = &last
+            && self.message.trim().is_empty()
+        {
+            self.message.clone_from(message);
+        }
+        self.amend = last;
+    }
+
+    /// The last commit is another one: not that to correct.
+    pub(super) fn check_amend(&mut self) {
+        let last = self.snapshot.as_ref().and_then(|s| s.last.as_ref());
+        if self.amend.is_some() && self.amend.as_ref() != last {
+            self.toggle_amend();
+        }
+    }
+}
+
+/// How many commits.
+fn away(count: usize) -> String {
+    if count < editor_git::MAX_AWAY {
+        count.to_string()
+    } else {
+        format!("{}+", editor_git::MAX_AWAY - 1)
     }
 }
 
@@ -101,37 +223,121 @@ impl App {
         Task::batch([shown, self.git_run(op)])
     }
 
+    /// "Correggi l'ultimo commit": the keyboard goes to its message.
+    pub(crate) fn amend_command(&mut self) -> Task<Message> {
+        if self.ws.root().is_none() {
+            return self.no_folder();
+        }
+        if self.git.amend.is_none() {
+            self.git.toggle_amend();
+        }
+        self.sidebar.visible = true;
+        let shown = self.tree_message(file_tree::Msg::Mode(Mode::Git));
+        Task::batch([shown, Task::done(Message::Git(Msg::FocusMessage))])
+    }
+
     pub(super) fn git_run(&mut self, op: Op) -> Task<Message> {
+        let message = self.git.message.clone();
+        let amend = self.git.amend.is_some();
+        self.git_task(
+            op,
+            move |root, path| match op {
+                Op::Commit => {
+                    let done = editor_git::commit(root, &message, amend, path)?;
+                    let what = match (amend, done.all) {
+                        (true, _) => "corretto l'ultimo",
+                        (false, true) => "tutte le modifiche",
+                        (false, false) => "i file in staging",
+                    };
+                    Ok(format!("Commit {}: {what}", done.id))
+                }
+                Op::Push => editor_git::push(root, path).map(|()| "Push fatto".to_owned()),
+                Op::Pull => editor_git::pull(root, path).map(|()| "Pull fatto".to_owned()),
+                Op::Fetch => {
+                    editor_git::fetch(root, path).map(|()| "Remoto controllato".to_owned())
+                }
+                // What was being written says what they are.
+                Op::Stash => editor_git::stash(root, if amend { "" } else { &message }, path)
+                    .map(|()| "Modifiche messe da parte".to_owned()),
+                // Not without saying which.
+                Op::Unstash | Op::Switch => Ok(String::new()),
+            },
+            move |result| Msg::Done(op, result),
+        )
+    }
+
+    /// Runs `f` in a thread, with the folder and the PATH for git, unless
+    /// another one is running.
+    pub(super) fn git_task(
+        &mut self,
+        op: Op,
+        f: impl FnOnce(&Path, Option<&OsStr>) -> Result<String, String> + Send + 'static,
+        done: impl Fn(Option<Result<String, String>>) -> Msg + Send + 'static,
+    ) -> Task<Message> {
         let Some(root) = self.ws.root().map(ToOwned::to_owned) else {
             return Task::none();
         };
-        if self.git.busy.is_some() {
+        if let Some(op) = self.git.busy {
+            self.notice = Some(op.running().to_owned());
             return Task::none();
         }
-        let path = self
-            .lsp
-            .manager()
-            .and_then(|m| m.path())
-            .map(OsString::from);
-        let message = self.git.message.clone();
         self.git.busy = Some(op);
+        let path = self.git_path();
+        background(move || f(&root, path.as_deref()), done)
+    }
+
+    /// The PATH of the login shell, if known.
+    pub(super) fn git_path(&self) -> Option<OsString> {
+        let path = self.lsp.manager().and_then(|m| m.path());
+        path.map(OsString::from)
+    }
+
+    /// Reads what was put aside; the list opens when it arrives.
+    pub(crate) fn open_stashes(&mut self) -> Task<Message> {
+        let Some(root) = self.ws.root().map(ToOwned::to_owned) else {
+            return self.no_folder();
+        };
+        let path = self.git_path();
         background(
-            move || {
-                let path = path.as_deref();
-                match op {
-                    Op::Commit => editor_git::commit(&root, &message, path).map(|done| {
-                        let what = if done.all {
-                            "tutte le modifiche"
-                        } else {
-                            "i file in staging"
-                        };
-                        format!("Commit {}: {what}", done.id)
-                    }),
-                    Op::Push => editor_git::push(&root, path).map(|()| "Push fatto".to_owned()),
-                    Op::Pull => editor_git::pull(&root, path).map(|()| "Pull fatto".to_owned()),
-                }
+            move || editor_git::stashes(&root, path.as_deref()),
+            Msg::StashList,
+        )
+    }
+
+    pub(super) fn stashes_read(
+        &mut self,
+        result: Option<Result<Vec<Stash>, String>>,
+    ) -> Task<Message> {
+        let stashes = match result {
+            Some(Ok(stashes)) if stashes.is_empty() => {
+                self.notice = Some("Non ci sono modifiche messe da parte".to_owned());
+                return Task::none();
+            }
+            Some(Ok(stashes)) => stashes,
+            Some(Err(details)) => {
+                self.show_modal(Modal::Error {
+                    title: "Impossibile leggere le modifiche messe da parte".to_owned(),
+                    details,
+                });
+                return Task::none();
+            }
+            None => return Task::none(),
+        };
+        let items = stashes.into_iter().map(|stash| Item {
+            title: stash.message.clone(),
+            detail: stash.date.clone(),
+            target: Target::Stash(stash),
+        });
+        self.open_locations("Modifiche da riprendere…".to_owned(), items.collect())
+    }
+
+    pub(crate) fn unstash(&mut self, stash: Stash) -> Task<Message> {
+        self.git_task(
+            Op::Unstash,
+            move |root, path| {
+                editor_git::unstash(root, &stash, path).map(|()| "Modifiche riprese".to_owned())
             },
-            move |result| Msg::Done(op, result),
+            |result| Msg::Done(Op::Unstash, result),
         )
     }
 
@@ -140,13 +346,22 @@ impl App {
         self.git.commits_changed();
         match result {
             Some(Ok(mut words)) => {
+                let unsaved = self.unsaved_in_folder().len();
                 if op == Op::Commit {
                     self.git.message.clear();
-                    let unsaved = self.unsaved_in_folder();
+                    self.git.amend = None;
                     if unsaved > 0 {
                         words.push_str(&format!(
                             " ({unsaved} file con modifiche non salvate: è entrato il testo sul disco)"
                         ));
+                    }
+                }
+                if op == Op::Stash {
+                    if self.git.amend.is_none() {
+                        self.git.message.clear();
+                    }
+                    if unsaved > 0 {
+                        words.push_str(&format!(" (non quelle di {unsaved} file non salvati)"));
                     }
                 }
                 self.notice = Some(words);
@@ -161,16 +376,16 @@ impl App {
     }
 
     /// Open documents of the folder with changes not saved.
-    fn unsaved_in_folder(&self) -> usize {
+    pub(super) fn unsaved_in_folder(&self) -> Vec<DocId> {
         let Some(root) = self.ws.root() else {
-            return 0;
+            return Vec::new();
         };
-        self.ws
-            .modified()
-            .into_iter()
-            .filter_map(|id| self.ws.get(id))
-            .filter(|d| d.buffer().path().is_some_and(|p| p.starts_with(root)))
-            .count()
+        let mut ids = self.ws.modified();
+        ids.retain(|id| {
+            let path = self.ws.get(*id).and_then(|d| d.buffer().path());
+            path.is_some_and(|p| p.starts_with(root))
+        });
+        ids
     }
 }
 
@@ -258,6 +473,77 @@ mod tests {
         ui.send(run(Cmd::GitPush));
         ui.wait("errore", |app| {
             matches!(app.modal, Some(Modal::Error { .. }))
+        });
+    }
+
+    #[test]
+    fn the_last_commit_is_corrected_and_changes_put_aside() {
+        let dir = TempDir::new("git-amend");
+        let root = dir.0.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        repo(&root);
+        std::fs::write(root.join("a.txt"), "uno\n").unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "primmo"]);
+        let bare = dir.0.join("remoto.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+        git(&root, &["remote", "add", "origin", "../remoto.git"]);
+        git(&root, &["push", "-q", "-u", "origin", "main"]);
+
+        let mut ui = Ui::new(Workspace::new(&root));
+        let away = |app: &App| app.git.snapshot.as_ref().and_then(|s| s.away);
+        ui.wait("stato", |app| away(app) == Some((0, 0)));
+        let run = |cmd| Message::Status(crate::status_bar::Msg::Run(cmd));
+        ui.send(run(Cmd::GitAmend));
+        ui.settle();
+        // Its message, to correct.
+        assert_eq!(ui.app.git.message, "primmo");
+        ui.frame();
+        ui.shot("amend");
+        ui.send(Message::Git(Msg::Message("primo".to_owned())));
+        // Not the changes that are not staged.
+        std::fs::write(root.join("a.txt"), "due\n").unwrap();
+        ui.click_on("Correggi");
+        ui.wait("corretto", |app| {
+            app.notice
+                .as_deref()
+                .is_some_and(|n| n.ends_with("corretto l'ultimo"))
+        });
+        assert_eq!(git(&root, &["log", "--format=%s"]), "primo");
+        assert_eq!(git(&root, &["show", "HEAD:a.txt"]), "uno");
+        assert!(ui.app.git.amend.is_none() && ui.app.git.message.is_empty());
+        // One each way now.
+        ui.wait("conteggi", |app| away(app) == Some((1, 1)));
+        ui.wait("modifica", |app| app.git.change_count() == 1);
+        ui.frame();
+        ui.shot("counts");
+        // Turned off: the message goes away with it, unless changed.
+        ui.send(Message::Git(Msg::ToggleAmend));
+        assert_eq!(ui.app.git.message, "primo");
+        ui.send(Message::Git(Msg::ToggleAmend));
+        assert_eq!(ui.app.git.message, "");
+
+        ui.send(Message::Git(Msg::Message("a metà".to_owned())));
+        ui.send(run(Cmd::GitStash));
+        ui.wait("da parte", |app| app.git.busy.is_none());
+        assert_eq!(ui.app.notice.as_deref(), Some("Modifiche messe da parte"));
+        assert_eq!(git(&root, &["status", "--porcelain"]), "");
+        ui.wait("pulito", |app| app.git.change_count() == 0);
+        ui.click_on("Da parte: 1");
+        ui.wait("elenco", |app| app.omnibar.is_some());
+        ui.shot("stashes");
+        ui.key(
+            iced::keyboard::key::Named::Enter,
+            iced::keyboard::Modifiers::empty(),
+        );
+        ui.wait("riprese", |app| {
+            app.notice.as_deref() == Some("Modifiche riprese")
+        });
+        assert_eq!(git(&root, &["status", "--porcelain"]), "M a.txt");
+        ui.send(run(Cmd::GitUnstash));
+        ui.wait("niente", |app| {
+            app.notice.as_deref() == Some("Non ci sono modifiche messe da parte")
         });
     }
 }

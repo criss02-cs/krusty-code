@@ -23,9 +23,11 @@ pub struct Info<'a> {
     pub column: usize,
     pub indent: Indent,
     pub line_ending: LineEnding,
-    pub server: Option<ServerStatus>,
+    pub servers: Vec<ServerStatus>,
     /// Errors and warnings in the workspace.
     pub counts: (usize, usize),
+    /// Who changed the line last: in short, and the whole.
+    pub blame: Option<(String, String)>,
     /// See `App::notice`.
     pub message: Option<&'a str>,
 }
@@ -59,7 +61,7 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
     // These take what is left and are clipped: the others always stay
     // visible.
     let mut left = row![].spacing(1.5 * GRID).align_y(Alignment::Center);
-    if let Some(server) = info.server {
+    for server in info.servers {
         let tint = match server.state {
             State::Ready => d.success,
             State::Busy => d.warning,
@@ -108,6 +110,14 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
             Some(Msg::DismissMessage),
             theme,
         ));
+    }
+
+    // Last: it is what one can do without if there is no room.
+    if let Some((short, whole)) = info.blame.filter(|_| !info.blank) {
+        let words = ui::small(shorten(&short)).color(color(theme.ui.muted));
+        let open = Msg::Run(Cmd::GitLineCommit);
+        let pill = ui::pill(words, PillTone::Normal, Some(open), theme);
+        left = left.push(ui::tip(pill, whole, tooltip::Position::Top, theme));
     }
 
     let place = format!("Riga {}, Col {}", info.line, info.column);

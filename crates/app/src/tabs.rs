@@ -2,7 +2,7 @@
 //! modifiche non salvate lascia il posto alla × sotto il mouse.
 
 use editor_core::{DocId, Document, PaneId, Workspace};
-use iced::widget::{container, hover, mouse_area, row, scrollable, space};
+use iced::widget::{Id, container, hover, mouse_area, row, scrollable, space, stack};
 use iced::{Alignment, Element, Length, Padding, mouse};
 
 use crate::preview::Show;
@@ -13,6 +13,9 @@ use crate::ui::{self, GRID, Icon};
 pub enum Msg {
     Activate(DocId),
     Close(DocId),
+    /// While a tab is dragged: the mouse is over this one, or left it.
+    Over(DocId),
+    Left(DocId),
     /// What can be done with the pane.
     Menu,
     /// The text or the preview of a Markdown document.
@@ -21,22 +24,40 @@ pub enum Msg {
 
 pub const HEIGHT: f32 = 44.0;
 
+/// Where a dragged tab would go: on a side of the tab under the mouse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Drop {
+    pub on: DocId,
+    pub after: bool,
+}
+
+/// What [`crate::panes`] scrolls: the bar of `pane` and its active tab.
+pub fn bar_id(pane: PaneId) -> Id {
+    Id::from(format!("tabs-{pane:?}"))
+}
+
+pub fn active_id(pane: PaneId) -> Id {
+    Id::from(format!("active-tab-{pane:?}"))
+}
+
 /// The tabs of `pane`. With several panes only the `focused` one has the
 /// rust line under its active tab. `preview`: the active document is Markdown,
-/// shown that way (a choice on the right, as in VS Code).
+/// shown that way (a choice on the right, as in VS Code). `dragging`: a tab is
+/// dragged, maybe over one of these.
 pub fn view<'a>(
     ws: &'a Workspace,
     pane: PaneId,
     focused: bool,
     blank: bool,
     preview: Option<Show>,
+    dragging: Option<Option<Drop>>,
     theme: &AppTheme,
 ) -> Element<'a, Msg> {
     let active = ws.active_in(pane);
     let labels = if blank { Vec::new() } else { ws.labels(pane) };
     let tabs = labels.into_iter().map(|(id, label)| {
         let doc = ws.get(id);
-        tab(
+        let tab = tab(
             id,
             &label,
             Some(id) == active,
@@ -45,7 +66,36 @@ pub fn view<'a>(
             // Deleted on disk (file watcher): still open, marked.
             doc.is_some_and(Document::is_deleted),
             theme,
-        )
+        );
+        let line = |side| {
+            let accent = color(theme.ui.accent);
+            let line = container(space().width(2).height(6.0 * GRID))
+                .style(move |_| container::background(accent));
+            container(line)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(side)
+                .align_y(Alignment::Center)
+        };
+        let mark: Element<'a, Msg> = match dragging.flatten().filter(|d| d.on == id) {
+            Some(drop) if drop.after => line(Alignment::End).into(),
+            Some(_) => line(Alignment::Start).into(),
+            None => space().into(),
+        };
+        let mut area = mouse_area(stack![tab, mark])
+            .on_press(Msg::Activate(id))
+            .on_middle_press(Msg::Close(id))
+            .interaction(mouse::Interaction::Pointer);
+        if dragging.is_some() {
+            area = area.on_enter(Msg::Over(id)).on_exit(Msg::Left(id));
+        }
+        let area = container(area);
+        let area: Element<'a, Msg> = if Some(id) == active {
+            area.id(active_id(pane)).into()
+        } else {
+            area.into()
+        };
+        area
     });
     let bar = scrollable(
         row(tabs)
@@ -56,6 +106,7 @@ pub fn view<'a>(
     .direction(scrollable::Direction::Horizontal(
         scrollable::Scrollbar::new().width(2).scroller_width(2),
     ))
+    .id(bar_id(pane))
     .style(ui::scroll_style(theme.ui))
     .width(Length::Fill);
     row![
@@ -135,9 +186,5 @@ fn tab<'a>(
         .padding(Padding::ZERO.right(2.0 * GRID))
         .align_x(Alignment::End)
         .align_y(Alignment::Center);
-    mouse_area(hover(ui::tab(content, active, focused, theme), close))
-        .on_press(Msg::Activate(id))
-        .on_middle_press(Msg::Close(id))
-        .interaction(mouse::Interaction::Pointer)
-        .into()
+    hover(ui::tab(content, active, focused, theme), close)
 }

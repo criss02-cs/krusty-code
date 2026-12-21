@@ -4,9 +4,11 @@
 
 use std::sync::LazyLock;
 
+use ropey::Rope;
+
 use super::Document;
 use crate::selection::{Range, Selection};
-use crate::transaction::{Assoc, Transaction};
+use crate::transaction::{Assoc, Change, Transaction};
 
 /// A pane of the workspace; a document has at most one view in each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -17,12 +19,16 @@ pub(super) struct View {
     pub selection: Selection,
     /// I tab stop dello snippet inserito per ultimo, finché ci si lavora.
     pub tab_stops: Option<TabStops>,
+    /// Where the closing brackets and quotes inserted by the editor are,
+    /// while the cursor is before them: typing one skips it.
+    pub auto_closed: Vec<usize>,
 }
 
 /// A cursor at the start: the view of a pane that never showed the document.
 static START: LazyLock<View> = LazyLock::new(|| View {
     selection: Selection::point(0),
     tab_stops: None,
+    auto_closed: Vec::new(),
 });
 
 impl Default for View {
@@ -32,9 +38,27 @@ impl Default for View {
 }
 
 impl View {
+    /// Forgets the closing brackets the cursors have left behind.
+    pub fn sync_auto_closed(&mut self, rope: &Rope) {
+        let ranges = self.selection.ranges();
+        self.auto_closed.retain(|&p| {
+            p < rope.len_chars()
+                && ranges
+                    .iter()
+                    .any(|r| r.head <= p && rope.char_to_line(r.head) == rope.char_to_line(p))
+        });
+    }
+
     /// Follows an edit made elsewhere (another view, the disk, a rename).
     pub fn map(&mut self, txn: &Transaction) {
         self.selection = self.selection.map(txn);
+        self.auto_closed.retain(|p| {
+            let deleted = |c: &Change| c.at <= *p && *p < c.at + c.deleted.chars().count();
+            !txn.changes().iter().any(deleted)
+        });
+        for p in &mut self.auto_closed {
+            *p = txn.map_pos(*p, Assoc::After);
+        }
         if let Some(t) = &mut self.tab_stops {
             t.map(txn);
         }
@@ -98,6 +122,7 @@ impl Document {
                 selection,
                 // Two views filling the same placeholders would fight.
                 tab_stops: None,
+                auto_closed: Vec::new(),
             },
         );
     }
@@ -107,6 +132,7 @@ impl Document {
         let view = View {
             selection: selection.clamp(self.rope().len_chars()),
             tab_stops: None,
+            auto_closed: Vec::new(),
         };
         self.views.insert(pane, view);
     }

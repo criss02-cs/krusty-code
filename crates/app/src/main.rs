@@ -3,6 +3,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 mod background;
+mod code_action;
 mod commands;
 mod completion;
 mod crash;
@@ -10,6 +11,8 @@ mod diagnostics;
 mod dialog;
 #[cfg(target_os = "macos")]
 mod dock_menu;
+#[cfg(test)]
+mod editing_test;
 mod file_tree;
 #[cfg(test)]
 mod files_test;
@@ -19,6 +22,7 @@ mod git;
 mod goto;
 mod hover;
 mod huge;
+mod inlay_hints;
 #[cfg(windows)]
 mod jump_list;
 mod keymap;
@@ -41,9 +45,11 @@ mod popup;
 mod preview;
 mod problems;
 mod project_search;
+mod pull;
 mod references;
 mod rename;
 mod search_bar;
+mod semantic;
 mod session;
 mod settings;
 mod settings_ui;
@@ -62,6 +68,7 @@ mod ui_test;
 mod watch;
 mod welcome;
 mod widget;
+mod workspace_edit;
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -74,7 +81,7 @@ use commands::Cmd;
 use editor_config::keys::Chord;
 use editor_core::grapheme::next_grapheme_boundary;
 use editor_core::workspace::find_root;
-use editor_core::{Close, Command, DocId, Document, Movement, PaneId, Range, Workspace};
+use editor_core::{Close, Command, DocId, Document, Movement, PaneId, Range, Tags, Workspace};
 use editor_project::tree::Tree;
 use editor_syntax::{Parsed, Syntax, language};
 use iced::widget::pane_grid::Axis;
@@ -97,6 +104,9 @@ struct App {
     panes: panes::Panes,
     /// None if the system clipboard is unavailable (copy/paste become no-ops).
     clipboard: Option<arboard::Clipboard>,
+    /// The last text copied without a selection: whole lines, pasted above
+    /// the cursor's while the clipboard still holds them.
+    copied_lines: Option<String>,
     /// The find/replace bar, when open. It works on the active document.
     search: Option<SearchBar>,
     /// The omnibar (Ctrl+Shift+K), or another list in its panel.
@@ -136,7 +146,7 @@ struct App {
     /// The go-to-definition waiting for its answer.
     definition: Option<goto::Ticket>,
     /// The hover request waiting for its answer (to cancel it).
-    hover_request: Option<(editor_lsp::ServerId, i64)>,
+    hover_request: editor_lsp::Requests,
     /// Bumped to center the view on the cursor (after a jump).
     center: u64,
     /// Where the jumps came from (Alt+←/→).
@@ -155,12 +165,16 @@ struct App {
     rename_prepare: Option<goto::Ticket>,
     /// The rename waiting for its edits.
     rename_request: Option<rename::Pending>,
+    /// The quick fixes and refactorings at the cursor (Ctrl+.).
+    code_actions: code_action::CodeActions,
     /// The signature help popup, while the cursor is in a call.
     signature: Option<signature::Session>,
     settings: settings::Settings,
     sidebar: file_tree::Sidebar,
     link: link::Link,
     outline: outline::Outline,
+    inlay_hints: inlay_hints::InlayHints,
+    semantic: pull::Pull<semantic::Token>,
     watch: watch::Watch,
     project_search: project_search::ProjectSearch,
     terminals: terminal::Terminals,
@@ -286,6 +300,9 @@ enum Message {
     Status(status_bar::Msg),
     Completion(completion::Msg),
     Rename(rename::Msg),
+    CodeAction(code_action::Msg),
+    InlayHints(inlay_hints::Msg),
+    Semantic(semantic::Msg),
     Signature(signature::Msg),
     /// The edits of a formatting request (`None`: timed out).
     Formatted(format::Pending, Box<format::FormatResult>),
@@ -297,6 +314,7 @@ impl App {
         Self {
             panes: panes::Panes::new(ws.pane()),
             ws,
+            copied_lines: None,
             clipboard: arboard::Clipboard::new()
                 .inspect_err(|e| tracing::warn!("appunti non disponibili: {e}"))
                 .ok(),
@@ -319,7 +337,7 @@ impl App {
             popup: None,
             generation: 0,
             definition: None,
-            hover_request: None,
+            hover_request: Vec::new(),
             center: 0,
             nav: nav::History::default(),
             completion: None,
@@ -328,11 +346,14 @@ impl App {
             rename: None,
             rename_prepare: None,
             rename_request: None,
+            code_actions: code_action::CodeActions::default(),
             signature: None,
             settings: settings::Settings::default(),
             sidebar,
             link: link::Link::default(),
             outline: outline::Outline::default(),
+            inlay_hints: inlay_hints::InlayHints::default(),
+            semantic: pull::Pull::default(),
             watch: watch::Watch::default(),
             project_search: project_search::ProjectSearch::default(),
             terminals: terminal::Terminals::default(),
@@ -405,7 +426,7 @@ impl App {
             | Message::Parsed(..)
             | Message::Formatted(..)
             | Message::References(..) => false,
-            Message::Lsp(_) => false,
+            Message::Lsp(_) | Message::InlayHints(_) | Message::Semantic(_) => false,
             Message::Git(msg) => {
                 matches!(
                     msg,
@@ -425,6 +446,7 @@ impl App {
             Message::Status(_) => true,
             Message::Completion(msg) => matches!(msg, completion::Msg::Click(_)),
             Message::Rename(msg) => matches!(msg, rename::Msg::Input(_) | rename::Msg::Submit),
+            Message::CodeAction(msg) => matches!(msg, code_action::Msg::Click(_)),
             Message::Signature(_) => false,
         }
     }
@@ -528,6 +550,9 @@ impl App {
             }
             Message::Formatted(pending, result) => self.formatted(pending, *result),
             Message::Rename(msg) => self.rename_message(msg),
+            Message::CodeAction(msg) => self.code_action_message(msg),
+            Message::InlayHints(msg) => self.inlay_hints_message(msg),
+            Message::Semantic(msg) => self.semantic_message(msg),
             Message::References(ticket, encoding, result) => {
                 self.references_result(ticket, encoding, *result)
             }
@@ -544,6 +569,14 @@ impl App {
                 self.panes.start_drag(pane, id);
                 operation::focus(widget::EDITOR_ID)
             }
+            Message::Tab(pane, tabs::Msg::Over(id)) => {
+                self.panes.over_tab(pane, id);
+                Task::none()
+            }
+            Message::Tab(_, tabs::Msg::Left(id)) => {
+                self.panes.left_tab(id);
+                Task::none()
+            }
             Message::Tab(pane, tabs::Msg::Close(id)) => self.request_close(vec![(pane, id)], false),
             Message::Tab(pane, tabs::Msg::Show(show)) => {
                 self.focus_pane(pane);
@@ -555,6 +588,7 @@ impl App {
             }
             Message::Pane(msg) => self.pane_message(msg),
             Message::OpenMenu(which) => {
+                self.close_popups();
                 let mut folders = Vec::new();
                 if which == menu::Which::Project {
                     folders = editor_config::recent_folders();
@@ -659,6 +693,7 @@ impl App {
             Message::Signature(msg) => self.signature_message(msg),
         };
         self.sync_panes();
+        let tabs = self.reveal_tabs();
         if self.omnibar.is_none() {
             // Closed by a choice that moved the keyboard by itself.
             self.terminals.keep_focus();
@@ -678,6 +713,7 @@ impl App {
         self.sync_session();
         let completion = self.sync_completion();
         let signature = self.sync_signature();
+        self.sync_code_actions();
         // Another document or a changed text: the match count must be redone.
         let recount = match &mut self.search {
             Some(bar) if (self.ws.active_id(), self.ws.active_doc().revision()) != before => {
@@ -694,7 +730,7 @@ impl App {
         } else {
             Task::none()
         };
-        Task::batch([task, recount, parse, completion, signature, focus])
+        Task::batch([task, recount, parse, completion, signature, focus, tabs])
     }
 
     /// After every message: hands the changes of every document to its
@@ -723,6 +759,8 @@ impl App {
             self.diagnostics.map(id, &changes);
             self.nav.map(id, &changes);
             self.outline.map(id, &changes);
+            self.inlay_hints.map(id, &changes);
+            semantic::map(&mut self.semantic, id, &changes);
             self.completion_map(id, &changes);
             self.signature_map(id, &changes);
             self.lsp_changed(id, &changes);
@@ -730,7 +768,8 @@ impl App {
         }
         let lsp = self.sync_lsp();
         let (syntax, git) = (self.sync_syntax(), self.sync_git());
-        Task::batch([lsp, syntax, git, self.sync_outline()])
+        let hints = Task::batch([self.sync_inlay_hints(), self.sync_semantic()]);
+        Task::batch([lsp, syntax, git, hints, self.sync_outline()])
     }
 
     fn sync_syntax(&mut self) -> Task<Message> {
@@ -867,6 +906,9 @@ impl App {
         ) {
             self.close_completion();
         }
+        if matches!(key, Global::Run(_)) {
+            self.close_code_actions();
+        }
         // While it is open its field has the keyboard.
         if let Some(task) = self.omnibar_key(key) {
             return task;
@@ -905,6 +947,10 @@ impl App {
             Global::Escape if status == event::Status::Captured => self.close_search(),
             Global::Escape if self.comparing(self.ws.pane()).is_some() => {
                 self.git.compare = None;
+                Task::none()
+            }
+            Global::Escape if self.code_actions.is_open() => {
+                self.close_code_actions();
                 Task::none()
             }
             Global::Escape if self.completion_visible() => {
@@ -968,6 +1014,7 @@ impl App {
             Cmd::Find
                 | Cmd::FindReplace
                 | Cmd::Rename
+                | Cmd::CodeAction
                 | Cmd::Hover
                 | Cmd::Complete
                 | Cmd::SignatureHelp
@@ -985,6 +1032,12 @@ impl App {
             Cmd::GitCommit => self.git_command(git::Op::Commit),
             Cmd::GitPush => self.git_command(git::Op::Push),
             Cmd::GitPull => self.git_command(git::Op::Pull),
+            Cmd::GitFetch => self.git_command(git::Op::Fetch),
+            Cmd::GitStash => self.git_command(git::Op::Stash),
+            Cmd::GitAmend => self.amend_command(),
+            Cmd::GitUnstash => self.open_stashes(),
+            Cmd::GitStageLines => self.stage_lines(),
+            Cmd::GitLineCommit => self.open_line_commit(),
             Cmd::MarkdownPreview => self.toggle_preview(),
             Cmd::MarkdownOpenPreview => self.show_preview(self.ws.pane(), preview::Show::Only),
             Cmd::NewTerminal => self.new_terminal(),
@@ -994,6 +1047,10 @@ impl App {
             }
             Cmd::TerminalPaste => {
                 self.terminal_paste();
+                Task::none()
+            }
+            Cmd::ToggleInlayHints => {
+                self.inlay_hints.hidden = !self.inlay_hints.hidden;
                 Task::none()
             }
             Cmd::ToggleFrameTimes => {
@@ -1037,6 +1094,11 @@ impl App {
             }
             Cmd::Complete => self.invoke_completion(),
             Cmd::Format => self.format(),
+            Cmd::FormatSelection => self.format_selection(),
+            Cmd::TabLeft | Cmd::TabRight => {
+                self.ws.shift_tab(cmd == Cmd::TabRight);
+                Task::none()
+            }
             Cmd::TabNext | Cmd::TabPrev => {
                 self.ws.cycle(cmd == Cmd::TabNext);
                 Task::none()
@@ -1071,6 +1133,7 @@ impl App {
             }
             Cmd::FolderOpen => self.open_folder(),
             Cmd::FileSave => self.save(self.ws.active_id(), false),
+            Cmd::FileSaveAs => self.ask_path(self.ws.active_id(), false),
             Cmd::Quit => self.request_quit(),
             Cmd::OpenLog => self.open_log(false),
             Cmd::OpenLspLog => self.open_log(true),
@@ -1101,11 +1164,30 @@ impl App {
             }
             Cmd::References => self.find_references(),
             Cmd::Rename => self.start_rename(),
+            Cmd::CodeAction => self.request_code_actions(),
             Cmd::SignatureHelp => self.invoke_signature(),
             Cmd::Undo => self.edit(Action::Edit(Command::Undo)),
             Cmd::Redo => self.edit(Action::Edit(Command::Redo)),
             Cmd::SelectNextOccurrence => self.edit(Action::Edit(Command::SelectNextOccurrence)),
             Cmd::SelectAllOccurrences => self.edit(Action::Edit(Command::SelectAllOccurrences)),
+            Cmd::SelectAll => self.edit(Action::Edit(Command::SelectAll)),
+            Cmd::IndentLines => self.edit(Action::Edit(Command::IndentLines)),
+            Cmd::OutdentLines => self.edit(Action::Edit(Command::OutdentLines)),
+            Cmd::ToggleComment => {
+                if self.doc().editing().comment.is_none() {
+                    self.notice = Some("Nessun commento noto per questo linguaggio".to_owned());
+                }
+                self.edit(Action::Edit(Command::ToggleComment))
+            }
+            Cmd::MoveLinesUp | Cmd::MoveLinesDown => self.edit(Action::Edit(Command::MoveLines {
+                down: cmd == Cmd::MoveLinesDown,
+            })),
+            Cmd::DuplicateLinesUp | Cmd::DuplicateLinesDown => {
+                self.edit(Action::Edit(Command::DuplicateLines {
+                    down: cmd == Cmd::DuplicateLinesDown,
+                }))
+            }
+            Cmd::DeleteLines => self.edit(Action::Edit(Command::DeleteLines)),
             Cmd::CursorAbove | Cmd::CursorBelow => {
                 self.edit(Action::Edit(Command::AddCursorVertical {
                     down: cmd == Cmd::CursorBelow,
@@ -1117,7 +1199,11 @@ impl App {
             }
             Cmd::Cut => {
                 if self.copy() {
-                    self.execute(Command::DeleteSelection);
+                    self.execute(if self.copied_lines.is_some() {
+                        Command::DeleteLines
+                    } else {
+                        Command::DeleteSelection
+                    });
                 }
                 Task::none()
             }
@@ -1125,7 +1211,13 @@ impl App {
                 self.close_completion();
                 let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
                 if let Some(text) = text.filter(|t| !t.is_empty()) {
-                    self.execute(Command::Paste(text));
+                    // Windows may give back CRLF.
+                    let lines = self.copied_lines.as_deref() == Some(&*text.replace("\r\n", "\n"));
+                    self.execute(if lines {
+                        Command::PasteLines(text)
+                    } else {
+                        Command::Paste(text)
+                    });
                 }
                 Task::none()
             }
@@ -1159,7 +1251,8 @@ impl App {
                 self.show_change(index, line);
             }
             // One popup at a time.
-            widget::Pointer::Rest { .. } if self.git.popup.is_some() => {}
+            widget::Pointer::Rest { .. }
+                if self.git.popup.is_some() || self.code_actions.is_open() => {}
             widget::Pointer::Rest { pos } => {
                 let diagnostics = self.diagnostics.at(self.ws.active_id(), pos);
                 return self.show_popup(pos, diagnostics);
@@ -1248,6 +1341,9 @@ impl App {
     fn edit(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::Edit(command) => {
+                if let Some(task) = self.code_action_key(&command) {
+                    return task;
+                }
                 if let Some(task) = self.completion_key(&command) {
                     return task;
                 }
@@ -1282,12 +1378,59 @@ impl App {
     }
 
     fn execute(&mut self, command: Command) {
+        self.edit_in_language(&command);
         self.ws.execute(command, self.page_lines, Instant::now());
     }
 
-    /// Copies the selection; returns false if there was nothing to copy.
+    /// In a page with scripts and styles, the comments, quotes and tags of
+    /// `command` are those of the language where the primary cursor is.
+    fn edit_in_language(&mut self, command: &Command) {
+        let comment = matches!(command, Command::ToggleComment);
+        if !comment && !matches!(command, Command::InsertText(_) | Command::InsertNewline) {
+            return;
+        }
+        let (id, pane) = (self.ws.active_id(), self.ws.pane());
+        let Some(syntax) = self.syntaxes.get(&id).and_then(|s| s.syntax.as_ref()) else {
+            return;
+        };
+        let first = syntax.language_name();
+        let jsx = editor_syntax::language::editing(Some(first)).tags == Tags::Jsx;
+        if !syntax.has_layers() && (comment || !jsx) {
+            return;
+        }
+        let doc = self.doc();
+        let rope = doc.rope();
+        let range = doc.selection(pane).primary();
+        let at = if comment {
+            // Where the text of the line starts.
+            let start = rope.line_to_char(rope.char_to_line(range.from()));
+            let blank = |c: &char| *c == ' ' || *c == '\t';
+            start + rope.chars_at(start).take_while(blank).count()
+        } else {
+            range.head
+        };
+        let at = rope.char_to_byte(at);
+        let language = syntax.language_at(at);
+        let mut editing = self.settings.editing(Some(language));
+        // The scripts of a page have no JSX, nor do strings.
+        if language != first || (jsx && syntax.in_literal(at)) {
+            editing.tags = Tags::None;
+        }
+        if let Some(doc) = self.ws.get_mut(id) {
+            doc.set_editing(editing);
+        }
+    }
+
+    /// Copies the selection, or the lines of the cursors if nothing is
+    /// selected (`copied_lines`); returns false if it could not.
     fn copy(&mut self) -> bool {
-        let Some(text) = self.doc().copy_text(self.ws.pane()) else {
+        let pane = self.ws.pane();
+        let selected = self.doc().copy_text(pane);
+        self.copied_lines = match selected {
+            Some(_) => None,
+            None => Some(self.doc().copy_lines(pane)),
+        };
+        let Some(text) = selected.or_else(|| self.copied_lines.clone()) else {
             return false;
         };
         let Some(clipboard) = self.clipboard.as_mut() else {
@@ -1309,14 +1452,22 @@ impl App {
             return Task::none();
         };
         if doc.buffer().path().is_none() {
-            let task = dialog::save_file(self.ws.root());
-            return self.dialog(task, move |path| Message::SavePicked { id, path, closing });
+            return self.ask_path(id, closing);
         }
         // Closing does not wait for the server.
-        if !closing && let Some(task) = self.format_before_save(id) {
+        if !closing && let Some(task) = self.before_save(id) {
             return task;
         }
         self.save_now(id, closing)
+    }
+
+    /// "Save as": where to save `id`, starting from its file.
+    fn ask_path(&mut self, id: DocId, closing: bool) -> Task<Message> {
+        let path = self.ws.get(id).and_then(|d| d.buffer().path());
+        let name = path.and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
+        let dir = path.and_then(Path::parent).or(self.ws.root());
+        let task = dialog::save_file(dir, name);
+        self.dialog(task, move |path| Message::SavePicked { id, path, closing })
     }
 
     /// Saves `id` to its file as it is.
@@ -1350,6 +1501,20 @@ impl App {
     }
 
     fn save_picked(&mut self, id: DocId, path: Option<PathBuf>, closing: bool) -> Task<Message> {
+        // Two documents on one file would overwrite each other.
+        if let Some(path) = &path
+            && self.ws.find_path(path).is_some_and(|other| other != id)
+        {
+            self.closing = None;
+            self.show_modal(Modal::Error {
+                title: "Il file è già aperto in un'altra tab".to_owned(),
+                details: format!(
+                    "{}\nChiudi quella tab o scegli un altro nome.",
+                    path.display()
+                ),
+            });
+            return Task::none();
+        }
         let (Some(path), Some(doc)) = (path, self.ws.get_mut(id)) else {
             // "Save as" cancelled: so is the close.
             self.closing = None;
@@ -1506,6 +1671,19 @@ impl App {
                 _ => Task::none(),
             };
         }
+        if let Modal::SwitchUnsaved { to, .. } = modal {
+            return match choice {
+                Choice::Save => self.save_and_switch(to),
+                Choice::Discard => self.switch_now(to, false),
+                Choice::Dismiss => Task::none(),
+            };
+        }
+        if let Modal::SwitchBlocked { to, .. } = modal {
+            return match choice {
+                Choice::Save => self.switch_now(to, true),
+                _ => Task::none(),
+            };
+        }
         if let Modal::ConfirmDelete { path, .. } = &modal {
             return match choice {
                 Choice::Save => self.delete_file(path),
@@ -1535,6 +1713,17 @@ impl App {
         }
     }
 
+    /// Something opens over the editor: its popups would stay above it (a
+    /// key closes them by itself, a click elsewhere does not).
+    fn close_popups(&mut self) {
+        self.close_completion();
+        self.close_signature();
+        self.close_code_actions();
+        self.hide_popup();
+        self.git.popup = None;
+        self.rename = None;
+    }
+
     /// The popups of the active view. The order is fixed: the rename field
     /// has state and must stay first.
     fn popups(&self) -> Vec<widget::Popup<'_, Message>> {
@@ -1545,11 +1734,13 @@ impl App {
             .map(|p| widget::Popup {
                 anchor: p.anchor,
                 below: false,
+                reachable: true,
                 content: p.view(&self.theme),
             });
         [
             self.rename_popup(),
             self.completion_popup(),
+            self.code_action_popup(),
             self.signature_popup(),
             hover,
             self.change_popup(),
@@ -1657,8 +1848,9 @@ impl App {
             column,
             indent: doc.settings().indent,
             line_ending: doc.buffer().line_ending(),
-            server: self.lsp.status(self.ws.active_id()),
+            servers: self.lsp.statuses(self.ws.active_id()),
             counts: self.diagnostics.counts(),
+            blame: self.blame_words(line),
             message: self.notice.as_deref(),
         }
     }

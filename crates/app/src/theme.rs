@@ -74,10 +74,8 @@ impl AppTheme {
             terminal: theme.terminal,
             git: theme.git,
             syntax: SyntaxTheme {
-                link: {
-                    let Rgba([r, g, b, a]) = ui.link;
-                    Some(ct::Color::rgba(r, g, b, a))
-                },
+                link: Some(glyph(ui.link)),
+                inlay: Some(glyph(ui.muted)),
                 ..SyntaxTheme::new(&theme.syntax)
             },
             generation,
@@ -117,16 +115,28 @@ pub struct SyntaxTheme {
     colors: Vec<Option<(ct::Color, bool)>>,
     /// The color of [`LINK`] (Ctrl over a symbol).
     link: Option<ct::Color>,
+    /// The color of [`INLAY`].
+    inlay: Option<ct::Color>,
 }
 
 /// Not a capture: the text under the mouse with Ctrl held that has a
 /// definition, colored with the theme's `ui.link`.
 pub const LINK: Highlight = Highlight(u16::MAX);
+/// Not a capture either: an inlay hint, which is not in the text.
+pub const INLAY: Highlight = Highlight(u16::MAX - 1);
+
+fn glyph(Rgba([r, g, b, a]): Rgba) -> ct::Color {
+    ct::Color::rgba(r, g, b, a)
+}
 
 impl SyntaxTheme {
     pub fn new(syntax: &BTreeMap<String, SyntaxStyle>) -> Self {
         let colors = NAMES.iter().map(|name| resolve(syntax, name)).collect();
-        Self { colors, link: None }
+        Self {
+            colors,
+            link: None,
+            inlay: None,
+        }
     }
 
     /// The built-in dark theme's (tests, previews).
@@ -138,6 +148,9 @@ impl SyntaxTheme {
     pub fn color(&self, h: Highlight) -> Option<ct::Color> {
         if h == LINK {
             return self.link;
+        }
+        if h == INLAY {
+            return self.inlay;
         }
         self.style(h).map(|(color, _)| color)
     }

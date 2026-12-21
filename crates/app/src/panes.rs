@@ -3,11 +3,15 @@
 //! focus e il trascinamento delle tab da un pannello all'altro. Quali tab ha
 //! ogni pannello lo sa il `Workspace`.
 
+use std::collections::HashMap;
+
 use editor_core::{Close, DocId, PaneId};
 use editor_session::Layout;
+use iced::advanced::widget::operation as core_operation;
+use iced::advanced::widget::operation::{Operation, Outcome};
 use iced::widget::pane_grid::{self, Axis, Configuration, Node, Pane};
-use iced::widget::{column, container, mouse_area, opaque, operation, row, space, stack};
-use iced::{Color, Element, Length, Task, mouse};
+use iced::widget::{Id, column, container, mouse_area, opaque, operation, row, space, stack};
+use iced::{Color, Element, Length, Rectangle, Task, Vector, mouse};
 
 use crate::search_bar::SearchBar;
 use crate::theme::color;
@@ -26,6 +30,8 @@ pub enum Msg {
     Left(PaneId),
     /// The left button was released, anywhere.
     Released,
+    /// Scrolls the tabs of a pane to the active one.
+    Reveal(PaneId),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -33,12 +39,73 @@ struct Drag {
     pane: PaneId,
     doc: DocId,
     over: Option<PaneId>,
+    /// The tab under the mouse, in the pane `over`.
+    tab: Option<DocId>,
 }
 
 pub struct Panes {
     grid: pane_grid::State<PaneId>,
     /// The tab under the pressed button.
     drag: Option<Drag>,
+    /// The active tab of each pane, its place and how many there are, when
+    /// they were last scrolled.
+    revealed: HashMap<PaneId, (DocId, usize, usize)>,
+}
+
+/// Scrolls `bar` as little as it takes to show the whole of `tab`.
+struct Reveal {
+    bar: Id,
+    tab: Id,
+    /// The bar, and how far it is scrolled.
+    view: Option<(Rectangle, f32)>,
+    found: Option<Rectangle>,
+}
+
+impl<T: 'static> Operation<T> for Reveal {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&self.tab) {
+            self.found = Some(bounds);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        _content: Rectangle,
+        translation: Vector,
+        _state: &mut dyn core_operation::Scrollable,
+    ) {
+        if id == Some(&self.bar) {
+            self.view = Some((bounds, translation.x));
+        }
+    }
+
+    fn finish(&self) -> Outcome<T> {
+        let Some(((view, scrolled), tab)) = self.view.zip(self.found) else {
+            return Outcome::None;
+        };
+        let (from, to) = (tab.x - view.x, tab.x + tab.width - view.x);
+        let x = if from < scrolled {
+            from
+        } else if to > scrolled + view.width {
+            to - view.width
+        } else {
+            return Outcome::None;
+        };
+        let offset = core_operation::scrollable::AbsoluteOffset {
+            x: Some(x),
+            y: None,
+        };
+        Outcome::Chain(Box::new(core_operation::scrollable::scroll_to(
+            self.bar.clone(),
+            offset,
+        )))
+    }
 }
 
 impl Panes {
@@ -46,6 +113,7 @@ impl Panes {
         Self {
             grid: pane_grid::State::new(first).0,
             drag: None,
+            revealed: HashMap::new(),
         }
     }
 
@@ -54,6 +122,7 @@ impl Panes {
         Self {
             grid: pane_grid::State::with_configuration(layout),
             drag: None,
+            revealed: HashMap::new(),
         }
     }
 
@@ -118,7 +187,22 @@ impl Panes {
             pane,
             doc,
             over: None,
+            tab: None,
         });
+    }
+
+    pub fn over_tab(&mut self, pane: PaneId, id: DocId) {
+        if let Some(drag) = &mut self.drag {
+            (drag.over, drag.tab) = (Some(pane), Some(id));
+        }
+    }
+
+    pub fn left_tab(&mut self, id: DocId) {
+        if let Some(drag) = &mut self.drag
+            && drag.tab == Some(id)
+        {
+            drag.tab = None;
+        }
     }
 
     pub fn many(&self) -> bool {
@@ -205,6 +289,43 @@ impl App {
         }
     }
 
+    /// Where the dragged tab goes among those of `pane`: past the one under
+    /// the mouse if it comes from its left.
+    fn drop_place(&self, drag: &Drag, pane: PaneId) -> Option<tabs::Drop> {
+        let on = drag.tab.filter(|_| drag.over == Some(pane))?;
+        if drag.pane != pane {
+            return Some(tabs::Drop { on, after: false });
+        }
+        let tabs = self.ws.tabs(pane);
+        let place = |id| tabs.iter().position(|t| *t == id);
+        let (from, to) = (place(drag.doc)?, place(on)?);
+        (from != to).then_some(tabs::Drop {
+            on,
+            after: to > from,
+        })
+    }
+
+    /// After every message: a tab that becomes active, or moves, is brought
+    /// into view. The scroll comes with the next message, when the bar has
+    /// its new tabs.
+    pub(crate) fn reveal_tabs(&mut self) -> Task<Message> {
+        let mut now = HashMap::new();
+        for pane in self.ws.panes() {
+            let tabs = self.ws.tabs(pane);
+            if let Some(id) = self.ws.active_in(pane) {
+                let place = tabs.iter().position(|t| *t == id).unwrap_or(0);
+                now.insert(pane, (id, place, tabs.len()));
+            }
+        }
+        let changed = now
+            .iter()
+            .filter(|(pane, tab)| self.panes.revealed.get(pane) != Some(tab))
+            .map(|(pane, _)| Task::done(Message::Pane(Msg::Reveal(*pane))));
+        let tasks = Task::batch(changed);
+        self.panes.revealed = now;
+        tasks
+    }
+
     pub(crate) fn pane_message(&mut self, msg: Msg) -> Task<Message> {
         match msg {
             Msg::Resize(e) => self.panes.grid.resize(e.split, e.ratio),
@@ -221,18 +342,35 @@ impl App {
                 }
             }
             Msg::Released => {
-                if let Some(Drag {
-                    pane,
-                    doc,
-                    over: Some(to),
-                }) = self.panes.drag.take()
-                    && to != pane
-                {
-                    self.focus_pane(to);
-                    self.ws.move_tab(pane, doc, to);
-                    self.center += 1;
-                    return operation::focus(widget::EDITOR_ID);
+                let Some(drag) = self.panes.drag.take() else {
+                    return Task::none();
+                };
+                let Drag { pane, doc, .. } = drag;
+                match drag.over {
+                    Some(to) if to != pane => {
+                        self.focus_pane(to);
+                        self.ws.place_tab(pane, doc, to, drag.tab);
+                        self.center += 1;
+                        return operation::focus(widget::EDITOR_ID);
+                    }
+                    _ => {
+                        if let Some(drop) = self.drop_place(&drag, pane) {
+                            let tabs = self.ws.tabs(pane);
+                            let i = tabs.iter().position(|t| *t == drop.on);
+                            let after = i.and_then(|i| tabs.get(i + 1)).copied();
+                            let before = if drop.after { after } else { Some(drop.on) };
+                            self.ws.place_tab(pane, doc, pane, before);
+                        }
+                    }
                 }
+            }
+            Msg::Reveal(pane) => {
+                return iced::advanced::widget::operate(Reveal {
+                    bar: tabs::bar_id(pane),
+                    tab: tabs::active_id(pane),
+                    view: None,
+                    found: None,
+                });
             }
         }
         Task::none()
@@ -267,6 +405,7 @@ impl App {
             focused && !blank,
             blank,
             preview,
+            self.panes.drag.map(|drag| self.drop_place(&drag, pane)),
             &self.theme,
         )
         .map(move |msg| Message::Tab(pane, msg));
@@ -288,12 +427,12 @@ impl App {
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .style(move |_| container::background(tint));
-                opaque(
-                    mouse_area(area)
-                        .on_enter(Message::Pane(Msg::Over(pane)))
-                        .on_exit(Message::Pane(Msg::Left(pane)))
-                        .interaction(mouse::Interaction::Grabbing),
-                )
+                let area = mouse_area(area)
+                    .on_enter(Message::Pane(Msg::Over(pane)))
+                    .on_exit(Message::Pane(Msg::Left(pane)))
+                    .interaction(mouse::Interaction::Grabbing);
+                // The tabs say where among them.
+                column![space().height(tabs::HEIGHT), opaque(area)].into()
             }
             _ => space().into(),
         };
@@ -365,6 +504,8 @@ impl App {
             .search(search.and_then(SearchBar::searcher))
             .search_marks(search.map_or(&[][..], |bar| bar.matches(doc)))
             .diagnostics(self.diagnostics.of(id))
+            .hints(self.inlay_hints.of(id))
+            .tokens(self.semantic.of(id))
             .inline_messages(self.settings.config.editor.inline_diagnostics)
             .changes(self.git.changes(id, doc))
             .font(&self.settings.font)
@@ -492,6 +633,73 @@ mod tests {
         ui.move_to(50.0, 400.0);
         ui.release();
         assert_eq!(ui.app.ws.tabs(right), [id, new]);
+    }
+
+    #[test]
+    fn tabs_are_put_in_order_and_kept_in_view() {
+        let dir = TempDir::new("tab-order");
+        let mut ws = Workspace::new(&dir.0);
+        let ids: Vec<_> = (0..14)
+            .map(|i| {
+                ws.open(dir.write(&format!("documento-{i:02}.txt"), "a"))
+                    .unwrap()
+            })
+            .collect();
+        ws.activate(ids[0]);
+        let mut ui = Ui::new(ws);
+        let pane = ui.app.ws.pane();
+        ui.settle();
+        let bar = ui.bounds(tabs::bar_id(pane));
+        // The name is also in the tree and in the path, further down.
+        let find = |ui: &mut Ui, name: &str| {
+            let all = ui.find_all(name).into_iter();
+            all.min_by(|a, b| a.y.total_cmp(&b.y)).unwrap().center()
+        };
+        // Dragged onto the one on its right, and back onto that on its left.
+        let drag = |ui: &mut Ui, tab: &str, to: &str| {
+            let [from, to] = [tab, to].map(|t| find(ui, t));
+            ui.move_to(from.x, from.y);
+            ui.press();
+            ui.move_to(to.x, to.y);
+            ui.shot("tab-drag");
+            ui.release();
+            ui.settle();
+        };
+        drag(&mut ui, "documento-00", "documento-01");
+        assert_eq!(ui.app.ws.tabs(pane)[..3], [ids[1], ids[0], ids[2]]);
+        assert_eq!(ui.app.ws.active_id(), ids[0]);
+        drag(&mut ui, "documento-00", "documento-01");
+        assert_eq!(ui.app.ws.tabs(pane), ids);
+        // A click is not a drag.
+        let tab = find(&mut ui, "documento-01");
+        ui.click(tab.x, tab.y);
+        assert_eq!(ui.app.ws.tabs(pane), ids);
+
+        let visible = |ui: &mut Ui| {
+            ui.settle();
+            ui.frame();
+            let x = ui.scroll_x(tabs::bar_id(pane));
+            let tab = ui.bounds(tabs::active_id(pane));
+            let (from, to) = (tab.x - bar.x - x, tab.x + tab.width - bar.x - x);
+            assert!(
+                from >= -0.5 && to <= bar.width + 0.5,
+                "{from}..{to} in {bar:?}"
+            );
+            x
+        };
+        for id in [ids[13], ids[5], ids[0]] {
+            ui.app.ws.activate(id);
+            ui.send(Message::Fs(Vec::new()));
+            let x = visible(&mut ui);
+            assert_eq!(x > 0.0, id != ids[0], "{x}");
+        }
+        ui.shot("tabs-many");
+        let shift = Modifiers::CTRL | Modifiers::SHIFT;
+        ui.key(Named::PageDown, shift);
+        assert_eq!(ui.app.ws.tabs(pane)[..2], [ids[1], ids[0]]);
+        ui.key(Named::PageUp, shift);
+        ui.key(Named::PageUp, shift);
+        assert_eq!(ui.app.ws.tabs(pane), ids);
     }
 
     #[test]

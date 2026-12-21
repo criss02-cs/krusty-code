@@ -34,6 +34,16 @@ pub enum Modal {
         name: String,
         untracked: bool,
     },
+    /// Another branch, with documents not saved.
+    SwitchUnsaved {
+        to: editor_git::Switch,
+        count: usize,
+    },
+    /// Git refused, in its words: the changes can be put aside first.
+    SwitchBlocked {
+        to: editor_git::Switch,
+        details: String,
+    },
     /// The file changed on disk and here: "Reload" (undoable) or "Keep mine".
     DiskConflict {
         id: editor_core::DocId,
@@ -91,6 +101,8 @@ impl Modal {
             Self::ConfirmClose { .. }
             | Self::ConfirmDelete { .. }
             | Self::ConfirmDiscard { .. }
+            | Self::SwitchUnsaved { .. }
+            | Self::SwitchBlocked { .. }
             | Self::DiskConflict { .. }
             | Self::Restore { .. }
             | Self::ConfirmReplace { .. }
@@ -174,8 +186,8 @@ impl Modal {
             Self::ConfirmInstall { name, line, .. } => (
                 "Installa il server",
                 format!(
-                    "Per completamento, errori e definizioni serve {name}, che non è \
-                     installato. Krusty Code eseguirà:\n\n{line}\n\nServe la rete; può volerci \
+                    "Per completamento, errori e definizioni servono {name} e quello che \
+                     usa. Krusty Code eseguirà:\n\n{line}\n\nServe la rete; può volerci \
                      qualche minuto."
                 ),
                 row![
@@ -245,6 +257,40 @@ impl Modal {
                         Choice::Save,
                         Kind::Danger,
                     ),
+                ]
+                .spacing(2.0 * GRID)
+                .into(),
+            ),
+            Self::SwitchUnsaved { count, .. } => (
+                "Modifiche non salvate",
+                match count {
+                    1 => "Un documento di questa cartella ha modifiche non salvate. Se nell'altro \
+                          branch il file è diverso, andrà in conflitto."
+                        .to_owned(),
+                    n => format!(
+                        "{n} documenti di questa cartella hanno modifiche non salvate. Se \
+                         nell'altro branch i file sono diversi, andranno in conflitto."
+                    ),
+                },
+                row![
+                    action("Cambia senza salvare", Choice::Discard, Kind::Secondary),
+                    space::horizontal(),
+                    action("Annulla", Choice::Dismiss, Kind::Secondary),
+                    action("Salva e cambia", Choice::Save, Kind::Primary),
+                ]
+                .spacing(2.0 * GRID)
+                .into(),
+            ),
+            Self::SwitchBlocked { details, .. } => (
+                "Impossibile cambiare branch",
+                format!(
+                    "{details}\n\nSi possono mettere da parte tutte le modifiche (stash), \
+                     cambiare branch, e riprenderle quando servono."
+                ),
+                row![
+                    space::horizontal(),
+                    action("Annulla", Choice::Dismiss, Kind::Secondary),
+                    action("Metti da parte e cambia", Choice::Save, Kind::Primary),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),

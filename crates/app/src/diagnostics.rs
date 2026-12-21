@@ -53,6 +53,10 @@ pub struct Diagnostic {
     pub message: String,
     pub source: Option<String>,
     pub code: Option<String>,
+    /// As the server sent it (its range is of then): it wants it back with
+    /// the request of the code actions.
+    pub raw: lsp_types::Diagnostic,
+    pub server: ServerId,
 }
 
 /// A diagnostic as published, where the server put it: for the files that
@@ -78,8 +82,8 @@ pub struct Diagnostics {
     /// As published, per server and file (also files not open): the counts
     /// of the status bar and the list of problems.
     published: HashMap<(ServerId, PathBuf), File>,
-    /// Open documents: their server and diagnostics, sorted by start.
-    docs: HashMap<DocId, (ServerId, Vec<Diagnostic>)>,
+    /// Open documents: the diagnostics of all their servers, sorted by start.
+    docs: HashMap<DocId, Vec<Diagnostic>>,
 }
 
 /// The open document a publication is about.
@@ -114,10 +118,14 @@ impl Diagnostics {
                     message: d.message.clone(),
                     source: d.source.clone(),
                     code: code(d),
+                    raw: d.clone(),
+                    server,
                 });
             }
-            converted.sort_by_key(|d| (d.start, d.end, d.severity));
-            self.docs.insert(t.doc, (server, converted));
+            let all = self.docs.entry(t.doc).or_default();
+            all.retain(|d| d.server != server);
+            all.append(&mut converted);
+            all.sort_by_key(|d| (d.start, d.end, d.severity));
         }
         let items: Vec<Published> = diagnostics
             .into_iter()
@@ -165,13 +173,13 @@ impl Diagnostics {
             items,
         };
         self.published.insert((0, path), file);
-        self.docs.insert(doc, (0, diagnostics));
+        self.docs.insert(doc, diagnostics);
     }
 
     /// Moves the diagnostics of `doc` through its edits. Text inserted at
     /// their edges does not widen them; deleted ones shrink to a point.
     pub fn map(&mut self, doc: DocId, changes: &[AppliedTxn]) {
-        let Some((_, diags)) = self.docs.get_mut(&doc) else {
+        let Some(diags) = self.docs.get_mut(&doc) else {
             return;
         };
         for a in changes {
@@ -186,7 +194,10 @@ impl Diagnostics {
     /// Server `server` stopped: its diagnostics are gone.
     pub fn server_closed(&mut self, server: ServerId) {
         self.published.retain(|(s, _), _| *s != server);
-        self.docs.retain(|_, (s, _)| *s != server);
+        self.docs.retain(|_, diags| {
+            diags.retain(|d| d.server != server);
+            !diags.is_empty()
+        });
     }
 
     /// Forgets documents that are no longer open (or attached to `server`).
@@ -196,7 +207,7 @@ impl Diagnostics {
 
     /// The diagnostics of `doc`, sorted by start.
     pub fn of(&self, doc: DocId) -> &[Diagnostic] {
-        self.docs.get(&doc).map_or(&[], |(_, d)| d.as_slice())
+        self.docs.get(&doc).map_or(&[], Vec::as_slice)
     }
 
     /// The diagnostics of `doc` under char `pos` (a point diagnostic

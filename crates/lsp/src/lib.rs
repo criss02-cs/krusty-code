@@ -18,5 +18,5 @@ pub mod watch;
 
 pub use client::{Client, Error, Event, ServerEvent, ServerId};
 pub use lsp_types;
-pub use manager::{Manager, Server, Start, Status};
+pub use manager::{First, Manager, Requests, Server, Start, Status};
 pub use position::Encoding;

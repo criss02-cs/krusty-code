@@ -1,13 +1,13 @@
 //! La configurazione nell'app: caricamento (globale + progetto), rientro per
 //! documento, server LSP, font, e il comando "Apri impostazioni".
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use editor_config::{Config, ConfigError, Loaded};
-use editor_core::DocId;
 use editor_core::indent::Prefs;
-use editor_lsp::servers::{self, ServerConfig};
+use editor_core::{DocId, Editing};
+use editor_lsp::servers::{self, ServerConfig, ServerSettings};
 use editor_syntax::language;
 use iced::Task;
 
@@ -32,19 +32,46 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # line_height = 22
 # Il messaggio di una diagnostica anche alla fine della sua riga.
 # inline_diagnostics = true
+# Tipi e nomi dei parametri mostrati dal server in mezzo al codice.
+# inlay_hints = true
+# Chi ha cambiato per ultimo la riga del cursore, nella barra di stato (git).
+# blame = true
+# I nomi colorati secondo quello che sono per il server (tipi, parametri...).
+# semantic_tokens = true
 # tab_size = 4
 # insert_spaces = true
 # Il rientro del testo vince su tab_size/insert_spaces (.editorconfig vince su tutto).
 # detect_indentation = true
+# Parentesi e virgolette a coppie.
+# auto_close_brackets = true
+# Le righe incollate prendono il rientro del punto in cui finiscono.
+# indent_on_paste = true
 # Formattazione al salvataggio (di default solo per Rust).
 # format_on_save = false
+# Al salvataggio, se il server lo sa fare: le correzioni sicure, e gli import in ordine
+# (senza quelli non usati).
+# fix_on_save = true
+# organize_imports_on_save = true
 
 # Per linguaggio (il nome come nella barra di stato, maiuscole ignorate;
 # C# si scrive anche csharp).
 # [languages.python]
 # tab_size = 4
 # format_on_save = true
+# fix_on_save = false
+# organize_imports_on_save = false
 # lsp = { command = "pylsp", args = [] }
+
+# Impostazioni dei server, per nome (quello nella barra di stato) e per sezione, con
+# gli stessi nomi di VS Code. Valgono subito; `init_options` dal prossimo avvio del server.
+# [lsp.rust-analyzer.settings.rust-analyzer]
+# check.command = "clippy"
+# [lsp.pyright.settings.python.analysis]
+# typeCheckingMode = "strict"
+# [lsp.typescript-language-server.settings.typescript.inlayHints]
+# includeInlayParameterNameHints = "all"
+# [lsp.typescript-language-server.init_options]
+# preferences.quotePreference = "single"
 
 [files]
 # File ignorati da .gitignore nell'albero: "dim" (in grigio) o "hide".
@@ -99,6 +126,17 @@ impl Settings {
         loaded.errors
     }
 
+    /// How `language` is typed, with the choices of the configuration.
+    pub fn editing(&self, language: Option<&str>) -> Editing {
+        let editor = &self.config.editor;
+        let editing = language::editing(language);
+        Editing {
+            auto_close: editor.auto_close_brackets,
+            paste_indent: editing.paste_indent && editor.indent_on_paste,
+            ..editing
+        }
+    }
+
     /// The indentation the configuration asks for files of `language`.
     pub fn prefs(&self, language: Option<&str>) -> Prefs {
         let (tab_size, spaces) = self.config.indent(language);
@@ -119,11 +157,39 @@ impl Settings {
                     command: lsp.command.clone(),
                     args: lsp.args.clone(),
                     languages: vec![(lang.name.to_owned(), servers::language_id(lang.name))],
+                    beside: None,
                 })
             })
             .collect();
         servers.extend(servers::defaults());
         servers
+    }
+
+    /// What each of `servers` receives, and the names in `[lsp]` that are
+    /// not theirs.
+    pub fn server_settings(
+        &self,
+        servers: &[ServerConfig],
+    ) -> (HashMap<String, ServerSettings>, Vec<String>) {
+        let unknown = self.config.lsp.keys();
+        let unknown = unknown.filter(|name| !servers.iter().any(|s| s.name == **name));
+        let settings = servers.iter().map(|server| {
+            let user = self.config.lsp.get(&server.name);
+            let user = user.map_or_else(ServerSettings::default, |user| ServerSettings {
+                settings: match serde_json::to_value(&user.settings) {
+                    Ok(serde_json::Value::Object(settings)) => settings,
+                    _ => serde_json::Map::new(),
+                },
+                init_options: user
+                    .init_options
+                    .as_ref()
+                    .and_then(|o| serde_json::to_value(o).ok()),
+            });
+            let name = server.name.clone();
+            let settings = ServerSettings::for_server(&name, user);
+            (name, settings)
+        });
+        (settings.collect(), unknown.cloned().collect())
     }
 }
 
@@ -161,8 +227,19 @@ impl App {
         }
         let loaded = editor_config::load_for(self.ws.root());
         let mut errors = self.settings.set(loaded);
+        let servers = self.settings.servers();
+        let (server_settings, unknown) = self.settings.server_settings(&servers);
+        let names: BTreeSet<&str> = servers.iter().map(|s| s.name.as_str()).collect();
+        let names = Vec::from_iter(names).join(", ");
         if let Some(manager) = self.lsp.manager_mut() {
-            manager.set_registry(self.settings.servers());
+            manager.set_registry(servers);
+            let at_start = manager.set_settings(server_settings);
+            if !at_start.is_empty() {
+                self.notice = Some(format!(
+                    "init_options: dal prossimo avvio di {}",
+                    at_start.join(", ")
+                ));
+            }
         }
         self.set_log_level();
         let (themes, theme_errors) =
@@ -177,6 +254,11 @@ impl App {
             view.refresh(self.ws.root());
         }
         key_errors.extend(self.terminals.set_app_keys(&self.settings.config.terminal));
+        key_errors.extend(
+            unknown
+                .iter()
+                .map(|name| format!("[lsp]: server \"{name}\" sconosciuto; disponibili: {names}")),
+        );
         errors.extend(key_errors.into_iter().map(|message| ConfigError {
             path: PathBuf::new(),
             line: None,
@@ -265,6 +347,7 @@ impl App {
                 continue;
             }
             doc.set_prefs(self.settings.prefs(language));
+            doc.set_editing(self.settings.editing(language));
             self.settings.applied.insert(id, key);
         }
     }
@@ -399,5 +482,225 @@ mod tests {
             [("Python".to_owned(), "python".to_owned())]
         );
         assert!(servers.iter().any(|s| s.name == "pyright"));
+    }
+
+    #[test]
+    fn settings_reach_the_servers_by_name() {
+        let mut settings = Settings::default();
+        let text = "[lsp.rust-analyzer.settings.rust-analyzer]\ncheck.command = \"clippy\"\n\
+                    [lsp.pyright.init_options]\nx = 1\n[lsp.rust-analizer]\n";
+        let source = (PathBuf::from("x"), text.to_owned());
+        let errors = settings.set(editor_config::from_sources(&[source]));
+        assert!(errors.is_empty(), "{errors:?}");
+        let (servers, unknown) = settings.server_settings(&settings.servers());
+        assert_eq!(unknown, ["rust-analizer"]);
+        assert_eq!(
+            servers["rust-analyzer"].initialization("rust-analyzer"),
+            Some(serde_json::json!({ "check": { "command": "clippy" } }))
+        );
+        let options = servers["pyright"].init_options.clone();
+        assert_eq!(options, Some(serde_json::json!({ "x": 1 })));
+        // Ours, without any in the file.
+        let ts = &servers["typescript-language-server"].settings;
+        assert!(ts.contains_key("javascript"));
+    }
+
+    /// With the real typescript-language-server: the parameter names our
+    /// settings ask for, gone when the configuration turns them off.
+    #[test]
+    #[ignore = "vuole typescript-language-server, e un typescript con tsserver in KRUSTY_TYPESCRIPT"]
+    #[cfg(unix)]
+    fn typescript_hints_follow_the_configuration() {
+        use crate::code_action::tests::wait;
+        let dir = crate::ui_test::TempDir::new("ts-hints");
+        let typescript = std::env::var("KRUSTY_TYPESCRIPT").unwrap();
+        std::fs::create_dir_all(dir.0.join("node_modules")).unwrap();
+        std::os::unix::fs::symlink(typescript, dir.0.join("node_modules/typescript")).unwrap();
+        dir.write("tsconfig.json", "{}\n");
+        let code = "function somma(primo: number, secondo: number) {\n    return primo + secondo;\n}\n\
+                    const v = somma(1, 2);\n";
+        let mut ws = editor_core::Workspace::new(&dir.0);
+        ws.open(dir.write("a.ts", code)).unwrap();
+        let mut ui = crate::ui_test::Ui::new(ws);
+        let doc = ui.app.ws.active_id();
+        let events = &mut ui.app.lsp.take_events().unwrap();
+        let has = |app: &App, text: &str| {
+            app.inlay_hints
+                .of(doc)
+                .iter()
+                .any(|h| h.text.contains(text))
+        };
+        ui.app.load_settings();
+        wait(&mut ui, events, "hint", |app| {
+            has(app, "primo") && has(app, "number")
+        });
+        dir.write(
+            ".krustycode/config.toml",
+            "[lsp.typescript-language-server.settings.typescript.inlayHints]\n\
+             includeInlayParameterNameHints = \"none\"\n",
+        );
+        ui.app.load_settings();
+        wait(&mut ui, events, "senza nomi", |app| {
+            !has(app, "primo") && has(app, "number")
+        });
+    }
+
+    /// With the real servers of web pages, as installed by the editor in
+    /// `KRUSTY_SERVERS`: they start, and report mistakes.
+    #[test]
+    #[ignore = "vuole i server installati, nella cartella KRUSTY_SERVERS"]
+    fn web_servers_find_mistakes() {
+        use crate::code_action::tests::wait;
+        let cases = [
+            ("a.css", ".a { color: red; .\n"),
+            ("a.scss", ".a { colr: red; }\n"),
+            ("a.html", "<style>\n.a { colr: red; }\n</style>\n"),
+            ("a.yml", "a: 1\na: 2\n"),
+        ];
+        for (file, code) in cases {
+            let dir = crate::ui_test::TempDir::new("web-servers");
+            let mut ui = crate::ui_test::Ui::new(editor_core::Workspace::new(&dir.0));
+            let servers = std::env::var("KRUSTY_SERVERS").unwrap();
+            let manager = ui.app.lsp.manager_mut().unwrap();
+            manager.set_servers_dir(servers.into());
+            let events = &mut ui.app.lsp.take_events().unwrap();
+            ui.app.load_settings();
+            ui.app.ws.open(dir.write(file, code)).unwrap();
+            ui.send(Message::Fs(Vec::new()));
+            let doc = ui.app.ws.active_id();
+            wait(&mut ui, events, file, |app| {
+                !app.diagnostics.of(doc).is_empty()
+            });
+        }
+    }
+
+    /// With the real servers in `KRUSTY_SERVERS` and, in `KRUSTY_ANGULAR`, a
+    /// project with `@angular/core` installed: in a template both servers
+    /// work, and the one of Angular sees the components.
+    #[test]
+    #[ignore = "vuole i server (KRUSTY_SERVERS) e un progetto Angular (KRUSTY_ANGULAR)"]
+    fn angular_works_beside_the_other_servers() {
+        use crate::code_action::tests::wait;
+        let root = std::path::PathBuf::from(std::env::var("KRUSTY_ANGULAR").unwrap());
+        // Not saved over what is there.
+        let base = root.join("src/krusty-prova.component");
+        let (page, code) = (
+            base.with_extension("component.html"),
+            base.with_extension("component.ts"),
+        );
+        let component = "import { Component } from '@angular/core';\n\
+            @Component({ selector: 'krusty-prova', templateUrl: './krusty-prova.component.html' })\n\
+            export class Prova { utente = 'Ada'; }\n";
+        std::fs::write(&page, "<p>{{ utente }}</p>\n<p>{{ utnte }}</p>\n").unwrap();
+        std::fs::write(&code, component).unwrap();
+        let mut ui = crate::ui_test::Ui::new(editor_core::Workspace::new(&root));
+        let servers = std::env::var("KRUSTY_SERVERS").unwrap();
+        let manager = ui.app.lsp.manager_mut().unwrap();
+        manager.set_servers_dir(servers.into());
+        let events = &mut ui.app.lsp.take_events().unwrap();
+        ui.app.load_settings();
+        ui.app.ws.open(&page).unwrap();
+        ui.send(Message::Fs(Vec::new()));
+        let doc = ui.app.ws.active_id();
+        wait(&mut ui, events, "the mistake", |app| {
+            app.diagnostics
+                .of(doc)
+                .iter()
+                .any(|d| d.message.contains("utnte"))
+        });
+        assert_eq!(ui.app.lsp.statuses(doc).len(), 2);
+        // The components of one, the tags of the other.
+        ui.type_text("<");
+        wait(&mut ui, events, "the completion", |app| {
+            let has = |label| app.completion.as_ref().is_some_and(|c| c.has(label));
+            has("krusty-prova") && has("section")
+        });
+        std::fs::remove_file(page).unwrap();
+        std::fs::remove_file(code).unwrap();
+    }
+
+    /// With the real typescript-language-server and only TypeScript 7 (without
+    /// `tsserver`): it asks for the installation, then uses what is in our folder.
+    #[test]
+    #[ignore = "vuole typescript-language-server, e un typescript con tsserver in KRUSTY_TYPESCRIPT"]
+    #[cfg(unix)]
+    fn our_typescript_replaces_one_without_tsserver() {
+        use crate::code_action::tests::wait;
+        let dir = crate::ui_test::TempDir::new("ts-7");
+        let mut ui = crate::ui_test::Ui::new(editor_core::Workspace::new(&dir.0));
+        let manager = ui.app.lsp.manager_mut().unwrap();
+        manager.set_servers_dir(dir.0.join("server"));
+        let events = &mut ui.app.lsp.take_events().unwrap();
+        ui.app.load_settings();
+        let package = "progetto/node_modules/typescript/package.json";
+        dir.write(
+            package,
+            "{ \"name\": \"typescript\", \"version\": \"7.1.2\" }",
+        );
+        dir.write("progetto/node_modules/typescript/lib/tsc.js", "");
+        let root = dir.0.join("progetto");
+        ui.app.ws.set_root(root);
+        let code = "const v = [1, 2].length;\n";
+        ui.app.ws.open(dir.write("progetto/a.ts", code)).unwrap();
+        ui.send(Message::Fs(Vec::new()));
+        let doc = ui.app.ws.active_id();
+        wait(&mut ui, events, "manca", |app| {
+            app.lsp.statuses(doc)[0].install.is_some()
+        });
+        let text = ui.app.lsp.statuses(doc).remove(0).text;
+        assert!(text.contains("tsserver"), "{text}");
+
+        // As npm would leave it.
+        let modules = dir.0.join("server/typescript-language-server/node_modules");
+        std::fs::create_dir_all(&modules).unwrap();
+        let typescript = std::env::var("KRUSTY_TYPESCRIPT").unwrap();
+        std::os::unix::fs::symlink(typescript, modules.join("typescript")).unwrap();
+        let command = "typescript-language-server".to_owned();
+        ui.send(Message::Lsp(crate::lsp::Msg::Installed(command, Ok(()))));
+        wait(&mut ui, events, "hint", |app| {
+            let hints = app.inlay_hints.of(doc);
+            hints.iter().any(|h| h.text.contains("number"))
+        });
+    }
+
+    /// With the real rust-analyzer: read at the start, and while it runs.
+    #[test]
+    #[ignore = "vuole rust-analyzer"]
+    fn rust_analyzer_follows_the_configuration() {
+        use crate::code_action::tests::wait;
+        let dir = crate::ui_test::TempDir::new("rust-settings");
+        // No project yet: the server starts after the configuration.
+        let mut ui = crate::ui_test::Ui::new(editor_core::Workspace::new(&dir.0));
+        dir.write(
+            "Cargo.toml",
+            "[package]\nname = \"prova\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        );
+        let code = "fn main() {\n    let v = somma(1, 2);\n}\n\n\
+                    fn somma(primo: u8, secondo: u8) -> u8 {\n    primo + secondo\n}\n";
+        let config = |parameters: bool, types: bool| {
+            let text = format!(
+                "[lsp.rust-analyzer.settings.rust-analyzer.inlayHints]\n\
+                 parameterHints.enable = {parameters}\ntypeHints.enable = {types}\n"
+            );
+            dir.write(".krustycode/config.toml", &text);
+        };
+        config(false, true);
+        ui.app.load_settings();
+        ui.app.ws.open(dir.write("src/main.rs", code)).unwrap();
+        ui.send(Message::Fs(Vec::new()));
+        let doc = ui.app.ws.active_id();
+        let events = &mut ui.app.lsp.take_events().unwrap();
+        let has = |app: &App, text: &str| {
+            let hints = app.inlay_hints.of(doc);
+            hints.iter().any(|h| h.text.contains(text))
+        };
+        wait(&mut ui, events, "solo i tipi", |app| {
+            has(app, "u8") && !has(app, "primo")
+        });
+        config(true, false);
+        ui.app.load_settings();
+        wait(&mut ui, events, "solo i nomi", |app| {
+            !has(app, "u8") && has(app, "primo")
+        });
     }
 }

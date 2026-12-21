@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use editor_lsp::lsp_types::request::References;
-use editor_lsp::lsp_types::{Location, ReferenceContext, ReferenceParams};
-use editor_lsp::{Encoding, uri};
+use editor_lsp::lsp_types::{Location, OneOf, ReferenceContext, ReferenceParams};
+use editor_lsp::{Encoding, First, uri};
 use iced::Task;
 
 use crate::goto::{Jump, Ticket};
@@ -22,28 +22,30 @@ impl App {
         let Some(manager) = self.lsp.manager() else {
             return Task::none();
         };
-        let supported = manager
-            .server_of(doc)
-            .and_then(|s| s.capabilities.as_ref())
-            .and_then(|c| c.references_provider.as_ref())
-            .is_some_and(|p| !matches!(p, editor_lsp::lsp_types::OneOf::Left(false)));
-        let Some((target, params)) = manager.position(doc, pos).filter(|_| supported) else {
+        let asked = manager.ask::<References>(
+            doc,
+            pos,
+            First::Beside,
+            |c| matches!(&c.references_provider, Some(p) if *p != OneOf::Left(false)),
+            &|position| ReferenceParams {
+                text_document_position: position,
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: ReferenceContext {
+                    include_declaration: true,
+                },
+            },
+            |locations| locations.as_ref().is_some_and(|l| !l.is_empty()),
+        );
+        let Some(asked) = asked else {
             self.notice = Some("Riferimenti non disponibili per questo file".into());
             return Task::none();
         };
-        let (_, result) = target.client.request::<References>(ReferenceParams {
-            text_document_position: params,
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-            context: ReferenceContext {
-                include_declaration: true,
-            },
-        });
-        let encoding = target.encoding;
+        let encoding = asked.encoding;
         let ticket = self.ticket();
         // Like a definition: a newer request (of either kind) wins.
         self.definition = Some(ticket);
-        Task::perform(result, move |r| {
+        Task::perform(asked.answer, move |r| {
             Message::References(ticket, encoding, Box::new(r))
         })
     }

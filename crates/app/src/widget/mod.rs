@@ -4,18 +4,19 @@
 pub mod clip;
 pub mod diff;
 pub mod fold;
-mod layout;
+mod inlay;
+pub mod layout;
 mod long;
 pub mod terminal;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use editor_core::grapheme::{line_end, line_start, line_text};
 use editor_core::ropey::Rope;
-use editor_core::{Command, DocId, Document, Movement, PaneId, Range, Searcher, Selection};
+use editor_core::{Command, DocId, Document, Movement, PaneId, Range, Searcher, Selection, Unit};
 use editor_git::Kind;
 use editor_syntax::{Span, Syntax};
 use iced::advanced::graphics::text::cosmic_text::FontSystem;
@@ -30,12 +31,15 @@ use iced::{
     Color, Element, Event, Length, Point, Rectangle, Size, Theme, Vector, keyboard, window,
 };
 
+use crate::commands::Cmd;
 use crate::diagnostics::{Diagnostic, Severity};
 use crate::frame_times::FrameTimes;
 use crate::keymap::{self, Action, Keymap};
+use crate::semantic::{self, Token};
 use crate::session::Scrolls;
 use crate::theme::{AppTheme, LINK, color};
 use crate::ui::{self, Icon};
+pub use inlay::Hint;
 pub use layout::Font;
 pub use layout::lock_fonts;
 use layout::{LineCache, TextStyle};
@@ -106,6 +110,8 @@ pub struct Popup<'a, Message> {
     /// Below the anchor's line if there is room (otherwise above), or the
     /// other way round.
     pub below: bool,
+    /// The mouse can go into it (to scroll it) without closing it.
+    pub reachable: bool,
     pub content: Element<'a, Message, Theme, Renderer>,
 }
 
@@ -140,6 +146,10 @@ pub struct EditorView<'a, Message> {
     theme: &'a AppTheme,
     /// Diagnostics of the document, sorted by start.
     diagnostics: &'a [Diagnostic],
+    /// The names the server knows, sorted: their colors over `syntax`.
+    tokens: Arc<Vec<Token>>,
+    /// Drawn between the text, sorted.
+    hints: Arc<Vec<Hint>>,
     /// The messages at the end of their lines.
     inline_messages: bool,
     /// Lines changed since the last commit, in order.
@@ -182,6 +192,16 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn diagnostics(mut self, diagnostics: &'a [Diagnostic]) -> Self {
         self.diagnostics = diagnostics;
+        self
+    }
+
+    pub fn tokens(mut self, tokens: Arc<Vec<Token>>) -> Self {
+        self.tokens = tokens;
+        self
+    }
+
+    pub fn hints(mut self, hints: Arc<Vec<Hint>>) -> Self {
+        self.hints = hints;
         self
     }
 
@@ -264,6 +284,8 @@ pub fn editor_view<'a, Message>(
         search: None,
         syntax: None,
         diagnostics: &[],
+        tokens: Arc::default(),
+        hints: Arc::default(),
         inline_messages: false,
         changes: Vec::new(),
         font: None,
@@ -283,6 +305,7 @@ pub fn editor_view<'a, Message>(
 #[derive(Debug, Default)]
 struct HighlightCache {
     key: Option<(DocId, u64, u64)>,
+    tokens: Arc<Vec<Token>>,
     first: usize,
     lines: Vec<Vec<Span>>,
 }
@@ -294,10 +317,12 @@ impl HighlightCache {
         id: DocId,
         doc: &Document,
         syntax: &Syntax,
+        tokens: &Arc<Vec<Token>>,
         visible: std::ops::Range<usize>,
     ) -> &[Vec<Span>] {
         let key = Some((id, doc.revision(), syntax.generation()));
         let covered = self.key == key
+            && Arc::ptr_eq(&self.tokens, tokens)
             && self.first <= visible.start
             && visible.end <= self.first + self.lines.len();
         if !covered {
@@ -319,8 +344,15 @@ impl HighlightCache {
                 }
                 from = to + 1;
             }
+            for (line, spans) in (first..).zip(&mut self.lines) {
+                let tokens = token_spans(rope, line, tokens);
+                if !tokens.is_empty() {
+                    *spans = semantic::over(spans, &tokens);
+                }
+            }
             self.first = first;
             self.key = key;
+            self.tokens = tokens.clone();
         }
         let from = (visible.start - self.first).min(self.lines.len());
         let to = (visible.end - self.first).min(self.lines.len());
@@ -337,6 +369,8 @@ struct State {
     cache: RefCell<LineCache>,
     highlights: RefCell<HighlightCache>,
     long_lines: RefCell<LongLines>,
+    /// Those of the view, for whoever measures a line.
+    hints: Arc<Vec<Hint>>,
     /// The width of the widget: how much of a long line is shaped.
     width: f32,
     /// Scroll in pixels (logical).
@@ -356,6 +390,12 @@ struct State {
     preedit: Option<input_method::Preedit>,
     /// Left button held after a click in the editor: moving extends the selection.
     is_dragging: bool,
+    /// After a double or triple click the drag goes by words or lines: the
+    /// unit, where it started, where the mouse was last.
+    drag_unit: Option<(Unit, usize, usize)>,
+    last_click: Option<mouse::Click>,
+    /// "Select all" was just asked: the view stays where it is.
+    hold: bool,
     /// The document shown: `scroll` and `last_seen` belong to it.
     doc_id: Option<DocId>,
     /// Scroll and `last_seen` of the other documents, restored when they
@@ -373,6 +413,8 @@ struct State {
     thumb_grab: Option<(bool, f32)>,
     /// The mouse is over the scrollbar (drawn brighter).
     over_scrollbar: bool,
+    /// Where the reachable popup was last drawn, in the window.
+    reachable: Cell<Rectangle>,
 }
 
 impl Default for State {
@@ -384,6 +426,7 @@ impl Default for State {
             cache: RefCell::default(),
             highlights: RefCell::default(),
             long_lines: RefCell::default(),
+            hints: Arc::default(),
             width: 0.0,
             scroll: Vector::ZERO,
             modifiers: keyboard::Modifiers::default(),
@@ -395,12 +438,16 @@ impl Default for State {
             told_scroll: None,
             preedit: None,
             is_dragging: false,
+            drag_unit: None,
+            last_click: None,
+            hold: false,
             doc_id: None,
             views: HashMap::new(),
             hover: None,
             link_pos: None,
             thumb_grab: None,
             over_scrollbar: false,
+            reachable: Cell::default(),
             centered: 0,
         }
     }
@@ -578,7 +625,9 @@ impl State {
     ) -> Piece {
         let rope = doc.rope();
         if !is_long(rope, line) {
-            return Piece::whole(cache.get(fonts, style, &line_text(rope, line)));
+            let text = line_text(rope, line);
+            let (text, _, slots) = inlay::weave(&text, &[], rope, line, &self.hints);
+            return Piece::whole(cache.get(fonts, style, &text), slots);
         }
         let columns = self.long_lines.borrow_mut().get(self.doc_id, doc, line);
         let cells = |x: f32| (x / style.char_width).max(0.0) as usize;
@@ -690,7 +739,8 @@ impl State {
                     let columns = self.long_lines.borrow_mut().get(self.doc_id, doc, line);
                     return columns.width() as f32 * style.char_width;
                 }
-                cache.get(fonts.raw(), style, &line_text(rope, line)).width
+                let piece = self.piece(fonts.raw(), &mut cache, style, doc, line);
+                piece.layout.width
             })
             .fold(0.0, f32::max);
         widest + SCROLL_MARGIN_COLS * style.char_width
@@ -855,6 +905,11 @@ impl<Message> EditorView<'_, Message> {
         self.selection().primary().head
     }
 
+    fn is_all_selected(&self) -> bool {
+        let r = self.selection().primary();
+        r.from() == 0 && r.to() == self.doc.rope().len_chars()
+    }
+
     fn publish(
         &self,
         shell: &mut Shell<'_, Message>,
@@ -949,6 +1004,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     at,
                     below: popup.below,
                     line_height,
+                    placed: popup.reachable.then_some(&state.reachable),
                 })))
             })
             .collect();
@@ -977,6 +1033,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         let first = self.scrolls.and_then(|s| s.get(self.pane, self.id));
         state.show_doc(self.id, first);
         state.width = limits.max().width;
+        state.hints = self.hints.clone();
         Node::new(limits.max())
     }
 
@@ -1034,7 +1091,11 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     state.center_on_cursor(self.doc, self.head(), bounds);
                     state.last_seen = Some(seen);
                     state.blink_start = *now;
+                } else if state.hold && self.is_all_selected() {
+                    // `last_seen` waits: the next move is followed, wherever
+                    // it goes.
                 } else if state.last_seen != Some(seen) {
+                    state.hold = false;
                     if state.last_seen.is_some() {
                         state.scroll_to_cursor(self.doc, self.head(), bounds);
                     }
@@ -1139,6 +1200,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     state.scroll.y += if m == Movement::PageUp { -delta } else { delta };
                     state.clamp_scroll(self.doc, bounds);
                 }
+                state.hold |= action == Action::Run(Cmd::SelectAll);
                 self.publish(shell, state, action, bounds.height);
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
@@ -1207,11 +1269,29 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                         }
                         // Alt+click adds a cursor; it does not start a drag.
                         let command = if state.modifiers.alt() {
+                            state.last_click = None;
                             Command::AddCursor { pos }
                         } else {
                             state.is_dragging = true;
                             let extend = state.modifiers.shift();
-                            Command::SetCursor { pos, extend }
+                            let button = mouse::Button::Left;
+                            let click = mouse::Click::new(point, button, state.last_click);
+                            state.last_click = Some(click);
+                            let unit = match click.kind() {
+                                _ if extend => None,
+                                mouse::click::Kind::Single => None,
+                                mouse::click::Kind::Double => Some(Unit::Word),
+                                mouse::click::Kind::Triple => Some(Unit::Line),
+                            };
+                            state.drag_unit = unit.map(|unit| (unit, pos, pos));
+                            match unit {
+                                Some(unit) => Command::SelectUnits {
+                                    unit,
+                                    origin: pos,
+                                    pos,
+                                },
+                                None => Command::SetCursor { pos, extend },
+                            }
                         };
                         self.publish(shell, state, command, bounds.height);
                     }
@@ -1223,7 +1303,17 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 // Outside the widget too: dragging past the edges scrolls via
                 // the cursor-following logic.
                 let pos = state.pos_at(self.doc, bounds, *position);
-                if pos != self.selection().primary().head {
+                if let Some((unit, origin, last)) = &mut state.drag_unit {
+                    if pos != *last {
+                        *last = pos;
+                        let command = Command::SelectUnits {
+                            unit: *unit,
+                            origin: *origin,
+                            pos,
+                        };
+                        self.publish(shell, state, command, bounds.height);
+                    }
+                } else if pos != self.selection().primary().head {
                     let command = Command::SetCursor { pos, extend: true };
                     self.publish(shell, state, command, bounds.height);
                 }
@@ -1243,6 +1333,15 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     .hover
                     .is_none_or(|(p, _, _)| p.distance(*position) > HOVER_SLOP);
                 if !moved {
+                    return;
+                }
+                if self.popups.iter().any(|p| p.reachable)
+                    && on_the_way(
+                        state.hover.map(|(p, _, _)| p),
+                        *position,
+                        state.reachable.get(),
+                    )
+                {
                     return;
                 }
                 if let (false, Some(on_pointer)) = (self.popups.is_empty(), &self.on_pointer) {
@@ -1346,7 +1445,9 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         let layouts: Vec<Piece> = {
             let mut highlights = state.highlights.borrow_mut();
             let spans = match self.syntax {
-                Some(syntax) => highlights.lines(self.id, self.doc, syntax, visible.clone()),
+                Some(syntax) => {
+                    highlights.lines(self.id, self.doc, syntax, &self.tokens, visible.clone())
+                }
                 None => &[],
             };
             let theme = self.syntax.map(|_| &self.theme.syntax);
@@ -1363,16 +1464,15 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                         .map_or(&[][..], Vec::as_slice);
                     let text = line_text(rope, line);
                     let link = self.link.filter(|_| state.link_pos.is_some());
-                    Piece::whole(match link_bytes(rope, line, link) {
-                        Some((from, to)) => cache.get_colored(
-                            fonts.raw(),
-                            style,
-                            &text,
-                            &with_link(line_spans, from, to),
-                            Some(&self.theme.syntax),
-                        ),
-                        None => cache.get_colored(fonts.raw(), style, &text, line_spans, theme),
-                    })
+                    let linked =
+                        link_bytes(rope, line, link).map(|(a, b)| with_link(line_spans, a, b));
+                    let spans = linked.as_deref().unwrap_or(line_spans);
+                    let (text, spans, slots) = inlay::weave(&text, spans, rope, line, &self.hints);
+                    let theme = theme.or_else(|| {
+                        (linked.is_some() || !slots.is_empty()).then_some(&self.theme.syntax)
+                    });
+                    let layout = cache.get_colored(fonts.raw(), style, &text, &spans, theme);
+                    Piece::whole(layout, slots)
                 })
                 .collect()
         };
@@ -1407,6 +1507,21 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             );
         }
 
+        // The labels of the inlay hints: a patch says they are not text.
+        for (line, layout) in visible.clone().zip(&layouts) {
+            for (x1, x2) in layout.hints() {
+                let rect = Rectangle::new(
+                    Point::new(left(layout) + x1 - 1.0, line_y(line) + 2.0),
+                    Size::new(x2 - x1 + 2.0, style.line_height - 4.0),
+                );
+                if let Some(bounds) = rect.intersection(&geo.text) {
+                    let mut patch = quad(bounds);
+                    patch.border = iced::border::rounded(ui::GRID);
+                    renderer.fill_quad(patch, color(ui.tab_active));
+                }
+            }
+        }
+
         // The link (Ctrl over a symbol): underlined.
         if state.link_pos.is_some() {
             let mut fonts = lock_fonts();
@@ -1416,7 +1531,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     continue;
                 };
                 let layout = state.piece(fonts.raw(), &mut cache, style, self.doc, line);
-                let (x1, x2) = (layout.x_for_byte(from), layout.x_for_byte(to));
+                let (x1, x2) = layout.span(from, to);
                 let rect = Rectangle::new(
                     Point::new(left(&layout) + x1, line_y(line) + style.line_height - 2.0),
                     Size::new(x2 - x1, 1.0),
@@ -1469,8 +1584,8 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     let layout = layout.get_or_insert_with(|| {
                         state.piece(fonts.raw(), &mut cache, style, self.doc, line)
                     });
-                    let x1 = layout.x_for_byte(rope.char_to_byte(from) - line_byte);
-                    let mut x2 = layout.x_for_byte(rope.char_to_byte(to) - line_byte);
+                    let byte = |pos| rope.char_to_byte(pos) - line_byte;
+                    let (x1, mut x2) = layout.span(byte(from), byte(to));
                     if covers_newline {
                         x2 += style.char_width * 0.5;
                     }
@@ -1499,7 +1614,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 };
                 // Brackets are ASCII: one byte.
                 let col = byte - rope.line_to_byte(line);
-                let (x1, x2) = (layout.x_for_byte(col), layout.x_for_byte(col + 1));
+                let (x1, x2) = layout.span(col, col + 1);
                 let rect = Rectangle::new(
                     Point::new(left(layout) + x1, line_y(line)),
                     Size::new(x2 - x1, style.line_height),
@@ -1888,8 +2003,8 @@ impl<Message> EditorView<'_, Message> {
                 let layout = state.piece(fonts.raw(), &mut cache, style, self.doc, line);
                 let left = layout.left(geo.origin_x, state.scroll.x);
                 let line_byte = rope.line_to_byte(line);
-                let x1 = layout.x_for_byte(rope.char_to_byte(from) - line_byte);
-                let mut x2 = layout.x_for_byte(rope.char_to_byte(to) - line_byte);
+                let byte = |pos| rope.char_to_byte(pos) - line_byte;
+                let (x1, mut x2) = layout.span(byte(from), byte(to));
                 // An empty range (or at the end of a line) still shows.
                 if x2 - x1 < style.char_width {
                     x2 = x1 + style.char_width;
@@ -1902,8 +2017,26 @@ impl<Message> EditorView<'_, Message> {
     }
 }
 
-/// A triangle wave from `x1` to `x2` (2 px high, 4 px period) made of 1 px
-/// quads: iced has no paths in custom widgets without `canvas`.
+/// The tokens on `line`, in bytes of the line (none on a long one).
+fn token_spans(rope: &Rope, line: usize, tokens: &[Token]) -> Vec<Span> {
+    let (start, end) = (line_start(rope, line), line_end(rope, line));
+    let from = tokens.partition_point(|t| t.start < start);
+    if tokens.get(from).is_none_or(|t| t.start >= end) || is_long(rope, line) {
+        return Vec::new();
+    }
+    let line_byte = rope.line_to_byte(line);
+    let byte = |pos: usize| rope.char_to_byte(pos.min(end)) - line_byte;
+    tokens[from..]
+        .iter()
+        .take_while(|t| t.start < end)
+        .map(|t| Span {
+            start: byte(t.start),
+            end: byte(t.end),
+            highlight: t.highlight,
+        })
+        .collect()
+}
+
 /// The link's part on `line`, in bytes of the line.
 fn link_bytes(rope: &Rope, line: usize, link: Option<(usize, usize)>) -> Option<(usize, usize)> {
     let (from, to) = link?;
@@ -1945,6 +2078,8 @@ fn with_link(spans: &[Span], from: usize, to: usize) -> Vec<Span> {
     out
 }
 
+/// A triangle wave from `x1` to `x2` (2 px high, 4 px period) made of 1 px
+/// quads: iced has no paths in custom widgets without `canvas`.
 fn squiggle(renderer: &mut Renderer, x1: f32, x2: f32, y: f32, color: Color, clip: Rectangle) {
     const OFFSETS: [f32; 4] = [0.0, 1.0, 2.0, 1.0];
     let (x1, x2) = (x1.round().max(clip.x), x2.round().min(clip.x + clip.width));
@@ -1981,6 +2116,28 @@ struct PopupOverlay<'a, 'b, Message> {
     at: Point,
     below: bool,
     line_height: f32,
+    /// Where to say its place.
+    placed: Option<&'b Cell<Rectangle>>,
+}
+
+/// Whether the mouse, now at `at`, is on a popup or going there from the
+/// symbol where it stopped.
+fn on_the_way(from: Option<Point>, at: Point, popup: Rectangle) -> bool {
+    /// How far sideways, before reaching it.
+    const SIDE: f32 = 60.0;
+    if popup.expand(HOVER_SLOP).contains(at) {
+        return true;
+    }
+    from.is_some_and(|from| {
+        let edge = if popup.y < from.y {
+            popup.y + popup.height
+        } else {
+            popup.y
+        };
+        let between = (from.y.min(edge)..=from.y.max(edge)).contains(&at.y);
+        // Not along the line: that is towards another symbol.
+        between && at.y != from.y && (at.x - from.x).abs() <= SIDE
+    })
 }
 
 impl<Message> overlay::Overlay<Message, Theme, Renderer> for PopupOverlay<'_, '_, Message> {
@@ -2003,7 +2160,11 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for PopupOverlay<'_, '_
             _ => bounds.height - size.height,
         };
         let x = self.at.x.min(bounds.width - size.width - 4.0).max(4.0);
-        node.move_to(Point::new(x, y.max(0.0)))
+        let at = Point::new(x, y.max(0.0));
+        if let Some(placed) = self.placed {
+            placed.set(Rectangle::new(at, size));
+        }
+        node.move_to(at)
     }
 
     fn draw(

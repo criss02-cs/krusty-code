@@ -262,6 +262,8 @@ mod tests {
             message: message.to_owned(),
             source: Some("prova".to_owned()),
             code: None,
+            raw: lsp_types::Diagnostic::default(),
+            server: 0,
         }
     }
 

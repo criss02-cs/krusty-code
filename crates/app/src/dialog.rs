@@ -53,10 +53,15 @@ pub fn pick_folder(dir: Option<&Path>) -> Task<Option<PathBuf>> {
     })
 }
 
-pub fn save_file(dir: Option<&Path>) -> Task<Option<PathBuf>> {
+/// `name`: the one suggested.
+pub fn save_file(dir: Option<&Path>, name: Option<String>) -> Task<Option<PathBuf>> {
     let dir = dir.map(Path::to_path_buf);
     modal(move |parent| {
-        let dialog = new_dialog(dir)
+        let mut dialog = new_dialog(dir);
+        if let Some(name) = name {
+            dialog = dialog.set_file_name(name);
+        }
+        let dialog = dialog
             .set_title("Salva con nome")
             .set_parent(&parent)
             .save_file();

@@ -20,6 +20,13 @@
 //!   della parola (intera) nei documenti aperti e, per il rename, anche nei
 //!   file `.rs` della radice non aperti (`documentChanges` con le versioni;
 //!   `--changes` usa `changes`);
+//! - `textDocument/inlayHint`: `: tipo` dopo il nome di ogni `let <nome>` e
+//!   `primo: ` dopo ogni `esempio(`;
+//! - `textDocument/semanticTokens/full`: ogni `let` è una parola chiave, ogni
+//!   `esempio` una funzione;
+//! - `textDocument/codeAction`: vedi [`Server::code_actions`]; il comando
+//!   `fake.prepend` chiede `workspace/applyEdit` e pubblica come diagnostica
+//!   la risposta (`applied <bool>`);
 //! - con `--watch` registra un watcher per `**/*.txt` (solo creazione e
 //!   cancellazione) e per ogni `didChangeWatchedFiles` pubblica una
 //!   diagnostica sul file con messaggio `watched <tipo>`;
@@ -69,6 +76,9 @@ struct Server {
     root: Option<PathBuf>,
     /// Completion requests so far (shown in an item, to see re-requests).
     completions: u64,
+    /// `initializationOptions`, the last `didChangeConfiguration` and the
+    /// last answer to `workspace/configuration` (`test/settings`).
+    settings: [Value; 3],
 }
 
 async fn send(out: &mut Stdout, body: Vec<u8>) {
@@ -83,6 +93,7 @@ async fn serve(opts: Opts) {
         docs: HashMap::new(),
         root: None,
         completions: 0,
+        settings: [Value::Null, Value::Null, Value::Null],
     };
     while let Ok(Some(body)) = reader.read().await {
         let Ok(msg) = Incoming::parse(&body) else {
@@ -90,17 +101,25 @@ async fn serve(opts: Opts) {
         };
         match msg {
             Incoming::Request { id, method, params } => {
+                if method == "workspace/executeCommand" {
+                    // Sent before the answer, as typescript-language-server.
+                    let edit = prepend(&params["arguments"][0]);
+                    let params = json!({ "edit": edit });
+                    send(
+                        &mut out,
+                        jsonrpc::request(APPLY_EDIT, "workspace/applyEdit", &params),
+                    )
+                    .await;
+                }
+                if method == "initialize" {
+                    server.settings[0] = params["initializationOptions"].clone();
+                }
                 let result = server.request(&method, &params);
                 send(&mut out, jsonrpc::response(&id, &Ok(result))).await;
             }
             Incoming::Notification { method, params } => match method.as_str() {
                 "initialized" => {
-                    let params = json!({ "items": [{ "section": "fake" }] });
-                    send(
-                        &mut out,
-                        jsonrpc::request(999, "workspace/configuration", &params),
-                    )
-                    .await;
+                    ask_settings(&mut out).await;
                     if opts.watch {
                         let params = json!({ "registrations": [{
                             "id": "txt",
@@ -115,6 +134,10 @@ async fn serve(opts: Opts) {
                         )
                         .await;
                     }
+                }
+                "workspace/didChangeConfiguration" => {
+                    server.settings[1] = params["settings"].clone();
+                    ask_settings(&mut out).await;
                 }
                 "workspace/didChangeWatchedFiles" => {
                     for change in params["changes"].as_array().into_iter().flatten() {
@@ -151,15 +174,46 @@ async fn serve(opts: Opts) {
                 "test/crash" => std::process::exit(3),
                 _ => {}
             },
+            Incoming::Response { id, result } if id == APPLY_EDIT => {
+                let applied = result.is_ok_and(|r| r["applied"] == true);
+                let uris: Vec<String> = server.docs.keys().cloned().collect();
+                for uri in uris {
+                    publish(&mut out, &uri, &format!("applied {applied}"), &Value::Null).await;
+                }
+            }
+            Incoming::Response { id, result } if id == SETTINGS => {
+                server.settings[2] = result.unwrap_or_default();
+            }
             Incoming::Response { .. } => {}
         }
     }
+}
+
+/// The id of our `workspace/configuration` requests.
+const SETTINGS: i64 = 999;
+
+async fn ask_settings(out: &mut Stdout) {
+    let params = json!({ "items": [{ "section": "fake.sezione" }] });
+    let body = jsonrpc::request(SETTINGS, "workspace/configuration", &params);
+    send(out, body).await;
+}
+
+/// The id of our `workspace/applyEdit` requests.
+const APPLY_EDIT: i64 = 997;
+
+/// A line on top of document `uri`.
+fn prepend(uri: &Value) -> Value {
+    let origin = json!({ "line": 0, "character": 0 });
+    let edit = json!({ "range": { "start": origin, "end": origin }, "newText": "# in cima\n" });
+    let uri = uri.as_str().unwrap_or_default();
+    json!({ "changes": { uri: [edit] } })
 }
 
 impl Server {
     fn request(&mut self, method: &str, params: &Value) -> Value {
         let utf8 = self.opts.utf8;
         match method {
+            "test/settings" => json!(self.settings),
             "initialize" => {
                 self.root = params["rootUri"]
                     .as_str()
@@ -180,7 +234,14 @@ impl Server {
                         "referencesProvider": true,
                         "documentSymbolProvider": true,
                         "workspaceSymbolProvider": true,
-                        "renameProvider": { "prepareProvider": true }
+                        "renameProvider": { "prepareProvider": true },
+                        "inlayHintProvider": true,
+                        "semanticTokensProvider": {
+                            "legend": { "tokenTypes": ["keyword", "function"], "tokenModifiers": [] },
+                            "full": true
+                        },
+                        "codeActionProvider": { "resolveProvider": true },
+                        "executeCommandProvider": { "commands": ["fake.prepend"] }
                     }
                 })
             }
@@ -283,6 +344,26 @@ impl Server {
                 }
             }
             "textDocument/rename" => self.rename(params),
+            "textDocument/inlayHint" => {
+                let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                match self.docs.get(uri) {
+                    Some(doc) => inlay_hints(&doc.text, utf8),
+                    None => Value::Null,
+                }
+            }
+            "textDocument/semanticTokens/full" => {
+                let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                match self.docs.get(uri) {
+                    Some(doc) => json!({ "data": semantic_tokens(&doc.text, utf8) }),
+                    None => Value::Null,
+                }
+            }
+            "textDocument/codeAction" => self.code_actions(params),
+            "codeAction/resolve" => {
+                let mut action = params.clone();
+                action["edit"] = action["data"].clone();
+                action
+            }
             _ => Value::Null,
         }
     }
@@ -295,6 +376,92 @@ impl Server {
             &doc.text,
             offset(&doc.text, &params["position"], self.opts.utf8),
         ))
+    }
+
+    /// At a word:
+    /// - `Tutto maiuscolo` (refactor): its edit comes with the resolve;
+    /// - `Non disponibile`: disabled;
+    /// - `Aggiungi in cima`: a bare command, `fake.prepend`;
+    /// - for each diagnostic sent with its `data`, `Correggi: <data>`
+    ///   (quickfix, preferred): `ok ` before it.
+    ///
+    /// Asked only for one of them:
+    /// - `source.fixAll`: `teh` becomes `the`, with the resolve;
+    /// - `source.organizeImports`: the first lines, those with `import`, in
+    ///   order.
+    fn code_actions(&self, params: &Value) -> Value {
+        let utf8 = self.opts.utf8;
+        let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+        let Some(doc) = self.docs.get(uri) else {
+            return Value::Null;
+        };
+        if let Some(only) = params["context"]["only"][0].as_str() {
+            let text = &doc.text;
+            let (from, to, new) = match only {
+                "source.fixAll" => match text.find("teh") {
+                    Some(at) => (at, at + 3, "the".to_owned()),
+                    None => return json!([]),
+                },
+                "source.organizeImports" => {
+                    let lines = text.split_inclusive('\n');
+                    let mut lines: Vec<_> = lines.take_while(|l| l.starts_with("import")).collect();
+                    let end = lines.iter().map(|l| l.len()).sum();
+                    lines.sort_unstable();
+                    (0, end, lines.concat())
+                }
+                _ => return Value::Null,
+            };
+            let range = json!({
+                "start": position(text, from, utf8), "end": position(text, to, utf8)
+            });
+            let edit = json!({ "changes": { uri: [{ "range": range, "newText": new }] } });
+            let place = if only == "source.fixAll" {
+                "data"
+            } else {
+                "edit"
+            };
+            return json!([{ "title": only, "kind": format!("{only}.finto"), place: edit }]);
+        }
+        let at = offset(&doc.text, &params["range"]["start"], utf8);
+        let Some((start, end)) = word_range(&doc.text, at) else {
+            return Value::Null;
+        };
+        let upper = json!({ "documentChanges": [{
+            "textDocument": { "uri": uri, "version": doc.version },
+            "edits": [{
+                "range": {
+                    "start": position(&doc.text, start, utf8),
+                    "end": position(&doc.text, end, utf8)
+                },
+                "newText": doc.text[start..end].to_uppercase()
+            }]
+        }] });
+        let mut out = vec![
+            json!({ "title": "Tutto maiuscolo", "kind": "refactor.rewrite", "data": upper }),
+            json!({
+                "title": "Non disponibile", "kind": "refactor",
+                "disabled": { "reason": "mai" }
+            }),
+            json!({ "title": "Aggiungi in cima", "command": "fake.prepend", "arguments": [uri] }),
+        ];
+        for d in params["context"]["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let Some(data) = d["data"].as_str() else {
+                continue;
+            };
+            let from = &d["range"]["start"];
+            let edit = json!({ "range": { "start": from, "end": from }, "newText": "ok " });
+            out.push(json!({
+                "title": format!("Correggi: {data}"),
+                "kind": "quickfix",
+                "isPreferred": true,
+                "edit": { "changes": { uri: [edit] } }
+            }));
+        }
+        Value::Array(out)
     }
 
     fn rename(&self, params: &Value) -> Value {
@@ -452,6 +619,52 @@ fn signature_help(text: &str, at: usize) -> Value {
     })
 }
 
+fn inlay_hints(text: &str, utf8: bool) -> Value {
+    let types = text.match_indices("let ").map(|(i, found)| {
+        let at = word_end(text, i + found.len());
+        json!({ "position": position(text, at, utf8), "label": ": tipo", "kind": 1 })
+    });
+    let parameters = text.match_indices("esempio(").map(|(i, found)| {
+        json!({
+            "position": position(text, i + found.len(), utf8),
+            "label": [{ "value": "primo:" }], "kind": 2, "paddingRight": true
+        })
+    });
+    Value::Array(types.chain(parameters).collect())
+}
+
+fn semantic_tokens(text: &str, utf8: bool) -> Vec<u64> {
+    let words = ["let", "esempio"];
+    let mut found: Vec<(usize, usize)> = (0..words.len())
+        .flat_map(|kind| {
+            text.match_indices(words[kind])
+                .map(move |(at, _)| (at, kind))
+        })
+        .collect();
+    found.sort_unstable();
+    let mut last = (0, 0);
+    let mut data = Vec::new();
+    for (at, kind) in found {
+        let p = position(text, at, utf8);
+        let number = |name: &str| p[name].as_u64().unwrap_or_default();
+        let (line, character) = (number("line"), number("character"));
+        let start = if line == last.0 {
+            character - last.1
+        } else {
+            character
+        };
+        data.extend([
+            line - last.0,
+            start,
+            words[kind].len() as u64,
+            kind as u64,
+            0,
+        ]);
+        last = (line, character);
+    }
+    data
+}
+
 /// Trailing whitespace removed, leading tabs turned into 4 spaces.
 /// The lines that start with `fn `: name and range.
 fn functions(text: &str, utf8: bool) -> Vec<(String, Value)> {
@@ -548,7 +761,8 @@ async fn publish(out: &mut Stdout, uri: &str, text: &str, version: &Value) {
         "version": version,
         "diagnostics": [{
             "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } },
-            "message": text
+            "message": text,
+            "data": "prova"
         }]
     });
     send(

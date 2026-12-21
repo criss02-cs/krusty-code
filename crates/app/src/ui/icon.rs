@@ -48,6 +48,8 @@ icons! {
     Reset => "rotate-ccw",
     Code => "code",
     Eye => "eye",
+    Archive => "archive",
+    Refresh => "refresh-cw",
 }
 
 impl Icon {

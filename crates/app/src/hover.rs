@@ -8,6 +8,7 @@
 use editor_core::DocId;
 use editor_lsp::lsp_types::request::HoverRequest;
 use editor_lsp::lsp_types::{Hover, HoverContents, HoverParams, MarkedString, MarkupKind};
+use editor_lsp::{First, Requests};
 use iced::Task;
 
 use crate::diagnostics::Diagnostic;
@@ -39,42 +40,38 @@ impl App {
             hover_ticket: ticket,
         });
         match (request, ticket) {
-            (Some((server, id, result)), Some(ticket)) => {
-                self.hover_request = Some((server, id));
-                Task::perform(result, move |r| Message::Hover(ticket, Box::new(r)))
+            (Some((requests, answer)), Some(ticket)) => {
+                self.hover_request = requests;
+                Task::perform(answer, move |r| Message::Hover(ticket, Box::new(r)))
             }
             _ => Task::none(),
         }
     }
 
-    /// Sends the hover request for char `pos` of `doc`: server, request id
-    /// and result.
+    /// Sends the hover request for char `pos` of `doc`.
     fn hover_params(
         &self,
         doc: DocId,
         pos: usize,
-    ) -> Option<(
-        editor_lsp::ServerId,
-        i64,
-        impl Future<Output = HoverResult> + use<>,
-    )> {
-        let manager = self.lsp.manager()?;
-        let server = manager.server_of(doc)?;
-        server.capabilities.as_ref()?.hover_provider.as_ref()?;
-        let (target, params) = manager.position(doc, pos)?;
-        let (id, result) = target.client.request::<HoverRequest>(HoverParams {
-            text_document_position_params: params,
-            work_done_progress_params: Default::default(),
-        });
-        Some((server.id, id, result))
+    ) -> Option<(Requests, impl Future<Output = HoverResult> + use<>)> {
+        let asked = self.lsp.manager()?.ask::<HoverRequest>(
+            doc,
+            pos,
+            First::Language,
+            |c| c.hover_provider.is_some(),
+            &|position| HoverParams {
+                text_document_position_params: position,
+                work_done_progress_params: Default::default(),
+            },
+            Option::is_some,
+        )?;
+        Some((asked.requests, asked.answer))
     }
 
     /// Hides the popup; its hover request, if still waiting, is cancelled.
     pub(crate) fn hide_popup(&mut self) {
         self.popup = None;
-        if let Some((server, id)) = self.hover_request.take() {
-            self.lsp.cancel(server, id);
-        }
+        self.lsp.cancel_all(&mut self.hover_request);
     }
 
     pub(crate) fn hover_result(&mut self, ticket: Ticket, result: HoverResult) {
@@ -86,7 +83,7 @@ impl App {
             return;
         }
         popup.hover_ticket = None;
-        self.hover_request = None;
+        self.hover_request.clear();
         if !current {
             return;
         }

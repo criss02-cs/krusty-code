@@ -17,6 +17,8 @@ pub struct Config {
     /// By language: the key is the language's name, case ignored
     /// (`rust`, `typescript`, `tsx`...).
     pub languages: BTreeMap<String, Language>,
+    /// What the language servers receive, by server name.
+    pub lsp: BTreeMap<String, Server>,
     pub files: Files,
     pub terminal: Terminal,
     pub log: Log,
@@ -30,6 +32,7 @@ impl Default for Config {
             theme: DEFAULT_THEME.to_owned(),
             editor: Editor::default(),
             languages: BTreeMap::new(),
+            lsp: BTreeMap::new(),
             files: Files::default(),
             terminal: Terminal::default(),
             log: Log::default(),
@@ -52,14 +55,27 @@ pub struct Editor {
     pub line_height: Option<f32>,
     /// The message of a diagnostic at the end of its line.
     pub inline_diagnostics: bool,
+    /// Types and names of parameters the server adds between the text.
+    pub inlay_hints: bool,
+    /// Who changed the line of the cursor last, in the status bar.
+    pub blame: bool,
+    /// Names colored by what they are for the server.
+    pub semantic_tokens: bool,
     #[serde(deserialize_with = "tab_size")]
     pub tab_size: u32,
     pub insert_spaces: bool,
     /// The indentation of the text wins over `tab_size`/`insert_spaces`
     /// (`.editorconfig` wins over both).
     pub detect_indentation: bool,
+    /// Typing an opening bracket or quote also inserts the closing one.
+    pub auto_close_brackets: bool,
+    /// Pasted lines take the indentation of the place they go to.
+    pub indent_on_paste: bool,
     /// None: each language's default (on for Rust).
     pub format_on_save: Option<bool>,
+    /// The fixes the server is sure about (`source.fixAll`).
+    pub fix_on_save: bool,
+    pub organize_imports_on_save: bool,
 }
 
 impl Default for Editor {
@@ -69,10 +85,17 @@ impl Default for Editor {
             font_size: 13.5,
             line_height: None,
             inline_diagnostics: true,
+            inlay_hints: true,
+            blame: true,
+            semantic_tokens: true,
             tab_size: 4,
             insert_spaces: true,
             detect_indentation: true,
+            auto_close_brackets: true,
+            indent_on_paste: true,
             format_on_save: None,
+            fix_on_save: false,
+            organize_imports_on_save: false,
         }
     }
 }
@@ -84,6 +107,8 @@ pub struct Language {
     pub tab_size: Option<u32>,
     pub insert_spaces: Option<bool>,
     pub format_on_save: Option<bool>,
+    pub fix_on_save: Option<bool>,
+    pub organize_imports_on_save: Option<bool>,
     pub lsp: Option<Lsp>,
 }
 
@@ -94,6 +119,18 @@ pub struct Lsp {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+}
+
+/// The settings of a language server, whatever they are: only the server
+/// knows them.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Server {
+    /// By section, as in the settings of VS Code
+    /// (`settings.rust-analyzer.check.command`).
+    pub settings: toml::Table,
+    /// `initializationOptions`: read by the server only when it starts.
+    pub init_options: Option<toml::Table>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -191,6 +228,18 @@ impl Config {
                     .iter()
                     .any(|l| l.eq_ignore_ascii_case(language))
             })
+    }
+
+    pub fn fix_on_save(&self, language: &str) -> bool {
+        self.language(language)
+            .and_then(|l| l.fix_on_save)
+            .unwrap_or(self.editor.fix_on_save)
+    }
+
+    pub fn organize_imports_on_save(&self, language: &str) -> bool {
+        self.language(language)
+            .and_then(|l| l.organize_imports_on_save)
+            .unwrap_or(self.editor.organize_imports_on_save)
     }
 
     /// `(tab size, spaces)` for `language` (None: no language).

@@ -248,6 +248,15 @@ impl Ui {
         })
     }
 
+    /// How far the scrollable `id` is scrolled to the right.
+    pub fn scroll_x(&mut self, id: Id) -> f32 {
+        self.with(|ui, renderer, _| {
+            let mut found = ScrollX(id, 0.0);
+            ui.operate(renderer, &mut found);
+            found.1
+        })
+    }
+
     /// How many widgets think they have the keyboard.
     pub fn focused(&mut self) -> usize {
         self.with(|ui, renderer, _| {
@@ -338,11 +347,49 @@ impl Ui {
     }
 }
 
+struct ScrollX(Id, f32);
+
+impl Operation for ScrollX {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        _bounds: Rectangle,
+        _content: Rectangle,
+        translation: iced::Vector,
+        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&self.0) {
+            self.1 = translation.x;
+        }
+    }
+}
+
 struct Find(Id, Option<Rectangle>);
 
 impl Operation for Find {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         operate(self);
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&self.0) {
+            self.1 = Some(bounds);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        _content: Rectangle,
+        _translation: iced::Vector,
+        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        self.container(id, bounds);
     }
 
     fn focusable(&mut self, id: Option<&Id>, bounds: Rectangle, _: &mut dyn Focusable) {
@@ -420,6 +467,8 @@ fn look() {
         message: "len() conta i byte: usa chars().count()".into(),
         source: Some("clippy".into()),
         code: Some("needless_borrow".into()),
+        raw: editor_lsp::lsp_types::Diagnostic::default(),
+        server: 0,
     };
     let id = ui.app.ws.active_id();
     let list = vec![
@@ -479,4 +528,45 @@ fn look() {
         ui.frame();
     }
     ui.shot("terminal");
+}
+
+/// The hover stays while the mouse goes into it, scrolls there, and closes
+/// when it leaves.
+#[test]
+fn the_hover_scrolls() {
+    let dir = TempDir::new("hover-scroll");
+    let file = dir.write("a.txt", &"parola parola\n".repeat(60));
+    let mut ws = Workspace::new(&dir.0);
+    ws.open(&file).unwrap();
+    let mut ui = Ui::new(ws);
+    let id = ui.app.ws.active_id();
+    let editor = ui.bounds(crate::widget::EDITOR_ID);
+    let from = (editor.x + 120.0, editor.y + 30.0);
+    ui.move_to(from.0, from.1);
+    let text: Vec<_> = (0..60).map(|i| format!("riga {i}")).collect();
+    let open = |ui: &mut Ui| {
+        ui.app.popup = Some(crate::popup::Popup {
+            doc: id,
+            anchor: 0,
+            diagnostics: Vec::new(),
+            hover: crate::markdown::parse(&text.join("\n\n"), &ui.app.theme.syntax),
+            hover_ticket: None,
+        });
+        ui.frame();
+    };
+    // The mouse rests, then the popup opens.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    ui.frame();
+    open(&mut ui);
+    let before = ui.shot("hover-long");
+    ui.move_to(from.0 + 5.0, from.1 + 30.0);
+    ui.move_to(from.0 + 10.0, from.1 + 150.0);
+    assert!(ui.app.popup.is_some(), "on the way, and inside");
+    ui.wheel(-5.0);
+    ui.frame();
+    assert!(ui.app.popup.is_some());
+    assert!(ui.shot("hover-scrolled") != before);
+    // Out of it, on the text below.
+    ui.move_to(from.0, editor.y + editor.height - 20.0);
+    assert!(ui.app.popup.is_none());
 }

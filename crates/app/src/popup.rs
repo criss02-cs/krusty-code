@@ -5,7 +5,7 @@
 use editor_core::DocId;
 use iced::font::{Style, Weight};
 use iced::widget::text::{Span, Wrapping};
-use iced::widget::{Column, column, container, rich_text, row, text};
+use iced::widget::{Column, column, container, rich_text, row, scrollable, text};
 use iced::{Alignment, Element, Font, Length};
 
 use crate::diagnostics::{Diagnostic, Severity};
@@ -42,7 +42,11 @@ impl Popup {
             parts.push(container(items).padding([2.5 * GRID, 3.0 * GRID]).into());
         }
         parts.extend(card(&self.hover, theme));
-        sections(parts, theme)
+        // As tall as the widget lets it be; the rest scrolls.
+        let content = scrollable(stacked(parts, theme))
+            .direction(ui::list_bar())
+            .style(ui::scroll_style(theme.ui));
+        ui::popover(content, theme).clip(true).into()
     }
 }
 
@@ -51,6 +55,13 @@ pub fn sections<'a, Message: 'a>(
     parts: Vec<Element<'a, Message>>,
     theme: &AppTheme,
 ) -> Element<'a, Message> {
+    ui::popover(stacked(parts, theme), theme).clip(true).into()
+}
+
+fn stacked<'a, Message: 'a>(
+    parts: Vec<Element<'a, Message>>,
+    theme: &AppTheme,
+) -> Column<'a, Message> {
     let mut all = Column::new();
     for (i, part) in parts.into_iter().enumerate() {
         if i > 0 {
@@ -59,8 +70,7 @@ pub fn sections<'a, Message: 'a>(
         all = all.push(part);
     }
     // After the lines, which would make it as wide as it can be.
-    let all = all.width(Length::Shrink);
-    ui::popover(all, theme).clip(true).into()
+    all.width(Length::Shrink)
 }
 
 /// The answer of a hover: the signature (the code it starts with) in a part

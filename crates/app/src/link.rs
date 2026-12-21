@@ -8,10 +8,9 @@
 //! solo per il documento e la `revision` con cui è stato chiesto.
 
 use editor_core::movement::word_at;
-use editor_lsp::lsp_types::request::GotoDefinition;
-use editor_lsp::lsp_types::{GotoDefinitionParams, GotoDefinitionResponse};
+use editor_lsp::lsp_types::GotoDefinitionResponse;
 use editor_lsp::position::from_lsp;
-use editor_lsp::{Encoding, ServerId};
+use editor_lsp::{Encoding, Requests};
 use iced::Task;
 
 use crate::goto::{DefinitionResult, Ticket};
@@ -21,8 +20,8 @@ use crate::{App, Message};
 pub struct Link {
     /// The word under the mouse that was asked about, and its ticket.
     asked: Option<((usize, usize), Ticket)>,
-    /// The request still waiting, to cancel it.
-    request: Option<(ServerId, i64)>,
+    /// The requests still waiting, to cancel them.
+    requests: Requests,
     /// The range shown as a link, valid for the ticket's document and text.
     shown: Option<((usize, usize), Ticket)>,
 }
@@ -37,9 +36,7 @@ impl App {
     pub(crate) fn clear_link(&mut self) {
         self.link.asked = None;
         self.link.shown = None;
-        if let Some((server, id)) = self.link.request.take() {
-            self.lsp.cancel(server, id);
-        }
+        self.lsp.cancel_all(&mut self.link.requests);
     }
 
     /// The mouse is at `pos` with Ctrl held (`None`: released or gone).
@@ -57,35 +54,13 @@ impl App {
         }
         self.clear_link();
         let doc = self.ws.active_id();
-        let Some(manager) = self.lsp.manager() else {
+        let Some((requests, encoding, answer)) = self.ask_definition(doc, word.0) else {
             return Task::none();
         };
-        let Some(server) = manager
-            .server_of(doc)
-            .filter(|s| {
-                s.capabilities
-                    .as_ref()
-                    .is_some_and(|c| c.definition_provider.is_some())
-            })
-            .map(|s| s.id)
-        else {
-            return Task::none();
-        };
-        let Some((target, params)) = manager.position(doc, word.0) else {
-            return Task::none();
-        };
-        let (id, result) = target
-            .client
-            .request::<GotoDefinition>(GotoDefinitionParams {
-                text_document_position_params: params,
-                work_done_progress_params: Default::default(),
-                partial_result_params: Default::default(),
-            });
-        let encoding = target.encoding;
         let ticket = self.ticket();
         self.link.asked = Some((word, ticket));
-        self.link.request = Some((server, id));
-        Task::perform(result, move |r| {
+        self.link.requests = requests;
+        Task::perform(answer, move |r| {
             Message::Link(ticket, encoding, Box::new(r))
         })
     }
@@ -102,7 +77,7 @@ impl App {
         if asked != ticket || !self.is_current(ticket) {
             return;
         }
-        self.link.request = None;
+        self.link.requests.clear();
         let response = match result {
             Ok(Some(response)) => response,
             _ => return,

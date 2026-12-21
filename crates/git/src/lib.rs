@@ -1,16 +1,19 @@
 //! Git con `gix`, in sola lettura: branch, stato dei file, testo di
-//! riferimento di un file e differenze con quello in memoria. L'unica
-//! scrittura, il cambio di branch, la fa il programma `git` (`branch.rs`). Nessuna
-//! dipendenza di UI. Ogni funzione apre il repository da sé e può essere
+//! riferimento di un file e differenze con quello in memoria. Tutte le
+//! scritture (branch, commit, staging, stash) le fa il programma `git`, come
+//! il blame. Nessuna dipendenza di UI. Ogni funzione apre il repository da sé e può essere
 //! lenta: va chiamata da un thread.
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+mod blame;
 mod branch;
 mod commit;
 mod diff;
+mod index;
 mod log;
 mod remote;
+mod stash;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -21,11 +24,14 @@ use gix::status::index_worktree::iter::Summary;
 use gix::status::tree_index::TrackRenames;
 use gix::status::{Item, UntrackedFiles};
 
+pub use blame::{Blame, Origin};
 pub use branch::{Branches, Switch, switch};
 pub use commit::{CommitFile, CommitFiles};
 pub use diff::{Hunk, Kind, Revert, hunks, revert};
-pub use log::{Commit, Graph, Log, RefKind};
-pub use remote::{Committed, commit, discard, pull, push, stage};
+pub use index::{part, stage, stage_all, stage_hunks, unstage, unstage_all};
+pub use log::{Commit, Graph, Log, MAX_AWAY, RefKind};
+pub use remote::{Committed, commit, discard, fetch, pull, push};
+pub use stash::{Stash, stash, stashes, unstash};
 
 /// Larger files have no reference text (and so no marks).
 const MAX_BASE: usize = 16 * 1024 * 1024;
@@ -69,6 +75,15 @@ pub struct Snapshot {
     files: HashMap<PathBuf, Status>,
     /// The same, sorted by path.
     changes: Vec<(PathBuf, Status)>,
+    /// What the next commit has, and what it does not; a file may be in both.
+    staged: Vec<(PathBuf, Status)>,
+    unstaged: Vec<(PathBuf, Status)>,
+    /// The commits to push and to pull (None: no remote branch to follow).
+    pub away: Option<(usize, usize)>,
+    /// How many times changes were put aside (`git stash`).
+    pub stashes: usize,
+    /// The last commit, with its message (None: no commits yet).
+    pub last: Option<(Oid, String)>,
     /// Folders with something different inside.
     folders: HashMap<PathBuf, Status>,
     /// Untracked folders given whole (another repository): all they contain
@@ -89,6 +104,9 @@ impl Snapshot {
         };
         let mut out = Self {
             head: head(&repo),
+            away: log::away(&repo),
+            stashes: stash_count(&repo),
+            last: last(&repo),
             ..Self::default()
         };
         out.read_statuses(&repo, &names)
@@ -125,7 +143,20 @@ impl Snapshot {
             if status == Status::Untracked && path.is_dir() {
                 self.new_folders.insert(path.clone());
             }
+            let side = match item {
+                Item::TreeIndex(_) => &mut self.staged,
+                Item::IndexWorktree(_) => &mut self.unstaged,
+            };
+            side.push((path.clone(), status));
             self.add(path, status);
+        }
+        // The index of a conflict also differs from the last commit.
+        let conflicts = &self.files;
+        self.staged
+            .retain(|(p, _)| conflicts.get(p) != Some(&Status::Conflict));
+        for side in [&mut self.staged, &mut self.unstaged] {
+            side.sort_by(|a, b| a.0.cmp(&b.0));
+            side.dedup_by(|a, b| a.0 == b.0);
         }
         for (path, status) in &self.files {
             self.changes.push((path.clone(), *status));
@@ -185,6 +216,16 @@ impl Snapshot {
     /// Every file that differs from the last commit, by path.
     pub fn changes(&self) -> &[(PathBuf, Status)] {
         &self.changes
+    }
+
+    /// What the next commit has, by path.
+    pub fn staged(&self) -> &[(PathBuf, Status)] {
+        &self.staged
+    }
+
+    /// The changes that are not staged, by path; conflicts too.
+    pub fn unstaged(&self) -> &[(PathBuf, Status)] {
+        &self.unstaged
     }
 
     pub fn status(&self, path: &Path) -> Option<Status> {
@@ -259,6 +300,22 @@ fn head(repo: &gix::Repository) -> Option<Head> {
             Some(Head::Commit(id.to_hex_with_len(7).to_string()))
         }
     }
+}
+
+fn last(repo: &gix::Repository) -> Option<(Oid, String)> {
+    let commit = repo.head_commit().ok()?;
+    let message = commit.message_raw_sloppy().to_str_lossy();
+    Some((Oid(commit.id), message.trim().to_owned()))
+}
+
+/// The older ones are only in the log of the reference.
+fn stash_count(repo: &gix::Repository) -> usize {
+    let Ok(stash) = repo.find_reference("refs/stash") else {
+        return 0;
+    };
+    let mut log = stash.log_iter();
+    let lines = log.all().ok().flatten();
+    lines.map_or(1, |lines| lines.count().max(1))
 }
 
 /// `path` relative to the working tree, with `/`; None outside it.
@@ -466,6 +523,19 @@ mod tests {
                 (&staged, Status::New),
             ]
         );
+        let of = |side: &[(PathBuf, Status)]| side.to_vec();
+        assert_eq!(of(s.staged()), [(staged.clone(), Status::New)]);
+        assert_eq!(
+            of(s.unstaged()),
+            [
+                (untracked.clone(), Status::Untracked),
+                (removed.clone(), Status::Deleted),
+                (modified.clone(), Status::Modified),
+                (staged.clone(), Status::Modified),
+            ]
+        );
+        assert_eq!(s.last.as_ref().map(|(_, m)| m.as_str()), Some("x"));
+        assert_eq!((s.away, s.stashes), (None, 0));
         // Staged as removed, but still on disk; staged as new, but gone.
         repo.git(&["rm", "-q", "--cached", "src/same.rs"]);
         std::fs::remove_file(&staged).unwrap();
@@ -645,5 +715,36 @@ mod tests {
         assert_eq!(s.head, Some(Head::Branch("altro".into())));
         let disk = repo.0.ancestors().last().unwrap().to_path_buf();
         assert_eq!(Snapshot::read(&disk, &[]), Ok(None));
+    }
+
+    #[test]
+    fn commits_to_push_and_to_pull() {
+        let repo = Repo::new("away");
+        let commit = || repo.git(&["commit", "-q", "--allow-empty", "-m", "x"]);
+        commit();
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repo.git(&["config", "remote.origin.url", "x"]);
+        repo.git(&[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ]);
+        assert_eq!(repo.read(&[]).away, None, "nothing followed");
+        repo.git(&["config", "branch.main.remote", "origin"]);
+        repo.git(&["config", "branch.main.merge", "refs/heads/main"]);
+        assert_eq!(repo.read(&[]).away, Some((0, 0)));
+        commit();
+        commit();
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
+        assert_eq!(repo.read(&[]).away, Some((1, 0)));
+        repo.git(&["reset", "-q", "--hard", "HEAD~2"]);
+        assert_eq!(repo.read(&[]).away, Some((0, 1)));
+        repo.git(&["commit", "-q", "--allow-empty", "-m", "altro"]);
+        assert_eq!(repo.read(&[]).away, Some((1, 1)));
+        for text in ["a\n", "b\n"] {
+            repo.write("a.txt", text);
+            repo.git(&["stash", "push", "-q", "-u"]);
+        }
+        assert_eq!(repo.read(&[]).stashes, 2);
     }
 }

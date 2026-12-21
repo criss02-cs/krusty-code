@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 
 use editor_core::{Command, Ctx, DocId, Document, Range, Selection, Workspace};
 use editor_lsp::lsp_types::FileChangeType;
-use editor_lsp::manager::{Manager, Status};
-use editor_lsp::servers::ServerConfig;
+use editor_lsp::manager::{First, Manager, Status};
+use editor_lsp::servers::{Framework, ServerConfig, ServerSettings};
 use editor_lsp::{Event, ServerEvent};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 fn registry(args: &[&str]) -> Vec<ServerConfig> {
@@ -63,6 +63,7 @@ async fn start(manager: &mut Manager, doc: &Document) -> u64 {
     let root = std::env::current_dir().unwrap();
     let start = manager
         .open(doc_id(), &file(), "Rust", doc.rope(), &root)
+        .pop()
         .expect("a server to start");
     let result = start.init.await;
     manager.initialized(start.server, start.process, result);
@@ -176,6 +177,7 @@ async fn missing_program_is_reported_and_nothing_breaks() {
     assert!(
         manager
             .open(doc_id(), &file(), "Rust", doc.rope(), root)
+            .pop()
             .is_none()
     );
     assert_eq!(manager.servers()[0].status, Status::NotFound);
@@ -189,6 +191,7 @@ async fn missing_program_is_reported_and_nothing_breaks() {
     assert!(
         manager
             .open(next, &other, "Rust", doc.rope(), root)
+            .pop()
             .is_none()
     );
     assert_eq!(manager.servers().len(), 1);
@@ -196,6 +199,7 @@ async fn missing_program_is_reported_and_nothing_breaks() {
     assert!(
         manager
             .open(next, &file(), "TOML", doc.rope(), root)
+            .pop()
             .is_none()
     );
 }
@@ -225,6 +229,7 @@ async fn installed_servers_are_found_and_retried() {
     assert!(
         manager
             .open(doc_id(), &file(), "Rust", doc.rope(), &root)
+            .pop()
             .is_none()
     );
     assert_eq!(manager.servers()[0].status, Status::NotFound);
@@ -330,6 +335,7 @@ async fn m4b_requests(args: &'static [&'static str]) {
     let doc = Document::from_text(text);
     let start = manager
         .open(doc_id(), &path, "Rust", doc.rope(), &root)
+        .pop()
         .unwrap();
     let result = start.init.await;
     manager.initialized(start.server, start.process, result);
@@ -466,6 +472,71 @@ async fn m4b_requests_utf8() {
     m4b_requests(&["--utf8"]).await;
 }
 
+#[tokio::test]
+async fn code_actions_are_resolved_and_commands_ask_for_edits() {
+    use lsp_types::request::{CodeActionRequest, CodeActionResolveRequest, ExecuteCommand};
+    use lsp_types::{
+        CodeActionContext, CodeActionOrCommand, CodeActionParams, ExecuteCommandParams,
+        TextDocumentIdentifier,
+    };
+
+    let mut manager = Manager::with_registry(registry(&[])).unwrap();
+    let mut events = manager.take_events().unwrap();
+    let doc = Document::from_text("uno due\n");
+    start(&mut manager, &doc).await;
+    published(&mut events).await;
+    let (target, at) = manager.position(doc_id(), 5).unwrap();
+    let (_, actions) = target
+        .client
+        .request::<CodeActionRequest>(CodeActionParams {
+            text_document: TextDocumentIdentifier {
+                uri: target.uri.clone(),
+            },
+            range: lsp_types::Range::new(at.position, at.position),
+            context: CodeActionContext::default(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+    let actions = actions.await.unwrap().unwrap();
+    let CodeActionOrCommand::CodeAction(upper) = actions[0].clone() else {
+        panic!("{actions:?}");
+    };
+    assert!(upper.edit.is_none());
+    let (_, resolved) = target.client.request::<CodeActionResolveRequest>(upper);
+    assert!(resolved.await.unwrap().edit.is_some());
+
+    // The command: the server asks for the edit, and hears what became of it.
+    let CodeActionOrCommand::Command(command) = actions[2].clone() else {
+        panic!("{actions:?}");
+    };
+    let (_, done) = target
+        .client
+        .request::<ExecuteCommand>(ExecuteCommandParams {
+            command: command.command,
+            arguments: command.arguments.unwrap_or_default(),
+            work_done_progress_params: Default::default(),
+        });
+    done.await.unwrap();
+    let Event::Request { id, method, params } = next_request(&mut events).await else {
+        panic!("a request");
+    };
+    assert_eq!(method, "workspace/applyEdit");
+    assert!(params["edit"]["changes"].is_object());
+    target
+        .client
+        .respond(&id, serde_json::json!({ "applied": true }));
+    assert_eq!(published_text(&mut events).await, "applied true");
+    manager.shutdown_all().await;
+}
+
+async fn next_request(events: &mut UnboundedReceiver<ServerEvent>) -> Event {
+    loop {
+        if let event @ Event::Request { .. } = next(events).await {
+            return event;
+        }
+    }
+}
+
 /// A "server" that is a shell script.
 #[cfg(unix)]
 fn script(text: &str) -> Vec<ServerConfig> {
@@ -545,6 +616,7 @@ async fn a_server_that_ignores_exit_is_killed() {
     let root = std::env::current_dir().unwrap();
     manager
         .open(doc_id(), &file(), "Rust", doc.rope(), &root)
+        .pop()
         .unwrap();
     // Written by the shell before it becomes `sleep`.
     let pid = loop {
@@ -579,6 +651,7 @@ async fn stderr_that_is_not_utf8_does_not_stop_the_server() {
     let root = std::env::current_dir().unwrap();
     manager
         .open(doc_id(), &file(), "Rust", doc.rope(), &root)
+        .pop()
         .unwrap();
     let Event::Closed { status, .. } = next_closed(&mut events).await else {
         unreachable!()
@@ -628,9 +701,159 @@ async fn a_prepared_server_is_the_one_documents_use() {
     assert!(
         manager
             .open(doc_id(), &file(), "Rust", doc.rope(), &root)
+            .pop()
             .is_none()
     );
     assert_eq!(manager.servers().len(), 1);
     assert_eq!(published(&mut events).await.0, "fn main() {}\n");
     manager.shutdown_all().await;
+}
+
+/// What the server knows of its settings, once it is `expected`:
+/// `initializationOptions`, the last notification, the last answer.
+async fn told(manager: &Manager, expected: Value) {
+    let start = Instant::now();
+    loop {
+        let client = manager.target(doc_id()).unwrap().client;
+        let told = client.request_raw("test/settings", Value::Null).1.await;
+        if told.as_ref() == Ok(&expected) {
+            return;
+        }
+        assert!(start.elapsed().as_secs() < 5, "{told:?}");
+    }
+}
+
+#[tokio::test]
+async fn settings_are_given_at_the_start_and_when_they_change() {
+    let settings = |value: &str, init: Option<Value>| {
+        let Value::Object(settings) = json!({ "fake": { "sezione": value } }) else {
+            unreachable!()
+        };
+        let init_options = init;
+        let settings = ServerSettings {
+            settings,
+            init_options,
+        };
+        std::collections::HashMap::from([("fake".to_owned(), settings)])
+    };
+    let all = |value: &str| json!({ "fake": { "sezione": value } });
+    let mut manager = Manager::with_registry(registry(&[])).unwrap();
+    let mut events = manager.take_events().unwrap();
+    assert!(manager.set_settings(settings("a", None)).is_empty());
+    let doc = Document::from_text("x");
+    let id = start(&mut manager, &doc).await;
+    told(&manager, json!([{ "sezione": "a" }, all("a"), ["a"]])).await;
+
+    // While it runs: nothing to restart, unless the options change.
+    assert!(manager.set_settings(settings("b", None)).is_empty());
+    told(&manager, json!([{ "sezione": "a" }, all("b"), ["b"]])).await;
+    let new = || settings("b", Some(json!({ "o": 1 })));
+    assert_eq!(manager.set_settings(new()), ["fake"]);
+    assert!(manager.set_settings(new()).is_empty(), "said once");
+
+    manager
+        .target(doc_id())
+        .unwrap()
+        .client
+        .notify_raw("test/crash", Value::Null);
+    next_closed(&mut events).await;
+    manager.closed(id, false, None);
+    // Stopped on its own: other settings are a reason to try again.
+    assert!(manager.set_settings(new()).is_empty());
+    assert!(manager.try_again().is_empty());
+    let other = settings("b", Some(json!({ "o": 2 })));
+    assert!(manager.set_settings(other).is_empty());
+    let start = manager.try_again().pop().unwrap();
+    assert!(manager.try_again().is_empty());
+    let result = start.init.await;
+    manager.initialized(start.server, start.process, result);
+    told(&manager, json!([{ "o": 2 }, all("b"), ["b"]])).await;
+    manager.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn a_template_has_the_server_of_its_framework_too() {
+    let root = temp_root("beside");
+    let page = root.join("a.html");
+    let config = |name: &str, beside| ServerConfig {
+        beside,
+        ..ServerConfig::new(
+            name,
+            env!("CARGO_BIN_EXE_fake-lsp"),
+            &[],
+            &[("HTML", "html"), ("TypeScript", "typescript")],
+        )
+    };
+    let servers = vec![
+        config("angular", Some(Framework::Angular)),
+        config("html", None),
+    ];
+    let mut manager = Manager::with_registry(servers).unwrap();
+    let mut events = manager.take_events().unwrap();
+    let mut doc = Document::from_text("<p>\n");
+    doc.track_changes();
+
+    // Not a project of the framework: only the server of the language.
+    let starts = manager.open(doc_id(), &page, "HTML", doc.rope(), &root);
+    assert_eq!(starts.len(), 1);
+    manager.close(doc_id());
+    std::fs::write(root.join("angular.json"), "{}").unwrap();
+    let more = manager.open(doc_id(), &page, "HTML", doc.rope(), &root);
+    assert_eq!(more.len(), 1);
+    let names = |m: &Manager| -> Vec<String> {
+        m.servers_of(doc_id())
+            .map(|s| s.config.name.clone())
+            .collect()
+    };
+    assert_eq!(names(&manager), ["html", "angular"]);
+
+    // The second starts after an edit: it gets the text and version of now.
+    let mut starts = starts.into_iter().chain(more);
+    let first = starts.next().unwrap();
+    manager.initialized(first.server, first.process, first.init.await);
+    assert_eq!(published(&mut events).await, ("<p>\n".to_owned(), 0));
+    run(&mut doc, Command::InsertText("a".into()));
+    manager.changed(doc_id(), &doc.take_changes());
+    assert_eq!(published(&mut events).await, ("a<p>\n".to_owned(), 1));
+    let second = starts.next().unwrap();
+    manager.initialized(second.server, second.process, second.init.await);
+    assert_eq!(published(&mut events).await, ("a<p>\n".to_owned(), 1));
+    run(&mut doc, Command::InsertText("b".into()));
+    manager.changed(doc_id(), &doc.take_changes());
+    for _ in 0..2 {
+        assert_eq!(published(&mut events).await, ("ab<p>\n".to_owned(), 2));
+    }
+
+    // In a template the server beside answers first.
+    let ask = |m: &Manager, found| {
+        m.ask::<lsp_types::request::HoverRequest>(
+            doc_id(),
+            1,
+            First::Language,
+            |c| c.hover_provider.is_some(),
+            &|position| lsp_types::HoverParams {
+                text_document_position_params: position,
+                work_done_progress_params: Default::default(),
+            },
+            found,
+        )
+        .unwrap()
+    };
+    let asked = ask(&manager, Option::is_some);
+    let order: Vec<_> = asked.requests.iter().map(|(s, _)| *s).collect();
+    assert_eq!(order, [second.server, first.server]);
+    assert!(asked.answer.await.unwrap().is_some());
+    assert!(ask(&manager, |_| false).answer.await.unwrap().is_some());
+
+    // One stops: the other goes on, with the same versions.
+    let client = manager.server(second.server).unwrap().client().unwrap();
+    client.notify_raw("test/crash", Value::Null);
+    let Event::Closed { expected, status } = next_closed(&mut events).await else {
+        unreachable!()
+    };
+    manager.closed(second.server, expected, status);
+    assert_eq!(ask(&manager, Option::is_some).requests.len(), 1);
+    run(&mut doc, Command::InsertText("c".into()));
+    manager.changed(doc_id(), &doc.take_changes());
+    assert_eq!(published(&mut events).await, ("abc<p>\n".to_owned(), 3));
 }

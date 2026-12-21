@@ -1145,7 +1145,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "editor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "editor-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "directories",
  "serde",
@@ -1188,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "editor-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "regex",
@@ -1201,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "editor-git"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gix",
  "similar",
@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "editor-log"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -1217,7 +1217,7 @@ dependencies = [
 
 [[package]]
 name = "editor-lsp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "editor-core",
  "editor-log",
@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "editor-project"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "editor-core",
  "grep-matcher",
@@ -1243,7 +1243,7 @@ dependencies = [
 
 [[package]]
 name = "editor-session"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "editor-core",
  "serde",
@@ -1252,24 +1252,29 @@ dependencies = [
 
 [[package]]
 name = "editor-syntax"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "editor-core",
  "tracing",
  "tree-sitter",
+ "tree-sitter-bash",
  "tree-sitter-c-sharp",
+ "tree-sitter-css",
+ "tree-sitter-html",
  "tree-sitter-javascript",
  "tree-sitter-json",
  "tree-sitter-md",
  "tree-sitter-python",
  "tree-sitter-rust",
+ "tree-sitter-scss",
  "tree-sitter-toml-ng",
  "tree-sitter-typescript",
+ "tree-sitter-yaml",
 ]
 
 [[package]]
 name = "editor-terminal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
  "portable-pty",
@@ -5846,10 +5851,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-bash"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e5ec769279cc91b561d3df0d8a5deb26b0ad40d183127f409494d6d8fc53062"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-c-sharp"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "21693507657ac083a43a7b00452521eef1760a54dbde80d9b1567367daa5257d"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-css"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5cbc5e18f29a2c6d6435891f42569525cf95435a3e01c2f1947abcde178686f"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-html"
+version = "0.23.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "261b708e5d92061ede329babaaa427b819329a9d427a1d710abb0f67bbef63ee"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -5912,6 +5947,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-scss"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33909a9ca86390ebbf3461e9949c4bbe2767d2d024b486306d27616641d4ba24"
+dependencies = [
+ "cc",
+ "tree-sitter",
+]
+
+[[package]]
 name = "tree-sitter-toml-ng"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5926,6 +5971,16 @@ name = "tree-sitter-typescript"
 version = "0.23.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c5f76ed8d947a75cc446d5fccd8b602ebf0cde64ccf2ffa434d873d7a575eff"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-yaml"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53c223db85f05e34794f065454843b0668ebc15d240ada63e2b5939f43ce7c97"
 dependencies = [
  "cc",
  "tree-sitter-language",

@@ -367,6 +367,38 @@ impl Workspace {
         self.activate(id);
     }
 
+    /// Moves a tab before that of `before` (`None`: at the end), in its pane
+    /// or in another.
+    pub fn place_tab(&mut self, from: PaneId, id: DocId, to: PaneId, before: Option<DocId>) {
+        self.move_tab(from, id, to);
+        let Some(p) = self.pane_index(to) else {
+            return;
+        };
+        let pane = &mut self.panes[p];
+        let Some(i) = pane.position(id).filter(|_| before != Some(id)) else {
+            return;
+        };
+        let active = pane.active();
+        pane.tabs.remove(i);
+        let at = before.and_then(|b| pane.position(b));
+        pane.tabs.insert(at.unwrap_or(pane.tabs.len()), id);
+        pane.active = pane.position(active).unwrap_or(0);
+    }
+
+    /// The active tab one place to the right (or left).
+    pub fn shift_tab(&mut self, right: bool) {
+        let pane = &mut self.panes[self.focused];
+        let other = if right {
+            pane.active + 1
+        } else {
+            pane.active.wrapping_sub(1)
+        };
+        if other < pane.tabs.len() {
+            pane.tabs.swap(pane.active, other);
+            pane.active = other;
+        }
+    }
+
     pub fn active_id(&self) -> DocId {
         self.panes[self.focused].active()
     }
@@ -1035,5 +1067,28 @@ mod restore_tests {
         let before = ws.active_id();
         assert_eq!(ws.restore(Vec::new(), vec![pane(&[], 0)], 0), [None]);
         assert_eq!(ws.active_id(), before);
+    }
+
+    #[test]
+    fn tabs_change_place() {
+        let mut ws = Workspace::new(".");
+        let pane = ws.pane();
+        let a = ws.active_id();
+        let [b, c] = [(); 2].map(|()| ws.new_untitled());
+        assert_eq!(ws.tabs(pane), [a, b, c]);
+        ws.place_tab(pane, c, pane, Some(a));
+        assert_eq!((ws.tabs(pane), ws.active_id()), (&[c, a, b][..], c));
+        ws.place_tab(pane, a, pane, None);
+        assert_eq!((ws.tabs(pane), ws.active_id()), (&[c, b, a][..], c));
+        ws.place_tab(pane, b, pane, Some(b));
+        ws.shift_tab(false);
+        assert_eq!(ws.tabs(pane), [c, b, a]);
+        ws.shift_tab(true);
+        assert_eq!((ws.tabs(pane), ws.active_id()), (&[b, c, a][..], c));
+        let other = ws.split();
+        ws.place_tab(pane, a, other, Some(c));
+        assert_eq!(ws.tabs(other), [a, c]);
+        assert_eq!(ws.tabs(pane), [b, c]);
+        assert_eq!(ws.active_id(), a);
     }
 }

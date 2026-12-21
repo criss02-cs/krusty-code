@@ -12,7 +12,7 @@ use editor_lsp::lsp_types::{
     GotoDefinitionParams, GotoDefinitionResponse, Location, Position, Range,
 };
 use editor_lsp::position::from_lsp;
-use editor_lsp::{Encoding, uri};
+use editor_lsp::{Encoding, First, Requests, uri};
 use iced::Task;
 use iced::widget::operation;
 
@@ -37,6 +37,15 @@ pub struct Ticket {
     pub revision: u64,
 }
 
+/// The answer says where the definition is.
+pub fn found(response: &Option<GotoDefinitionResponse>) -> bool {
+    response.as_ref().is_some_and(|r| match r {
+        GotoDefinitionResponse::Scalar(_) => true,
+        GotoDefinitionResponse::Array(list) => !list.is_empty(),
+        GotoDefinitionResponse::Link(links) => !links.is_empty(),
+    })
+}
+
 pub type DefinitionResult = Result<Option<GotoDefinitionResponse>, editor_lsp::Error>;
 
 impl App {
@@ -57,30 +66,40 @@ impl App {
 
     pub(crate) fn goto_definition(&mut self, pos: usize) -> Task<Message> {
         let doc = self.ws.active_id();
-        let Some(manager) = self.lsp.manager() else {
-            return Task::none();
-        };
-        let supported = manager
-            .server_of(doc)
-            .and_then(|s| s.capabilities.as_ref())
-            .is_some_and(|c| c.definition_provider.is_some());
-        let Some((target, params)) = manager.position(doc, pos).filter(|_| supported) else {
+        let Some((_, encoding, answer)) = self.ask_definition(doc, pos) else {
             self.notice = Some("Go-to-definition non disponibile per questo file".into());
             return Task::none();
         };
-        let (_, result) = target
-            .client
-            .request::<GotoDefinition>(GotoDefinitionParams {
-                text_document_position_params: params,
-                work_done_progress_params: Default::default(),
-                partial_result_params: Default::default(),
-            });
-        let encoding = target.encoding;
         let ticket = self.ticket();
         self.definition = Some(ticket);
-        Task::perform(result, move |r| {
+        Task::perform(answer, move |r| {
             Message::Definition(ticket, encoding, Box::new(r))
         })
+    }
+
+    /// Asks where what is at char `pos` of `doc` is defined.
+    pub(crate) fn ask_definition(
+        &self,
+        doc: DocId,
+        pos: usize,
+    ) -> Option<(
+        Requests,
+        Encoding,
+        impl Future<Output = DefinitionResult> + use<>,
+    )> {
+        let asked = self.lsp.manager()?.ask::<GotoDefinition>(
+            doc,
+            pos,
+            First::Language,
+            |c| c.definition_provider.is_some(),
+            &|position| GotoDefinitionParams {
+                text_document_position_params: position,
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            },
+            found,
+        )?;
+        Some((asked.requests, asked.encoding, asked.answer))
     }
 
     pub(crate) fn definition_result(

@@ -24,14 +24,27 @@ piccolo Zed/Lapce). Si lavora per milestone.
   sostituzione nel progetto (Ctrl+Shift+F).
 - **M5b (fatto):** split (pannelli annidati con le loro tab, stesso documento in più
   viste), terminale integrato, git (modifiche nel gutter con "Ripristina", colori di
-  albero e tab, branch). Staging per file e blame: fuori perimetro, c'è il terminale
-  (commit, push e pull sono arrivati dopo, vedi Git).
+  albero e tab, branch). Il resto di git è arrivato dopo (vedi Git).
 - **M6 (in corso, branch `m6-solidita`):** solidità, nessuna funzione nuova. Fatto: audit
   (`docs/audit.md`) e correzioni A1–A6, B1–B6, C1, C2; hot exit, backup e recupero dei
   crash; prestazioni (vedi Prestazioni); log (vedi Log). Da fare: CI dei test, firma e installer (la release c'è, vedi Comandi).
 - **Restyling (fatto, branch `restyling-carapace`):** nuovo aspetto "Carapace" (vedi Aspetto):
   finestra senza decorazioni, pannelli a gusci, struttura del file, breadcrumb, omnibar (Ctrl+Shift+K).
-- Da fare: code action, semantic tokens, inlay hint, debug (DAP).
+- **Editing di base (fatto):** rientro automatico, parentesi a coppie, commenti, comandi sulle
+  righe, doppio/triplo click, Ctrl+A, Ctrl+Backspace, "Salva con nome" (vedi Digitazione e righe).
+- **Code action (fatto):** correzioni, import e refactoring del server (Ctrl+.), comandi del
+  server e `workspace/applyEdit` (vedi Code action).
+- **Inlay hint (fatto):** tipi e nomi dei parametri del server in mezzo al codice (vedi Inlay hint).
+- **Semantic tokens (fatto):** i nomi colorati secondo il server (vedi Semantic tokens).
+- **Impostazioni dei server (fatto):** `[lsp.<nome>]` nella configurazione (vedi Impostazioni dei server).
+- **Nuovi linguaggi (fatto):** HTML (con script e stili), CSS, SCSS, YAML, shell (vedi Linguaggi).
+- **Angular e JSX (fatto):** il server di Angular accanto agli altri (vedi Server accanto), tag
+  chiusi da soli in JSX/TSX.
+- **Rifiniture (fatto):** formattare la selezione, correzioni e import al salvataggio, hover che
+  scorre, rientro di ciò che si incolla, tab da riordinare e sempre in vista.
+- **Git completo (fatto):** staging di file e righe, amend, conteggi accanto alle frecce, stash,
+  avviso al cambio di branch, blame della riga (vedi Git).
+- Da fare: debug (DAP).
 
 ## Comandi
 
@@ -47,7 +60,8 @@ cargo fmt --all
 $env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # log LSP con il traffico, in un file a scelta
 ```
 
-- **Release**: alzare `version` nel `Cargo.toml` del workspace, commit, poi
+- **Release**: alzare `version` nel `Cargo.toml` del workspace e nelle dipendenze `editor-*` dei
+  `crates/*/Cargo.toml` (altrimenti cargo non risolve), commit, poi
   `git tag -a vX.Y.Z -m "Krusty Code X.Y.Z"` e `git push origin main --tags`. Il workflow
   `.github/workflows/release.yml` controlla che tag e versione coincidano, compila macOS
   arm64 e x86_64 (`cargo bundle`, `--target` sullo stesso runner: zip dell'`.app` e `.dmg`)
@@ -107,6 +121,11 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
   command.rs      enum Command
   document.rs     Document::execute: unico punto con logica di editing
   document/view.rs  PaneId, View (selezione e tab stop di un pannello)
+  editing.rs      Editing: commenti, virgolette e due punti del linguaggio
+  document/typing.rs  Invio con rientro, coppie, cancellazione di parole, edit_at
+  document/paste.rs   incollare nel rientro del punto (adapt)
+  document/lines.rs   rientro, commenti, sposta/duplica/elimina/copia righe
+  document/lines_tests.rs  i loro test (`|` cursore, `<>` selezione)
   document/disk.rs  check_disk, reload_from_disk, keep_mine: file cambiato sul disco
   byte_edit.rs    ByteEdit/Point (byte, riga+colonna in byte) da Transaction
   workspace.rs    Workspace (documenti, pannelli con le loro tab, radice, recenti,
@@ -115,6 +134,7 @@ crates/syntax (editor-syntax) tree-sitter 0.27 + grammatiche
   outline.rs      simboli di un file con una query per linguaggio
   language.rs     registro LANGUAGES (estensioni, grammatica, query), for_path
   highlight.rs    NAMES, Highlight (capture → nome con fallback), Span
+  template.rs     espressioni nell'HTML (`{{ }}`, `@if`, binding) colorate come TypeScript
   syntax.rs       Syntax: edit, parse (budget), ParseJob, highlight_lines,
                   bracket_pair
   tests.rs        incrementale = parse da zero dopo ogni tipo di modifica
@@ -137,7 +157,7 @@ crates/lsp   (editor-lsp) lsp-types 0.97, serde_json, tokio (runtime proprio)
                   completamento, firma, formattazione, riferimenti, rename
   tests/process.rs  test con il server finto come processo
 crates/config (editor-config) serde, toml 1, directories; nessuna dipendenza di UI
-  config.rs       Config tipizzata con default (editor, languages, files, keys)
+  config.rs       Config tipizzata con default (editor, languages, lsp, files, keys)
   load.rs         lettura, validazione per file, merge globale + progetto, ConfigError
   last_folder.rs  ultima cartella aperta (riaperta avviando dal Finder) e cartelle recenti
   keys.rs         combinazioni di tasti: Binding, Chord, parsing e Display
@@ -161,8 +181,11 @@ crates/git   (editor-git) gix 0.91 (sola lettura), similar; nessuna dipendenza d
   lib.rs          Snapshot (branch, stato dei file), base (testo di riferimento), git_dirs
   diff.rs         Hunk: differenze per righe; revert
   log.rs          Log: ultimi commit con branch, tag e colonne del grafo
-  remote.rs       commit, push, pull, stage e discard di un file, l'esecuzione del
-                  programma `git` (anche per switch)
+  remote.rs       commit (anche amend), push, pull, fetch, discard di un file, l'esecuzione
+                  del programma `git` (run, run_with, turn)
+  index.rs        staging di file, di tutto e di singole righe (part, stage_hunks)
+  stash.rs        modifiche messe da parte: stash, stashes, unstash
+  blame.rs        Blame: da che commit viene ogni riga (`git blame --porcelain`)
   commit.rs       CommitFiles: file cambiati da un commit e i loro due testi
 crates/session (editor-session) serde_json; nessuna dipendenza di UI
   lib.rs          Session (formato di session.json), Snapshot (sessione + testi)
@@ -200,12 +223,14 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   panes.rs        split: griglia dei pannelli (pane_grid), focus, trascinamento tab
   terminal.rs     pannello dei terminali: tab, avvio delle shell, focus, copia/incolla
   ui_test.rs      solo test: l'App vera senza finestra (eventi, focus, screenshot)
+  editing_test.rs solo test: digitazione, click, Ctrl+A, Salva con nome
   files_test.rs   solo test: salvare, chiudere, uscire senza perdere lavoro
   git.rs          stato del repository, modifiche dei documenti, popup "Ripristina"
   git/log.rs      elenco dei commit nella vista GIT, con il grafo e i loro file
   git/past.rs     confronto di un file di un commit con il genitore
   git/branch.rs   cambio di branch: elenco nell'omnibar, `git switch` in un thread
-  git/remote.rs   commit (messaggio e pulsante nella vista GIT), push e pull
+  git/remote.rs   commit e amend (in cima alla vista GIT), push, pull, fetch, stash; git_task
+  git/blame.rs    autore della riga del cursore nella barra di stato, e il suo commit
   git/menu.rs     menu di un file modificato nella vista GIT (scarta, staging, HEAD...)
   watch.rs        file watcher nell'app: albero, tab, conflitti, config, LSP
   problems.rs     tab "Problemi" del pannello in basso: diagnostiche di tutti i file
@@ -224,6 +249,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   widget/mod.rs   EditorView: widget custom (disegno, input, scroll, IME)
   widget/long.rs  Piece: il layout di una riga, o del solo pezzo visibile se è lunghissima
   widget/diff.rs  DiffView: due testi affiancati in sola lettura (confronto di git)
+  widget/inlay.rs Slots: gli inlay hint nello shaping di una riga, byte ↔ byte
   widget/fold.rs  Fold: la parte sotto un titolo si apre e chiude con un'animazione (commit, struttura)
   widget/terminal.rs TerminalView: disegno della griglia, tasti e mouse → TermEvent
   widget/layout.rs TextStyle (font, metriche, shaping colorato), LineLayout, LineCache
@@ -240,7 +266,12 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   completion.rs   completamento: Session, filtro nucleo, resolve, accettazione
   format.rs       formattazione (Shift+Alt+F, al salvataggio)
   references.rs   riferimenti (Shift+F12) nell'elenco di posizioni
-  rename.rs       rename (F2): campo in linea, WorkspaceEdit su più file
+  rename.rs       rename (F2): campo in linea
+  code_action.rs  code action (Ctrl+.): elenco, resolve, comandi, workspace/applyEdit
+  pull.rs         Pull: dati del server per documento visibile, richiesti quando cambiano
+  inlay_hints.rs  inlay hint: etichette, spostate dalle modifiche
+  semantic.rs     semantic tokens: decodifica, colori, sopra quelli di tree-sitter
+  workspace_edit.rs  WorkspaceEdit su più file (rename, code action, applyEdit)
   signature.rs    signature help: popup con il parametro attivo
   settings.rs     configurazione nell'app: caricamento, rientro per documento,
                   server da config, "Apri il file delle impostazioni" (con file di esempio)
@@ -456,6 +487,39 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   `similar` (Myers, scadenza 100 ms), poi di char nei blocchi sostituiti. Così i
   cursori fuori dal testo cambiato non si muovono.
 
+### Digitazione e righe (`document/typing.rs`, `document/lines.rs`)
+- `Editing` (commento, virgolette, `colon_indents`, `auto_close`) lo dà l'app con `set_editing` in
+  `sync_prefs`, da `language::editing(nome)`: un linguaggio nuovo va aggiunto anche lì. Il default
+  non chiude niente (così i test del core).
+- Invio: il rientro della riga **prima del cursore**, un livello in più dopo `( [ {` (o `:` in
+  Python); la chiusura subito dopo va su una riga sua; una riga di soli spazi resta vuota.
+  Una chiusura scritta per prima sulla riga torna al rientro della riga che apre (al più
+  100.000 char indietro; contano anche le parentesi in stringhe e commenti).
+- Coppie: niente prima di una parola, e per le virgolette neanche dopo (apostrofi). Le chiusure
+  inserite dall'editor sono in `View::auto_closed` finché il cursore resta prima di loro sulla
+  riga: solo quelle si saltano scrivendole e si cancellano con Backspace. Con tutte le
+  selezioni non vuote la coppia le circonda. `[editor] auto_close_brackets`.
+- Tag (`Editing::tags`, HTML): `>` che chiude un tag di apertura inserisce anche quello di chiusura
+  (non per `br`, `input`..., né se è già sulla riga); Invio dopo un tag rientra, e tra i due tag va
+  su tre righe. Dipende da `auto_close_brackets`, tranne il rientro.
+- `Tags::Jsx` (JavaScript, TSX): un `<` subito dopo un nome è un tipo o un confronto, non un tag;
+  si saltano le `{}` e i valori degli attributi; `<>` si chiude con `</>`. Niente tag in stringhe e
+  commenti (`Syntax::in_literal`, chiesto da `edit_in_language`). `a <b>` con lo spazio inganna.
+- **Incollare** (`paste.rs`, `Editing::paste_indent`: linguaggi noti tranne il Markdown, e
+  `[editor] indent_on_paste`): le righe si spostano tutte insieme nel rientro prima del cursore (o
+  della riga, dopo del codice; in colonna 0 quello del testo che c'è, o delle righe sopra). La
+  prima riga copiata a metà non dice dov'era: si deduce dalle altre. Tab e spazi si convertono, la
+  larghezza dei livelli no. In colonna 0 di una riga vuota Python e YAML restano com'erano (lì il
+  rientro dice a che blocco si appartiene). Con una riga per cursore, o oltre 1 MB, niente.
+- I comandi sulle righe lavorano su `blocks` (righe toccate, blocchi adiacenti uniti; una
+  selezione che finisce a inizio riga non la tocca), una transazione e un undo. Tab rientra se
+  la selezione tocca più righe, altrimenti la sostituisce; Shift+Tab (`BackTab`) fuori da uno
+  snippet toglie un livello.
+- Copia e taglia senza selezione: le righe dei cursori; `App::copied_lines` ricorda il testo, e
+  incollarlo (`PasteLines`) lo mette sopra la riga del cursore.
+- `SelectUnits { unit, origin, pos }`: doppio/triplo click e trascinamento per parole o righe.
+  Dopo Ctrl+A il widget non segue il cursore (`State::hold`) finché tutto resta selezionato.
+
 ### Comportamenti scelti
 - Home "intelligente": primo carattere non blank, poi colonna 0 (alterna).
 - Su dalla prima riga → inizio documento; giù dall'ultima → fine documento (la colonna
@@ -464,7 +528,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   a inizio/fine riga attraversano il `\n`.
 - Sinistra/destra senza Shift su una selezione la chiudono sul bordo.
 - Backspace/Canc cancellano un grafema intero (anche `e` + accento combinante).
-- Tab inserisce il rientro del documento (`Document::settings`): una tabulazione,
+- Tab (senza più righe selezionate) inserisce il rientro del documento (`Document::settings`): una tabulazione,
   oppure spazi fino al livello successivo della colonna visiva (2 spazi a colonna 3
   con rientro 2 → 1 spazio), come VS Code; su una selezione la sostituisce.
   Il testo inserito (incolla, IME) è normalizzato: CRLF e CR → LF.
@@ -580,8 +644,9 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
 ### Linguaggi (`language.rs`)
 - Versioni: `tree-sitter 0.27`, grammatiche `tree-sitter-rust 0.24`, `-toml-ng 0.7`
   (`tree-sitter-toml` è ferma a una versione vecchia), `-json 0.24`, `-md 0.5`,
-  `-python 0.25`, `-javascript 0.25`, `-typescript 0.23`, `-c-sharp 0.25`. Le grammatiche dipendono
-  solo da `tree-sitter-language`: sono compatibili se la loro ABI (14 o 15) è in
+  `-python 0.25`, `-javascript 0.25`, `-typescript 0.23`, `-c-sharp 0.25`, `-html 0.23`, `-css 0.25`,
+  `-scss 1.0`, `-yaml 0.7`, `-bash 0.25`. Le grammatiche dipendono solo da `tree-sitter-language`
+  (tranne `-scss`, che dipende da `tree-sitter`: aggiornandolo ce ne deve restare una sola versione): sono compatibili se la loro ABI (14 o 15) è in
   `MIN_COMPATIBLE_LANGUAGE_VERSION..=LANGUAGE_VERSION` (13..=15). Il test
   `every_language_loads` lo verifica.
 - Aggiungere un linguaggio = una voce in `LANGUAGES` (nome, estensioni, nomi di file,
@@ -595,12 +660,28 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
   appena compare una modeline o uno shebang. `DocSyntax` è legata al linguaggio, non al
   percorso. Niente rilevamento "statistico" (JSON incollato in un buffer senza nome resta testo).
 - TypeScript/TSX: query di TS **prima** di quelle di JS (e JSX): vince il primo pattern.
-- Markdown: grammatica dei blocchi più quella inline (`LanguageConfig::with_inline`): un
-  secondo albero analizzato solo nei nodi `inline` (`set_included_ranges`) dopo ogni parse
-  del primo, modificato con le stesse `ByteEdit`; i suoi colori vincono su quelli dei
-  blocchi. Corsivo e grassetto sono `text.emphasis` (corsivo nel tema) e `text.strong`
+- **Strati** (`LanguageConfig::with_layers`): un linguaggio dentro certi nodi di un altro, con un
+  albero suo analizzato solo lì (`set_included_ranges`) dopo ogni parse del primo e modificato
+  con le stesse `ByteEdit`; i suoi colori vincono, e le sue parentesi si abbinano. Rientra nel
+  budget del parse. Markdown: la grammatica inline nei nodi `inline`. HTML: JavaScript in
+  `<script>` e CSS in `<style>`; `containers` sono i nodi in cui cercarli, senza visitare i tag.
+- `Syntax::language_at(byte)`: il linguaggio del punto (CSS dentro `<style>`). `edit_in_language`
+  (`main.rs`) lo usa prima di Invio, testo e commenti: decide il cursore primario.
+- **Template** (`template.rs`): `{{ }}` (anche negli attributi), i blocchi `@if`, `@for`... di
+  Angular, `[x]`, `(x)`, `*x`, `:x`, `@x`, `v-`, `onclick`. Uno scanner nostro sui nodi dell'HTML;
+  ogni espressione è analizzata da sola come TypeScript e restano solo i colori (cache per testo),
+  spostati da `edit`. Il crate `tree-sitter-angular` vuole tree-sitter 0.25: due versioni non
+  possono stare insieme.
+- I `<` delle espressioni nel testo (`@if (a < b)`) per la grammatica aprirebbero un tag:
+  `template::comparisons` li trova prima del parse e `parse_first` li toglie da ciò che la
+  grammatica legge (`set_included_ranges`). ~3 ms su 12.000 righe, dentro il budget.
+- Regole nostre **prima** di quelle della grammatica dove servono (`JAVASCRIPT_FIRST`: funzioni e
+  classi, che altrimenti sono variabili; `CSS_FIRST`, `SCSS_FIRST`,
+  `YAML_KEYS`, `SHELL_FIRST`): vince il primo pattern. "Shell" è la grammatica di bash, anche per
+  zsh e per `.env`.
+- Markdown: Corsivo e grassetto sono `text.emphasis` (corsivo nel tema) e `text.strong`
   (un colore: cosmic-text sceglie il font per parola). Il codice nei blocchi resta senza
-  colori nell'editor (niente injection di altri linguaggi).
+  colori nell'editor.
 
 ### Parse (`syntax.rs`)
 - Parse dai chunk del rope (`chunk_at_byte`), mai una `String` del file. I predicati
@@ -768,8 +849,13 @@ iced non permette.
   i popup, la barra di ricerca, hover e link; click (anche sulla scrollbar) e Ctrl+click
   danno prima il focus al pannello. La rotella scorre quello sotto il mouse.
 - Un editor non attivo non segue il cursore: resta sulle sue righe (`stay_on_lines`).
-- Tab trascinata: `Panes::drag`; un livello sopra ogni pannello riceve il mouse e colora
-  la destinazione. Rilasciata altrove o Esc: niente.
+- Tab trascinata: `Panes::drag`; un livello sopra ogni pannello (tranne la sua barra) riceve il
+  mouse e colora la destinazione. Sopra un'altra tab un segno dice dove andrà (`drop_place`):
+  prima di lei, o dopo se si viene da sinistra. Rilasciata altrove o Esc: niente. Anche
+  Ctrl+Shift+PagSu/PagGiù.
+- La tab attiva resta in vista: `reveal_tabs` dopo ogni messaggio, se (tab attiva, posto, numero)
+  è cambiato, manda `Msg::Reveal`, cioè un messaggio dopo, quando la barra ha già le tab nuove; lo
+  scroll è un'`Operation` nostra (iced non sa portare in vista un widget).
 
 ### Terminale (`crates/terminal`, `terminal.rs`, `widget/terminal.rs`)
 - Non si usa l'event loop di alacritty ma `portable-pty` con quattro thread per
@@ -811,7 +897,10 @@ iced non permette.
   la scrittura nel repository la fa il programma `git` (`remote::run`: `git switch`, `--track`
   per i remoti, `-c` per i nuovi; PATH della shell se noto, `GIT_TERMINAL_PROMPT=0`, senza
   console su Windows), che rifiuta se si perderebbero
-  modifiche: il suo messaggio va in un modale. I file cambiati arrivano dal watcher (le tab si
+  modifiche: il suo messaggio va in un modale, che propone di metterle da parte e riprovare
+  (`Modal::SwitchBlocked`; se il cambio fallisce ancora si riprendono). Con documenti della
+  cartella non salvati si chiede prima (`SwitchUnsaved`: salva e cambia, cambia senza salvare),
+  tranne creando un branch. I file cambiati arrivano dal watcher (le tab si
   ricaricano; un documento con modifiche non salvate va in conflitto). Serve git installato.
 - **gix e non git2**: ha tutto quello che serve in lettura (stato, indice, HEAD, esclusioni),
   è Rust puro (niente libgit2 in C da compilare) e non scrive mai nel repository. Feature:
@@ -835,13 +924,38 @@ iced non permette.
   `ReplaceRanges`, un undo. Si chiude con Esc (che non fa altro), con un tasto, un click
   nell'editor o una modifica. Colori: `[git]` nei temi.
 
+- **Staging**: la vista GIT ha due gruppi, "In staging" (`Snapshot::staged`) e "Modifiche"
+  (`unstaged`; un file può stare in entrambi, un conflitto solo nel secondo), con `+`/`−` sulla
+  riga sotto il mouse e nel titolo per tutti. Le righe: "Metti in staging" nel popup del gutter
+  (la modifica intera) o `git.stage_lines` (le righe selezionate; `part` divide una modifica solo
+  se ha tante righe quante prima, o se sono tutte aggiunte). `stage_hunks` scrive nell'indice il
+  testo che c'era con solo quelle righe (`hash-object -w` + `update-index --cacheinfo`), con i
+  suoi fine riga e il suo modo, e rifiuta se l'indice è cambiato rispetto al diff. Entra il testo
+  **in memoria**, anche non salvato. Un file che git non conosce si aggiunge solo intero.
+- I comandi che scrivono si aspettano a vicenda (`remote::turn`): in due sull'indice il secondo
+  fallirebbe. `GIT_LITERAL_PATHSPECS` (nomi come `[id].tsx`) solo con un percorso (`--`): con
+  `git stash` lascerebbe i file nuovi sul disco.
+- **Amend** ("Correggi l'ultimo", `git.amend`): il messaggio dell'ultimo commit va nel campo; entra
+  solo ciò che è in staging (mai `add -A`: può servire solo per il messaggio). Se è già sul remoto
+  lo dice; il push forzato resta al terminale. Si spegne se l'ultimo commit cambia (`check_amend`).
+- **Conteggi** (`Snapshot::away`): commit da mandare e da prendere rispetto al branch remoto seguito,
+  com'era all'ultimo fetch, al più 999. Il fetch si fa solo a mano (⟳, `git.fetch`).
+- **Stash**: "Metti tutto da parte" (icona accanto a "Modifiche", `git.stash`; file nuovi compresi, il
+  messaggio è quello del campo) e "Da parte: n" (`git.unstash`), un elenco nell'omnibar; Invio = `pop`
+  di quella voce, ritrovata per id e non per posto. Se non ci sta, git lo dice e la tiene.
+- **Blame** (`git/blame.rs`, `[editor] blame`): una pillola nella barra di stato per la riga del cursore
+  (autore, quanto tempo fa, messaggio; il resto nel tooltip). Un `git blame HEAD` per documento attivo
+  e commit, uno alla volta; le righe di adesso si riportano a quelle con le differenze da HEAD
+  (`Against::Head`, calcolate quindi anche senza confronto). Click o `git.line_commit` = il
+  confronto di quel commit sulla riga (`show_past`).
+
 - Vista **GIT** della barra laterale (Ctrl+Shift+G, `view.git`; `Git::view`): i file diversi
   dall'ultimo commit (`Snapshot::changes`; A aggiunto, U non tracciato, M modificato, D eliminato, ! conflitto),
   il loro numero nell'etichetta. Click = confronto affiancato (un file nuovo si apre e
   basta).
 - **Commit, push e pull** (`git/remote.rs`, `editor_git::{commit, push, pull}`): in cima alla
   vista GIT, fuori dalla parte che cambia quando arrivano i commit (lì il campo perdeva il
-  focus), il messaggio (Invio = commit), "Commit" e le frecce ↓ pull e ↑ push; comandi "Git:
+  focus), il messaggio (Invio = commit), "Commit" e i pulsanti ⟳ fetch, ↓ pull e ↑ push; comandi "Git:
   commit/push/pull" (commit senza messaggio porta il focus nel campo, con un messaggio
   `FocusMessage` perché il campo esiste solo dopo la vista). Commit come VS Code: con file in
   staging solo quelli, altrimenti `git add -A` e tutto (file nuovi compresi); entra il testo
@@ -856,7 +970,7 @@ iced non permette.
   "nome (HEAD)" e prende il linguaggio dal percorso; `Workspace::add_tab`), Scarta le
   modifiche (conferma `Modal::ConfirmDiscard`, poi `editor_git::discard`: `checkout HEAD --`,
   o `rm --cached` per un file che l'ultimo commit non ha, che poi va nel cestino come Canc
-  nell'albero, annullabile con Ctrl+Z lì), Metti in staging (`git add -A -- file`), Aggiungi a
+  nell'albero, annullabile con Ctrl+Z lì), Metti in staging (`git add -A -- file`) o Togli dallo staging (`git reset -- file`), Aggiungi a
   .gitignore (`/percorso` in fondo a quello della radice; solo non tracciati), Mostra in
   Esplora file / nel Finder (`explorer /select,`, `open -R`; su Linux la cartella), Mostra
   nell'albero. Le voci che non valgono per lo stato del file non ci sono.
@@ -1112,8 +1226,8 @@ iced non permette.
 - `Keymap::new(&config.keys)`: per ogni comando i default, o quelli configurati che
   li sostituiscono (`""` = nessuna); una combinazione configurata toglie la stessa
   ai default degli altri comandi. Id sconosciuti → errore di configurazione.
-- Risoluzione: i comandi di ambito **Editor** (undo/redo, copia/taglia/incolla,
-  Ctrl+D, Ctrl+Shift+L, cursori sopra/sotto) li risolve il widget, solo con il
+- Risoluzione: i comandi di ambito **Editor** (undo/redo, copia/taglia/incolla, righe,
+  Ctrl+A, Ctrl+D, Ctrl+Shift+L, cursori sopra/sotto) li risolve il widget, solo con il
   focus: i campi (ricerca, rename) tengono i loro Ctrl+C/V. Quelli di ambito
   **App** e tutti gli accordi su due tasti li risolve l'app: la subscription
   (`listen_with` accetta solo un `fn`, senza il keymap) manda `Message::Key`, e
@@ -1131,8 +1245,11 @@ iced non permette.
 - Default notevoli: Ctrl+Shift+K omnibar, Ctrl+Shift+P/F1 comandi, Ctrl+P file, Ctrl+G riga, Ctrl+K Ctrl+O apri
   cartella, Ctrl+K Ctrl+W chiudi tutte le tab, Ctrl+K Ctrl+I hover, Ctrl+K Ctrl+T tema, Ctrl+K Ctrl+V anteprima del Markdown, Ctrl+, impostazioni,
   Ctrl+Tab (Ctrl anche su macOS), Ctrl+Space, Ctrl+Shift+Space, Shift+Alt+F,
-  F2/F8/F12, Alt+←/→ cronologia (su macOS Ctrl+- / Ctrl+Shift+-), Ctrl+B barra
+  F2/F8/F12, Ctrl+. correzioni e refactoring, Alt+←/→ cronologia (su macOS Ctrl+- / Ctrl+Shift+-), Ctrl+B barra
   laterale, Ctrl+Shift+E esplora file, Ctrl+Shift+F cerca nel progetto.
+  Ctrl+/ o Ctrl+Shift+7 (il `/` italiano) commenta, Alt+↑/↓ sposta le righe, Shift+Alt+↑/↓ le
+  duplica, Ctrl+] / Ctrl+[ rientro, Ctrl+Shift+S salva con nome; `edit.delete_lines` non ha tasti
+  (Ctrl+Shift+K è l'omnibar).
   Ctrl+Shift+O simboli: sul PC Windows usato per i test è anche un tasto rapido globale di un
   altro programma (`RegisterHotKey` → errore 1409) e lì non arriva all'app.
 - Il tema scelto si scrive in `theme` della configurazione globale con `toml_edit` (commenti e
@@ -1155,16 +1272,22 @@ iced non permette.
   richieste del server con risposta immediata), task che legge stderr (log; l'ultima
   riga va nel messaggio di crash). `connect` funziona su qualsiasi stream (i test usano
   `tokio::io::duplex`).
-- Richieste del server: `workspace/configuration` → `null` per ogni voce,
+- Richieste del server: `workspace/configuration` → le impostazioni di ogni sezione chiesta
+  (vedi Impostazioni dei server), `null` se non ci sono,
   `workDoneProgress/create`, `client/(un)registerCapability`, `showMessageRequest` →
-  `null` (il messaggio è mostrato), `workspaceFolders`, `applyEdit` → `applied:
-  false`, il resto `MethodNotFound`.
+  `null` (il messaggio è mostrato), `workspaceFolders`, il resto `MethodNotFound`.
+  `workspace/inlayHint/refresh` e `semanticTokens/refresh` → `null`, e passano all'app come
+  notifiche.
+  `workspace/applyEdit` va all'app (`Event::Request`), che risponde con `Client::respond`
+  dopo aver mandato i `didChange`.
 - Si dichiarano **solo** le capability implementate (sincronizzazione con didSave,
   publishDiagnostics, definition con linkSupport, hover markdown/plaintext,
   completion con snippet, insertReplace, labelDetails, contesto e `resolveSupport`
   per documentation, detail e **additionalTextEdits** (senza, rust-analyzer non
   propone le voci da importare), formatting, references, rename con prepareSupport,
   signatureHelp con labelOffsetSupport e activeParameterSupport,
+  codeAction con resolve di `edit`, `dataSupport` nelle diagnostiche, applyEdit,
+  inlayHint (senza resolve) e semanticTokens (solo `full`) con refreshSupport,
   `workspaceEdit.documentChanges`, workDoneProgress, showMessage, configuration,
   workspaceFolders) e
   `positionEncodings: ["utf-8", "utf-16"]`: si usa quella scelta dal server (assente
@@ -1180,6 +1303,23 @@ iced non permette.
 - `Manager::stop_unused(radice)`: i server di altre cartelle si spengono quando non hanno
   più documenti; quelli della cartella aperta restano.
   Chiudendo la finestra l'app aspetta `shutdown_all` e poi esce.
+
+### Impostazioni dei server (`servers.rs`, `Manager::set_settings`, `Settings::server_settings`)
+- Per **nome del server**, non per linguaggio (TypeScript, TSX e JavaScript ne hanno uno solo):
+  `[lsp.rust-analyzer.settings.rust-analyzer] check.command = "clippy"`. Dentro `settings` ci sono
+  le sezioni di VS Code, senza controlli: le conosce solo il server. Il nome di un server
+  configurato è quello del programma senza estensione. Un nome sconosciuto è un errore di
+  configurazione. Una chiave tra virgolette con i punti resta una chiave sola.
+- Le stesse impostazioni arrivano in tre modi, perché ogni server ne usa uno: risposta a
+  `workspace/configuration` (`section`: `python.analysis` scende nelle tabelle),
+  `workspace/didChangeConfiguration` (dopo `initialized`, prima dei `didOpen`, e a ogni
+  cambiamento), `initializationOptions`. Queste ultime sono `init_options` se c'è, altrimenti la
+  sezione con il nome del server (come fa l'estensione di rust-analyzer).
+- Una modifica vale subito, senza riavviare; `init_options` dal prossimo avvio (lo dice la barra
+  di stato). `ServerConfig` non le contiene: cambiarle non deve far nascere un altro server.
+- `default_settings`: typescript-language-server dà gli inlay hint solo se li chiediamo (i nomi dei
+  parametri solo davanti ai valori letterali, altrimenti `...data:` in ogni `console.log`); le chiavi
+  dell'utente vanno sopra le nostre una per una (`merge`).
 
 ### Posizioni e sincronizzazione
 - `position.rs`: `to_lsp(rope, char, enc)` e `from_lsp(rope, Position, enc)`; utf-16
@@ -1206,6 +1346,25 @@ iced non permette.
   install -g csharp-ls`; le versioni senza il sottocomando `server` vogliono `args = []` in
   `[languages.csharp] lsp`). Aggiungere un server = una voce con il nome
   del linguaggio di `editor-syntax` e il `languageId`.
+- `vscode-html` e `vscode-css` (`vscode-langservers-extracted`: due comandi, installati ognuno
+  nella sua cartella), `yaml-language-server` (scarica da solo gli schemi da schemastore.org),
+  `bash-language-server` (gli errori solo con `shellcheck` nel PATH). Ai due di VS Code servono
+  `init_options` (`default_init_options`: formattazione, linguaggi incorporati) e sezioni non
+  vuote (`default_settings`): con `null` il controllo degli stili va in errore.
+- **Server accanto** (`ServerConfig::beside`, per ora solo Angular): un documento può averne più
+  d'uno, prima quello del suo linguaggio. Ricevono lo stesso testo con gli stessi numeri di
+  versione (un solo `Versions`). `angular` (`ngserver`, HTML e TypeScript) c'è se, salendo dal file,
+  si trova `node_modules/@angular/core` o `angular.json` (`Framework::project_of`: per documento,
+  così va anche con Angular in una sottocartella); `install::found_args` gli dice dove sono
+  TypeScript e il suo servizio.
+  - Una risposta sola (hover, definizione, firma, riferimenti, rename): `Manager::ask` chiede a
+    tutti e vale il primo, nell'ordine, che ha trovato qualcosa (`PATIENCE` = 20 s per gli altri).
+    Nei template e per riferimenti e rename (`First::Beside`) viene prima quello accanto, che vede
+    anche gli usi nei template.
+  - Completamento e code action uniscono le voci man mano che arrivano, ognuna con il suo server
+    (resolve e comandi tornano a lui); le diagnostiche si tengono per server.
+  - Formattazione, struttura, semantic tokens, inlay hint e `workspace/symbol`: solo il principale.
+  - La barra di stato ha una pillola per server.
 - Un server per (configurazione, radice del workspace), avviato al primo documento del
   linguaggio, oppure **all'apertura della cartella** (avvio e "Apri cartella"): `sync_lsp`
   chiede a `editor_project::kind::languages` il tipo di progetto (`Cargo.toml` → Rust;
@@ -1224,13 +1383,20 @@ iced non permette.
 - Programma mancante → stato `NotFound` (nessun nuovo tentativo, l'editor funziona);
   crash → `Failed(messaggio)` con "Riavvia" nella barra di stato, che riapre tutti i
   documenti di quel server.
+- **TypeScript 7** non ha `tsserver`, la parte che usa typescript-language-server: con solo quello
+  il server non parte. Si installa quindi `typescript@6`, e la barra di stato propone
+  l'installazione anche se il server c'è ma non trova un TypeScript adatto (`missing_part`).
+  Quello nella nostra cartella è `tsserver.fallbackPath` (`with_tsserver`): vale anche per un
+  server nel `PATH`, e solo se il progetto non ha un TypeScript usabile. Il server LSP nativo di
+  TypeScript 7 (`tsc --lsp`) non è usato.
+- Un server fallito riprova da solo quando le sue impostazioni cambiano (`Manager::try_again`).
 - **Installazione guidata** (`install.rs`, nell'app `lsp.rs`): per i server predefiniti
   (`install::recipe`, per programma: un percorso nella configurazione non ce l'ha) la barra di
   stato dice "non installato: clic per installarlo", e così il comando "LSP: installa il
   server del linguaggio" (`lsp.install`). Anche un proxy di rustup senza il componente
   (`Failed` con "is not installed for the toolchain"/"rustup component add",
-  `component_missing`). La installano i programmi che li distribuiscono, mai un download
-  nostro: `rustup component add rust-analyzer`; `npm install --prefix <dir>` (typescript e
+  `missing_part`). La installano i programmi che li distribuiscono, mai un download
+  nostro: `rustup component add rust-analyzer`; `npm install --prefix <dir>` (typescript@6 e
   typescript-language-server, pyright); `dotnet tool install --tool-path <dir> csharp-ls`.
   `<dir>` = `editor_config::servers_dir()/<programma>` (`data_local_dir()/servers`, non
   osservata da `watch.rs`); `Manager::start` cerca lì dopo il `PATH`
@@ -1251,7 +1417,10 @@ iced non permette.
   `esempio` (parametro = virgole dopo l'ultima `(` della riga), formattazione (spazi
   finali, tab iniziali → 4 spazi), riferimenti e rename per parola intera
   (`documentChanges` con versioni; i `.rs` della radice non aperti con versione
-  `null`; `--changes` usa la forma `changes`).
+  `null`; `--changes` usa la forma `changes`), code action (una con resolve, una
+  disattivata, un comando che chiede `applyEdit`, una correzione per diagnostica),
+  inlay hint (`: tipo` dopo `let nome`, `primo: ` dopo `esempio(`),
+  semantic tokens (`let` parola chiave, `esempio` funzione).
   Per provare l'app senza rust-analyzer: copiarlo come `rust-analyzer.exe` in una
   cartella messa in testa al PATH.
 
@@ -1288,9 +1457,10 @@ iced non permette.
   altri come file relativi al documento nell'editor. Immagini locali con la feature
   `image` di iced (al più larghe quanto l'anteprima); quelle remote sono il loro testo.
 - Popup (`popup.rs`): overlay di `EditorView` (`Widget::overlay`), sopra la riga se
-  c'è spazio, altrimenti sotto; al più 640×360, contenuto tagliato (niente scroll).
+  c'è spazio, altrimenti sotto; al più 640×360, il resto scorre (`scrollable` nel popup dell'hover).
   Si apre dopo 500 ms di mouse fermo sul testo (`Pointer::Rest`) o con Ctrl+K Ctrl+I
-  (al cursore); sparisce muovendo il mouse oltre 4 px, a ogni tasto o click.
+  (al cursore); sparisce muovendo il mouse oltre 4 px, a ogni tasto o click,
+  ma non mentre il mouse ci va o ci sta sopra (`Popup::reachable`, `on_the_way`).
 - Go-to-definition: F12 o Ctrl+click (il click sposta prima il cursore). Un risultato:
   apre o attiva il file, cursore sulla posizione (`targetSelectionRange` per i link),
   vista centrata (`EditorView::center(n)`: il widget centra quando `n` cambia). Più
@@ -1321,7 +1491,7 @@ iced non permette.
 - Popup dell'editor: `EditorView::popups(Vec<Popup { anchor, below, content }>)`,
   disegnati in un `overlay::Group`, sotto o sopra la riga dell'ancora (si scambiano
   se manca spazio). Ordine fisso: rename (ha stato: deve restare primo), completamento,
-  firma, hover. L'overlay inoltra `operate` (focus), eventi e cursore del mouse e
+  code action, firma, hover. L'overlay inoltra `operate` (focus), eventi e cursore del mouse e
   cattura click e rotella sopra di sé, così l'editor non perde il focus.
 
 ### Completamento (`completion.rs`)
@@ -1357,7 +1527,16 @@ iced non permette.
   con `map_range` dalla versione della richiesta, ridotte con `diff::minimize` e
   applicate con `ReplaceRanges` (una transazione, selezioni mappate). Una risposta
   per un documento cambiato nel frattempo è scartata.
-- Al salvataggio (`FORMAT_ON_SAVE`, per ora solo Rust): Ctrl+S formatta e poi salva;
+- Ctrl+K Ctrl+F: solo le righe selezionate (o quella del cursore), con `rangeFormatting` o, se il
+  server non lo offre, formattando tutto; in ogni caso `diff::minimize_lines` tiene solo le
+  modifiche che toccano quelle righe (un gruppo che cambia più degli spazi si prende intero).
+- Al salvataggio (`BEFORE_SAVE`), un passo alla volta, ognuno sul testo lasciato dal precedente:
+  `source.fixAll` (`fix_on_save`), import (`organize_imports_on_save`), formattazione
+  (`format_on_save`, di default solo Rust; nelle impostazioni un pulsante per linguaggio). Le tre
+  chiavi valgono in `[editor]` e in `[languages.x]`. Solo modifiche al documento stesso, mai
+  comandi. typescript-language-server con `organizeImports` ordina soltanto: prima si chiede
+  `source.removeUnusedImports`, se il server lo dichiara e il file non ha errori.
+  Poi si salva;
   dopo `SAVE_TIMEOUT` = 1,5 s, o con un errore, salva com'è. Una richiesta in attesa **per
   documento** (`format::Waiting`): salvare un altro file non annulla il primo. Chiudendo (Salva del
   modale) non si formatta.
@@ -1370,7 +1549,7 @@ iced non permette.
   comportamento di default = `word_at`), altrimenti la parola al cursore; campo
   `text_input` in un popup sotto il simbolo, con il testo selezionato. Invio manda
   `textDocument/rename`, Esc o un click nell'editor chiudono.
-- `WorkspaceEdit`: `documentChanges` (con versioni) o `changes`; le operazioni sui
+- `WorkspaceEdit` (`workspace_edit.rs`): `documentChanges` (con versioni) o `changes`; le operazioni sui
   file (create/rename/delete) rifiutano tutto. Prima si convertono **tutte** le
   modifiche in char: per i documenti aperti con la versione della modifica o, se
   manca, con quella che il server aveva alla richiesta (salvata per ogni documento);
@@ -1378,6 +1557,52 @@ iced non permette.
   con `Workspace::open_background` (in fondo, senza attivarli). Una `ReplaceRanges`
   per file; i file restano modificati e non salvati. Riepilogo nella barra di stato
   (un file già aperto) o in un modale con l'elenco dei file.
+
+### Code action (`code_action.rs`)
+- Ctrl+. ("Correzioni e refactoring", `lsp.code_action`): `textDocument/codeAction` per la
+  selezione, con le diagnostiche che tocca (`Diagnostic::raw`, com'erano arrivate, `data`
+  compreso, con il range di adesso). Elenco sotto il cursore: correzioni (prima le
+  `isPreferred`), refactoring, azioni sul file, resto; quelle `disabled` non ci sono. ↑/↓,
+  Invio/Tab o click, Esc; qualsiasi altro tasto, o un cambio di testo, cursore o pannello, lo
+  chiude e annulla la richiesta.
+- Scelta: senza `edit` si chiede `codeAction/resolve` (se il server lo offre); prima le
+  modifiche, poi l'eventuale `command` con `workspace/executeCommand`, solo se è tra quelli
+  dichiarati dal server (gli altri sono dell'estensione di VS Code: messaggio). Il comando
+  parte dopo i `didChange` (`sync_docs`).
+- `workspace/applyEdit` si accetta in qualsiasi momento, tranne mentre si esce. Le posizioni
+  senza versione valgono per l'ultima inviata.
+- La barra di stato nomina i file modificati oltre a quello davanti; un errore è un modale.
+
+### Inlay hint (`inlay_hints.rs`, `widget/inlay.rs`)
+- `[editor] inlay_hints` (di default sì, anche nelle impostazioni); "Vista: mostra/nascondi i
+  suggerimenti nel codice" (`view.inlay_hints`, senza tasti) li nasconde fino al riavvio.
+- `App::pull` (`pull.rs`, comune ai semantic tokens), dopo ogni messaggio: la richiesta è per
+  **tutto** il documento, per quelli visibili nei pannelli, quando cambia `Key` (revisione,
+  processo del server, `refresh`): subito all'apertura, 400 ms dopo l'ultima modifica; quella
+  superata è annullata, `ContentModified` e `ServerCancelled` fanno riprovare. Nell'attesa gli
+  hint di prima seguono il testo (`moved`); uno il cui testo intorno è cancellato sparisce.
+- L'etichetta **entra nella stringa** di cui si fa lo shaping (`inlay::weave`), e `Slots` traduce
+  tra i byte della riga e quelli con le etichette. Quindi testo con e senza hint sono voci
+  diverse della `LineCache`, e chi misura una riga passa sempre da `State::piece`. Un `Hint` di
+  parametro è `leads` (il cursore sta dopo l'etichetta), un tipo no (il cursore sta prima).
+  Per disegnare un tratto di testo si usa `Piece::span`, che lascia fuori gli hint ai bordi; il
+  cursore è `x_for_byte`. Un click sull'etichetta va accanto. Colore: `theme::INLAY`
+  (`ui.muted`) su un riquadro `ui.tab_active`.
+- Etichette oltre 40 char tagliate. Niente hint nelle righe oltre `LONG_LINE`, nei file enormi
+  (non hanno LSP) e nel confronto di git.
+- 9000 hint su 12.000 righe con rust-analyzer (debug): ~1 s dal tasto ai nuovi, pausa compresa.
+
+### Semantic tokens (`semantic.rs`)
+- `[editor] semantic_tokens` (di default sì, anche nelle impostazioni). Si chiedono con
+  `App::pull` (vedi Inlay hint), sempre `full`; decodificati in char fuori dal thread della UI.
+- Solo i **nomi** (`highlight`: tipo del server → nome di `NAMES`; i modificatori sono ignorati):
+  parole chiave, stringhe, commenti, numeri e operatori restano a tree-sitter, che li distingue
+  meglio (`augmentsSyntaxTokens`). Un tipo di token sconosciuto non colora niente.
+- Una modifica sposta i token e toglie quelli che tocca (`moved`, un solo passaggio): fino alla
+  risposta vale il colore di tree-sitter, che ha già il testo nuovo.
+- `semantic::over` li mette sopra gli span di tree-sitter in `HighlightCache`, che vale finché
+  l'`Arc` dei token è lo stesso. Senza linguaggio di tree-sitter o su righe lunghe, niente.
+- 38.000 token su 12.000 righe con rust-analyzer (debug): ~1,7 s dal tasto ai nuovi, pausa compresa.
 
 ### Signature help (`signature.rs`)
 - Sui caratteri di trigger del server, con Ctrl+Shift+Space o dopo un completamento
@@ -1492,39 +1717,55 @@ Da fare quando serve (non sono stub nel codice):
   i file si riaprono tutti prima della finestra. Crash (panic vero, `kill -9`) provati solo
   su macOS.
 - Log: due editor aperti insieme scrivono nello stesso file, e le righe non dicono quale dei due.
-- M4b: Invio non rientra la riga nuova (niente auto-indent), quindi neanche i
-  rientri degli snippet su più righe oltre il primo livello; snippet annidati: vale
+- M4b: snippet annidati: vale
   l'ultimo; le choice (`${1|a,b|}`) inseriscono la prima senza menu; il popup del
   completamento ha altezza fissa (10 righe) anche con poche voci; un'accettazione
   che aspetta il resolve si perde se nel frattempo arriva una nuova lista; la
-  formattazione al salvataggio è solo per Rust (costante) e non c'è formattazione
-  di una selezione; rename senza annullamento unico tra più file (un undo per file);
+  formattazione della selezione guarda solo il range primario; rename senza annullamento unico tra più file (un undo per file);
   l'elenco delle posizioni non scorre fino alla riga selezionata con ↑/↓; con molti
   riferimenti tutte le anteprime sono costruite subito. Del `.editorconfig` si usano
   solo rientro, `trim_trailing_whitespace` e `insert_final_newline` (questi due solo
   verso il server, non al salvataggio); `end_of_line`, `charset`,
   `max_line_length` sono ignorati. La larghezza visiva della tabulazione resta 4
-  (`TAB_WIDTH`) anche con `tab_width` diverso. Shift+Tab fuori da uno snippet non
-  toglie rientro.
+  (`TAB_WIDTH`) anche con `tab_width` diverso.
 - Installazione dei server: niente download diretti (senza Node.js, rustup o .NET SDK si
   spiega solo cosa installare), niente aggiornamenti né disinstallazione, niente scadenza
   (un npm bloccato dalla rete resta "installazione…"); npm prende l'ultima
   typescript-language-server, che può volere un Node più nuovo di quello installato. Provata
   dai test con un npm finto e un server finto, non a mano con i programmi veri.
-- LSP: nessuna risposta a `workspace/configuration` (null: impostazioni di default
-  del server); `applyEdit` rifiutato; documenti fuori dalla radice usano comunque il
-  server della radice; il popup
-  dell'hover non scorre (contenuto lungo tagliato); le diagnostiche dei file non aperti
+- Impostazioni dei server: niente comando per riavviare un server in esecuzione (serve per
+  `init_options`), niente controlli nella vista delle impostazioni; un server senza
+  `inlayHint/refresh` mostra gli hint nuovi alla prossima modifica. Provate con rust-analyzer e
+  typescript-language-server 6.1 + TypeScript 5 su macOS (test ignorati
+  `rust_analyzer_follows_the_configuration` e `typescript_hints_follow_the_configuration`), non
+  con pyright (che comunque non dà inlay hint) e csharp-ls.
+- LSP: documenti fuori dalla radice usano comunque il
+  server della radice; le diagnostiche dei file non aperti
   si vedono solo nella tab Problemi; un server bloccato dopo l'avvio accumula i `didChange` in memoria e "Riavvia"
   non vale finché risulta in esecuzione; uccidendo un server non si uccidono i processi
   che ha lanciato (gli shim `.cmd` di npm su Windows).
+- Semantic tokens: niente `full/delta` né `range` (a ogni pausa arrivano tutti quelli del file; un
+  server con il solo `range` non li dà), niente stili per i modificatori (deprecato, mutabile);
+  nei temi integrati parametri e variabili hanno lo stesso colore (`variable.parameter` si può
+  impostare in un tema). Provati solo con rust-analyzer su macOS (test ignorato
+  `rust_analyzer_colors_names`).
+- Inlay hint: niente tooltip, click sulle parti (vai al tipo) né doppio click per inserirli;
+  su/giù usa le colonne del testo, senza contare le etichette, quindi il cursore può spostarsi in
+  orizzontale. Provati con rust-analyzer su macOS (test ignorato
+  `rust_analyzer_gives_types_and_parameters`); e con
+  typescript-language-server; gli altri server li danno solo se configurati.
+- Code action: niente lampadina (bisogna chiedere), contano solo le diagnostiche toccate
+  dalla selezione, non quelle sulla stessa riga; un'azione che crea, rinomina o elimina file è
+  rifiutata; dopo un'estrazione il nome nuovo non entra subito in rename. Provate con
+  rust-analyzer 1.100.1 su macOS (test ignorato `rust_analyzer_imports_a_type`), non con gli
+  altri server.
 - La conversione utf-16 di `from_lsp` legge la riga dal rope: costa O(lunghezza della
   riga) (righe enormi).
 - Errori: apertura e salvataggio dalla UI mostrano un dialogo; gli errori all'avvio
   (`editor <file>` non leggibile) vanno ancora solo su stderr.
-- Salva con nome esiste solo per i buffer senza file (Ctrl+S); nessun comando per un
-  file che ne ha già uno. Salvare con il nome di un file già aperto in un'altra tab
-  non le unisce.
+- Salva con nome (Ctrl+Shift+S) rifiuta il nome di un file già aperto in un'altra tab.
+- Digitazione: le coppie non guardano se si è in una stringa o in un commento; niente commenti nei file senza linguaggio (Makefile, Dockerfile): lo dice la barra di
+  stato; `///` si decommenta in `/`.
 - `ReplaceFileW` non accetta percorsi oltre `MAX_PATH` senza prefisso `\\?\`: per
   file con percorsi molto lunghi il salvataggio può fallire (non verificato).
 - Il codice `cfg(unix)` di `save.rs` è provato dai test su macOS, mai su Linux. La copia di
@@ -1539,8 +1780,6 @@ Da fare quando serve (non sono stub nel codice):
 - Righe molto lunghe: ogni modifica ricalcola le colonne di tutta la riga (~15 ms su 10 MB);
   su/giù e Tab la copiano in una `String` (`visual_col`, 30–50 ms su 10 MB), la ricerca
   anche. Appena sotto i 10.000 char una riga colorata costa ancora ~12 ms per tasto.
-- Nessun doppio/triplo click (parola/riga), Ctrl+A, Ctrl+Backspace, Shift+Tab,
-  copia della riga intera senza selezione: non erano nel perimetro.
 - Ricerca: niente occorrenze su più righe (servirebbe `regex-automata` con un cursore
   sui chunk del rope), occorrenze vuote ignorate.
 - Ricerca nel progetto: nessuna esclusione di singoli file o righe prima di
@@ -1561,12 +1800,15 @@ Da fare quando serve (non sono stub nel codice):
   Nel confronto non si scrive, non si seleziona e non si cerca; niente barra di scroll
   orizzontale (trackpad, Shift+rotella, ←/→). Un file con modifiche solo in staging non ha
   segni nel gutter. Niente filtri (`working-tree-encoding`, LFS).
-  Su Windows e Linux mai provato. Del cambio di branch: niente stash, niente avviso prima per i
-  documenti non salvati (arriva il conflitto dopo), niente eliminazione o rinomina di branch.
-  Del commit: niente staging di singoli file o righe dall'app, niente amend, niente firma
+  Su Windows e Linux mai provato. Del cambio di branch: niente
+  eliminazione o rinomina di branch. Del commit: niente firma
   interattiva; credenziali solo senza domande (`GIT_TERMINAL_PROMPT=0`: una chiave SSH con
-  passphrase senza agent o HTTPS senza credential manager falliscono con un errore); niente
-  conteggio dei commit da mandare o da prendere sulle frecce.
+  passphrase senza agent o HTTPS senza credential manager falliscono con un errore); i
+  conteggi valgono all'ultimo fetch, che non parte da solo. Dello staging: non si tolgono singole
+  righe (solo il file), e il popup del gutter non mostra ciò che è già in staging. Dello stash:
+  non si vede cosa contiene, non si elimina senza riprenderlo; `pop` rimette tutto come non in
+  staging. Del blame: solo la riga del cursore (niente colonna con tutto il file), niente
+  `.git-blame-ignore-revs`. Provati a mano solo su macOS.
 - Le selezioni che si toccano si uniscono: Ctrl+Shift+L su `a` in `aaaa` dà **una**
   selezione `0..4` (VS Code le terrebbe separate).
 - Ctrl+D è sempre esatto (maiuscole, non parola intera); non usa le opzioni della barra.
@@ -1580,7 +1822,15 @@ Da fare quando serve (non sono stub nel codice):
 - Anteprima del Markdown: niente HTML (resta testo), note a piè di pagina, ancore (`#titolo`
   non fa niente), immagini remote; non si seleziona né si copia; lo scroll va solo
   dall'editor all'anteprima.
-- Highlighting: niente injection (codice nei blocchi del Markdown, regex, SQL...),
+- HTML: scrivere `</` non completa il tag; gli script sono sempre JavaScript (anche `lang="ts"`) e
+  senza typescript-language-server; il titolo nella struttura si ferma alla prima entità o al primo
+  tag. Niente Less, Vue, Svelte, XML, Dockerfile. Server provati solo su macOS (test ignorati
+  `web_servers_find_mistakes`, con `KRUSTY_SERVERS`, e `angular_works_beside_the_other_servers`,
+  anche con `KRUSTY_ANGULAR` = un progetto con `@angular/core` installato).
+- Angular: provato solo con `@angular/language-server` 22 e Angular 22; un server accanto con
+  un'altra codifica delle posizioni non riceve domande; `@angular/core` installato dopo aver aperto
+  un file conta quando il file si riapre.
+- Highlighting: niente altre injection (codice nei blocchi del Markdown, regex, SQL...),
   nessun highlighting per i documenti inattivi finché non si torna su di loro; righe
   enormi (file minificati) costano: l'array dei colori è per byte delle righe visibili.
 - Il parse in background non è annullabile: su un file enorme il thread lavora fino
@@ -1602,8 +1852,7 @@ Da fare quando serve (non sono stub nel codice):
   creazioni), e i permessi e le date dei file ripristinati non sono quelli di prima.
   Il crate `trash` è segnato "unmaintained" su crates.io (scelto con l'utente:
   l'alternativa era codice COM `unsafe` nostro).
-- Barra delle tab: nessun riordino, nessun menu; con molte tab si scorre in
-  orizzontale ma la tab attiva non viene portata in vista.
+- Barra delle tab: nessun menu; trascinando una tab verso il bordo la barra non scorre.
 - Il click centrale chiude una tab solo se lo riceve la tab (non la barra vuota).
 - Il modale non ha navigazione da tastiera tra i pulsanti (i `button` di iced non
   prendono il focus): solo Invio, Esc e il mouse.
@@ -1648,10 +1897,8 @@ Da fare quando serve (non sono stub nel codice):
   i percorsi invece di digitarli (un carattere può andare perso).
 
 ### Agganci per le prossime milestone
-- **Code action**: il `WorkspaceEdit` si applica come per il rename
-  (`App::apply_workspace_edit` in `rename.rs`); servirà anche per
-  `workspace/applyEdit`, oggi rifiutato. Le richieste si aggiungono come le altre:
-  capability in `initialize_params`, `Ticket` per scartare le risposte superate.
+- Le richieste LSP si aggiungono come le altre: capability in `initialize_params`, `Ticket`
+  per scartare le risposte superate.
 
 ## Convenzioni
 - Niente `unwrap()` fuori dai test (lint `clippy::unwrap_used`, `allow` solo in

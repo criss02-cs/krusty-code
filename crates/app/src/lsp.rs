@@ -13,7 +13,7 @@ use editor_core::workspace::find_root;
 use editor_core::{AppliedTxn, DocId};
 use editor_lsp::lsp_types::{InitializeResult, PublishDiagnosticsParams};
 use editor_lsp::manager::Start;
-use editor_lsp::{Event, Manager, Server, ServerEvent, ServerId, Status};
+use editor_lsp::{Event, Manager, Requests, Server, ServerEvent, ServerId, Status};
 use editor_lsp::{install, shell_env, uri};
 use iced::futures::Stream;
 use iced::{Subscription, Task};
@@ -140,6 +140,12 @@ impl Lsp {
         self.manager.as_mut()
     }
 
+    /// The events of the servers, for a test that brings them by hand.
+    #[cfg(test)]
+    pub fn take_events(&self) -> Option<UnboundedReceiver<ServerEvent>> {
+        self.events.0.lock().ok()?.take()
+    }
+
     /// Cancels request `id` sent to `server` (`$/cancelRequest`).
     pub fn cancel(&self, server: ServerId, id: i64) {
         if let Some(client) = self
@@ -151,18 +157,29 @@ impl Lsp {
         }
     }
 
-    /// The state of `doc`'s server, if it has one.
-    pub fn status(&self, doc: DocId) -> Option<ServerStatus> {
-        let server = self.manager.as_ref()?.server_of(doc)?;
+    /// Cancels `requests`, if still waiting.
+    pub fn cancel_all(&self, requests: &mut Requests) {
+        for (server, id) in requests.drain(..) {
+            self.cancel(server, id);
+        }
+    }
+
+    /// The state of each server of `doc`.
+    pub fn statuses(&self, doc: DocId) -> Vec<ServerStatus> {
+        let servers = self.manager.iter().flat_map(|m| m.servers_of(doc));
+        servers.map(|s| self.status(s)).collect()
+    }
+
+    fn status(&self, server: &Server) -> ServerStatus {
         let name = &server.config.name;
         let command = &server.config.command;
         if self.installing.as_ref() == Some(command) {
-            return Some(ServerStatus {
+            return ServerStatus {
                 state: State::Busy,
                 text: format!("{name}: installazione…"),
                 restart: None,
                 install: None,
-            });
+            };
         }
         let install = missing(server).then_some(server.id);
         let state = match &server.status {
@@ -183,19 +200,18 @@ impl Lsp {
                 (format!("{name} non installato: clic per installarlo"), None)
             }
             Status::NotFound => (format!("{name} non trovato ({command} nel PATH)"), None),
-            Status::Failed(_) if install.is_some() => (
-                format!("{name} non installato in rustup: clic per installarlo"),
-                None,
-            ),
-            Status::Failed(why) => (format!("{name} si è fermato: {why}"), Some(server.id)),
+            Status::Failed(why) => match install::missing_part(command, why) {
+                Some(part) => (format!("{part}: clic per installarlo"), None),
+                None => (format!("{name} si è fermato: {why}"), Some(server.id)),
+            },
             Status::Stopped => (format!("{name}: fermo"), Some(server.id)),
         };
-        Some(ServerStatus {
+        ServerStatus {
             text,
             state,
             restart,
             install,
-        })
+        }
     }
 
     fn progress(&mut self, server: ServerId, params: &Value) {
@@ -245,7 +261,7 @@ fn missing(server: &Server) -> bool {
     install::recipe(command).is_some()
         && match &server.status {
             Status::NotFound => true,
-            Status::Failed(why) => install::component_missing(command, why),
+            Status::Failed(why) => install::missing_part(command, why).is_some(),
             _ => false,
         }
 }
@@ -302,7 +318,7 @@ impl App {
             }
             open
         });
-        let mut tasks = Vec::new();
+        let mut tasks: Vec<_> = manager.try_again().into_iter().map(started).collect();
         for id in ws.ids() {
             let Some(doc) = ws.get(id) else { continue };
             let path = doc.buffer().path();
@@ -325,9 +341,8 @@ impl App {
                 (Some(path), Some(language)) => {
                     // No folder open: the file's own project.
                     let root = ws.root().map_or_else(|| find_root(path), Path::to_path_buf);
-                    if let Some(start) = manager.open(id, path, language, doc.rope(), &root) {
-                        tasks.push(started(start));
-                    }
+                    let starts = manager.open(id, path, language, doc.rope(), &root);
+                    tasks.extend(starts.into_iter().map(started));
                 }
                 _ => manager.close(id),
             }
@@ -411,6 +426,10 @@ impl App {
                     self.lsp.progress.remove(&server);
                     self.diagnostics.server_closed(server);
                 }
+                // `workspace/applyEdit`: the only one the client passes on.
+                Event::Request { id, params, .. } => {
+                    return self.server_edit(server, &id, params);
+                }
                 Event::Notification { method, params } => match method.as_str() {
                     "window/showMessage" => {
                         // Only errors and warnings (type 1, 2): the rest is chatter.
@@ -422,6 +441,8 @@ impl App {
                             self.notice = Some(format!("{name}: {text}"));
                         }
                     }
+                    editor_lsp::client::INLAY_HINT_REFRESH => self.inlay_hints.pull.refresh(),
+                    editor_lsp::client::SEMANTIC_TOKENS_REFRESH => self.semantic.refresh(),
                     "$/progress" => self.lsp.progress(server, &params),
                     "textDocument/publishDiagnostics" => {
                         let Ok(params) = serde_json::from_value::<PublishDiagnosticsParams>(params)
@@ -458,8 +479,9 @@ impl App {
     /// "LSP: install the language server": the one of the active document.
     pub(crate) fn install_active_server(&mut self) -> Task<Message> {
         let id = self.ws.active_id();
-        let server = self.lsp.manager().and_then(|m| m.server_of(id));
-        match server {
+        let manager = self.lsp.manager();
+        let absent = manager.and_then(|m| m.servers_of(id).find(|s| missing(s)));
+        match absent.or_else(|| manager?.server_of(id)) {
             Some(server) if missing(server) => self.install_server(server.id),
             Some(server) => {
                 self.notice = Some(match install::recipe(&server.config.command) {
@@ -585,9 +607,9 @@ mod tests {
             std::fs::write(
                 &file,
                 format!(
-                    "#!/bin/sh\nmkdir -p \"$3/node_modules/.bin\"\n\
+                    "#!/bin/sh\n/bin/mkdir -p \"$3/node_modules/.bin\"\n\
                      printf '#!/bin/sh\\n' > \"$3/node_modules/.bin/{program}\"\n\
-                     chmod +x \"$3/node_modules/.bin/{program}\"\n"
+                     /bin/chmod +x \"$3/node_modules/.bin/{program}\"\n"
                 ),
             )
             .unwrap();
@@ -620,7 +642,7 @@ mod tests {
         ui.app.lsp.forget(doc);
         ui.send(Message::Status(crate::status_bar::Msg::DismissMessage));
         ui.settle();
-        let status = ui.app.lsp.status(doc).unwrap();
+        let status = ui.app.lsp.statuses(doc).remove(0);
         assert!(status.text.contains("non installato"), "{}", status.text);
         let id = status.install.unwrap();
 
