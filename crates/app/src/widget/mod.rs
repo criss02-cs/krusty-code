@@ -35,6 +35,7 @@ use crate::commands::Cmd;
 use crate::diagnostics::{Diagnostic, Severity};
 use crate::frame_times::FrameTimes;
 use crate::keymap::{self, Action, Keymap};
+use crate::semantic::{self, Token};
 use crate::session::Scrolls;
 use crate::theme::{AppTheme, LINK, color};
 use crate::ui::{self, Icon};
@@ -143,6 +144,8 @@ pub struct EditorView<'a, Message> {
     theme: &'a AppTheme,
     /// Diagnostics of the document, sorted by start.
     diagnostics: &'a [Diagnostic],
+    /// The names the server knows, sorted: their colors over `syntax`.
+    tokens: Arc<Vec<Token>>,
     /// Drawn between the text, sorted.
     hints: Arc<Vec<Hint>>,
     /// The messages at the end of their lines.
@@ -187,6 +190,11 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn diagnostics(mut self, diagnostics: &'a [Diagnostic]) -> Self {
         self.diagnostics = diagnostics;
+        self
+    }
+
+    pub fn tokens(mut self, tokens: Arc<Vec<Token>>) -> Self {
+        self.tokens = tokens;
         self
     }
 
@@ -274,6 +282,7 @@ pub fn editor_view<'a, Message>(
         search: None,
         syntax: None,
         diagnostics: &[],
+        tokens: Arc::default(),
         hints: Arc::default(),
         inline_messages: false,
         changes: Vec::new(),
@@ -294,6 +303,7 @@ pub fn editor_view<'a, Message>(
 #[derive(Debug, Default)]
 struct HighlightCache {
     key: Option<(DocId, u64, u64)>,
+    tokens: Arc<Vec<Token>>,
     first: usize,
     lines: Vec<Vec<Span>>,
 }
@@ -305,10 +315,12 @@ impl HighlightCache {
         id: DocId,
         doc: &Document,
         syntax: &Syntax,
+        tokens: &Arc<Vec<Token>>,
         visible: std::ops::Range<usize>,
     ) -> &[Vec<Span>] {
         let key = Some((id, doc.revision(), syntax.generation()));
         let covered = self.key == key
+            && Arc::ptr_eq(&self.tokens, tokens)
             && self.first <= visible.start
             && visible.end <= self.first + self.lines.len();
         if !covered {
@@ -330,8 +342,15 @@ impl HighlightCache {
                 }
                 from = to + 1;
             }
+            for (line, spans) in (first..).zip(&mut self.lines) {
+                let tokens = token_spans(rope, line, tokens);
+                if !tokens.is_empty() {
+                    *spans = semantic::over(spans, &tokens);
+                }
+            }
             self.first = first;
             self.key = key;
+            self.tokens = tokens.clone();
         }
         let from = (visible.start - self.first).min(self.lines.len());
         let to = (visible.end - self.first).min(self.lines.len());
@@ -1411,7 +1430,9 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         let layouts: Vec<Piece> = {
             let mut highlights = state.highlights.borrow_mut();
             let spans = match self.syntax {
-                Some(syntax) => highlights.lines(self.id, self.doc, syntax, visible.clone()),
+                Some(syntax) => {
+                    highlights.lines(self.id, self.doc, syntax, &self.tokens, visible.clone())
+                }
                 None => &[],
             };
             let theme = self.syntax.map(|_| &self.theme.syntax);
@@ -1981,8 +2002,26 @@ impl<Message> EditorView<'_, Message> {
     }
 }
 
-/// A triangle wave from `x1` to `x2` (2 px high, 4 px period) made of 1 px
-/// quads: iced has no paths in custom widgets without `canvas`.
+/// The tokens on `line`, in bytes of the line (none on a long one).
+fn token_spans(rope: &Rope, line: usize, tokens: &[Token]) -> Vec<Span> {
+    let (start, end) = (line_start(rope, line), line_end(rope, line));
+    let from = tokens.partition_point(|t| t.start < start);
+    if tokens.get(from).is_none_or(|t| t.start >= end) || is_long(rope, line) {
+        return Vec::new();
+    }
+    let line_byte = rope.line_to_byte(line);
+    let byte = |pos: usize| rope.char_to_byte(pos.min(end)) - line_byte;
+    tokens[from..]
+        .iter()
+        .take_while(|t| t.start < end)
+        .map(|t| Span {
+            start: byte(t.start),
+            end: byte(t.end),
+            highlight: t.highlight,
+        })
+        .collect()
+}
+
 /// The link's part on `line`, in bytes of the line.
 fn link_bytes(rope: &Rope, line: usize, link: Option<(usize, usize)>) -> Option<(usize, usize)> {
     let (from, to) = link?;
@@ -2024,6 +2063,8 @@ fn with_link(spans: &[Span], from: usize, to: usize) -> Vec<Span> {
     out
 }
 
+/// A triangle wave from `x1` to `x2` (2 px high, 4 px period) made of 1 px
+/// quads: iced has no paths in custom widgets without `canvas`.
 fn squiggle(renderer: &mut Renderer, x1: f32, x2: f32, y: f32, color: Color, clip: Rectangle) {
     const OFFSETS: [f32; 4] = [0.0, 1.0, 2.0, 1.0];
     let (x1, x2) = (x1.round().max(clip.x), x2.round().min(clip.x + clip.width));

@@ -804,6 +804,22 @@ fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> Initia
                 },
                 "formatting": { "dynamicRegistration": false },
                 "inlayHint": { "dynamicRegistration": false },
+                "semanticTokens": {
+                    "dynamicRegistration": false,
+                    "requests": { "full": true },
+                    "tokenTypes": [
+                        "type", "class", "enum", "interface", "struct", "typeParameter",
+                        "parameter", "variable", "property", "enumMember", "event", "function",
+                        "method", "macro", "decorator"
+                    ],
+                    "tokenModifiers": [],
+                    "formats": ["relative"],
+                    "overlappingTokenSupport": false,
+                    "multilineTokenSupport": false,
+                    "serverCancelSupport": true,
+                    // The rest is colored by tree-sitter.
+                    "augmentsSyntaxTokens": true
+                },
                 "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                 "references": { "dynamicRegistration": false },
                 "rename": { "prepareSupport": true },
@@ -823,6 +839,7 @@ fn initialize_params(root: Option<Uri>, folders: Vec<WorkspaceFolder>) -> Initia
                 "workspaceFolders": true,
                 "applyEdit": true,
                 "inlayHint": { "refreshSupport": true },
+                "semanticTokens": { "refreshSupport": true },
                 "executeCommand": { "dynamicRegistration": false },
                 // Text edits only: no file creation, renaming or deletion.
                 "workspaceEdit": { "documentChanges": true },
@@ -865,11 +882,16 @@ mod tests {
         );
         assert!(text.formatting.is_some() && text.references.is_some());
         assert!(text.inlay_hint.is_some());
+        assert!(text.semantic_tokens.is_some());
         let actions = text.code_action.unwrap();
         assert_eq!(actions.resolve_support.unwrap().properties, ["edit"]);
         let workspace = caps.workspace.unwrap();
         assert_eq!(workspace.apply_edit, Some(true));
         assert_eq!(workspace.inlay_hint.unwrap().refresh_support, Some(true));
+        assert_eq!(
+            workspace.semantic_tokens.unwrap().refresh_support,
+            Some(true)
+        );
         assert_eq!(
             workspace.workspace_edit.unwrap().document_changes,
             Some(true)

@@ -36,7 +36,8 @@ piccolo Zed/Lapce). Si lavora per milestone.
 - **Code action (fatto):** correzioni, import e refactoring del server (Ctrl+.), comandi del
   server e `workspace/applyEdit` (vedi Code action).
 - **Inlay hint (fatto):** tipi e nomi dei parametri del server in mezzo al codice (vedi Inlay hint).
-- Da fare: semantic tokens, debug (DAP).
+- **Semantic tokens (fatto):** i nomi colorati secondo il server (vedi Semantic tokens).
+- Da fare: debug (DAP).
 
 ## Comandi
 
@@ -252,7 +253,9 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   references.rs   riferimenti (Shift+F12) nell'elenco di posizioni
   rename.rs       rename (F2): campo in linea
   code_action.rs  code action (Ctrl+.): elenco, resolve, comandi, workspace/applyEdit
-  inlay_hints.rs  inlay hint: richieste per documento visibile, spostati dalle modifiche
+  pull.rs         Pull: dati del server per documento visibile, richiesti quando cambiano
+  inlay_hints.rs  inlay hint: etichette, spostate dalle modifiche
+  semantic.rs     semantic tokens: decodifica, colori, sopra quelli di tree-sitter
   workspace_edit.rs  WorkspaceEdit su più file (rename, code action, applyEdit)
   signature.rs    signature help: popup con il parametro attivo
   settings.rs     configurazione nell'app: caricamento, rientro per documento,
@@ -1193,7 +1196,8 @@ iced non permette.
 - Richieste del server: `workspace/configuration` → `null` per ogni voce,
   `workDoneProgress/create`, `client/(un)registerCapability`, `showMessageRequest` →
   `null` (il messaggio è mostrato), `workspaceFolders`, il resto `MethodNotFound`.
-  `workspace/inlayHint/refresh` → `null`, e passa all'app come notifica.
+  `workspace/inlayHint/refresh` e `semanticTokens/refresh` → `null`, e passano all'app come
+  notifiche.
   `workspace/applyEdit` va all'app (`Event::Request`), che risponde con `Client::respond`
   dopo aver mandato i `didChange`.
 - Si dichiarano **solo** le capability implementate (sincronizzazione con didSave,
@@ -1202,7 +1206,8 @@ iced non permette.
   per documentation, detail e **additionalTextEdits** (senza, rust-analyzer non
   propone le voci da importare), formatting, references, rename con prepareSupport,
   signatureHelp con labelOffsetSupport e activeParameterSupport,
-  codeAction con resolve di `edit`, `dataSupport` nelle diagnostiche, applyEdit, inlayHint (senza resolve) con refreshSupport,
+  codeAction con resolve di `edit`, `dataSupport` nelle diagnostiche, applyEdit,
+  inlayHint (senza resolve) e semanticTokens (solo `full`) con refreshSupport,
   `workspaceEdit.documentChanges`, workDoneProgress, showMessage, configuration,
   workspaceFolders) e
   `positionEncodings: ["utf-8", "utf-16"]`: si usa quella scelta dal server (assente
@@ -1291,7 +1296,8 @@ iced non permette.
   (`documentChanges` con versioni; i `.rs` della radice non aperti con versione
   `null`; `--changes` usa la forma `changes`), code action (una con resolve, una
   disattivata, un comando che chiede `applyEdit`, una correzione per diagnostica),
-  inlay hint (`: tipo` dopo `let nome`, `primo: ` dopo `esempio(`).
+  inlay hint (`: tipo` dopo `let nome`, `primo: ` dopo `esempio(`),
+  semantic tokens (`let` parola chiave, `esempio` funzione).
   Per provare l'app senza rust-analyzer: copiarlo come `rust-analyzer.exe` in una
   cartella messa in testa al PATH.
 
@@ -1437,11 +1443,11 @@ iced non permette.
 ### Inlay hint (`inlay_hints.rs`, `widget/inlay.rs`)
 - `[editor] inlay_hints` (di default sì, anche nelle impostazioni); "Vista: mostra/nascondi i
   suggerimenti nel codice" (`view.inlay_hints`, senza tasti) li nasconde fino al riavvio.
-- `sync_inlay_hints`, dopo ogni messaggio: `textDocument/inlayHint` per **tutto** il documento,
-  per quelli visibili nei pannelli, quando cambia `Key` (revisione, processo del server,
-  `refresh`): subito all'apertura, 400 ms dopo l'ultima modifica; la richiesta superata è
-  annullata, `ContentModified` e `ServerCancelled` fanno riprovare. Nell'attesa quelli di prima
-  seguono il testo (`moved`); uno il cui testo intorno è cancellato sparisce.
+- `App::pull` (`pull.rs`, comune ai semantic tokens), dopo ogni messaggio: la richiesta è per
+  **tutto** il documento, per quelli visibili nei pannelli, quando cambia `Key` (revisione,
+  processo del server, `refresh`): subito all'apertura, 400 ms dopo l'ultima modifica; quella
+  superata è annullata, `ContentModified` e `ServerCancelled` fanno riprovare. Nell'attesa gli
+  hint di prima seguono il testo (`moved`); uno il cui testo intorno è cancellato sparisce.
 - L'etichetta **entra nella stringa** di cui si fa lo shaping (`inlay::weave`), e `Slots` traduce
   tra i byte della riga e quelli con le etichette. Quindi testo con e senza hint sono voci
   diverse della `LineCache`, e chi misura una riga passa sempre da `State::piece`. Un `Hint` di
@@ -1452,6 +1458,18 @@ iced non permette.
 - Etichette oltre 40 char tagliate. Niente hint nelle righe oltre `LONG_LINE`, nei file enormi
   (non hanno LSP) e nel confronto di git.
 - 9000 hint su 12.000 righe con rust-analyzer (debug): ~1 s dal tasto ai nuovi, pausa compresa.
+
+### Semantic tokens (`semantic.rs`)
+- `[editor] semantic_tokens` (di default sì, anche nelle impostazioni). Si chiedono con
+  `App::pull` (vedi Inlay hint), sempre `full`; decodificati in char fuori dal thread della UI.
+- Solo i **nomi** (`highlight`: tipo del server → nome di `NAMES`; i modificatori sono ignorati):
+  parole chiave, stringhe, commenti, numeri e operatori restano a tree-sitter, che li distingue
+  meglio (`augmentsSyntaxTokens`). Un tipo di token sconosciuto non colora niente.
+- Una modifica sposta i token e toglie quelli che tocca (`moved`, un solo passaggio): fino alla
+  risposta vale il colore di tree-sitter, che ha già il testo nuovo.
+- `semantic::over` li mette sopra gli span di tree-sitter in `HighlightCache`, che vale finché
+  l'`Arc` dei token è lo stesso. Senza linguaggio di tree-sitter o su righe lunghe, niente.
+- 38.000 token su 12.000 righe con rust-analyzer (debug): ~1,7 s dal tasto ai nuovi, pausa compresa.
 
 ### Signature help (`signature.rs`)
 - Sui caratteri di trigger del server, con Ctrl+Shift+Space o dopo un completamento
@@ -1590,6 +1608,11 @@ Da fare quando serve (non sono stub nel codice):
   si vedono solo nella tab Problemi; un server bloccato dopo l'avvio accumula i `didChange` in memoria e "Riavvia"
   non vale finché risulta in esecuzione; uccidendo un server non si uccidono i processi
   che ha lanciato (gli shim `.cmd` di npm su Windows).
+- Semantic tokens: niente `full/delta` né `range` (a ogni pausa arrivano tutti quelli del file; un
+  server con il solo `range` non li dà), niente stili per i modificatori (deprecato, mutabile);
+  nei temi integrati parametri e variabili hanno lo stesso colore (`variable.parameter` si può
+  impostare in un tema). Provati solo con rust-analyzer su macOS (test ignorato
+  `rust_analyzer_colors_names`).
 - Inlay hint: niente tooltip, click sulle parti (vai al tipo) né doppio click per inserirli;
   su/giù usa le colonne del testo, senza contare le etichette, quindi il cursore può spostarsi in
   orizzontale. Provati con rust-analyzer su macOS (test ignorato

@@ -45,9 +45,11 @@ mod popup;
 mod preview;
 mod problems;
 mod project_search;
+mod pull;
 mod references;
 mod rename;
 mod search_bar;
+mod semantic;
 mod session;
 mod settings;
 mod settings_ui;
@@ -172,6 +174,7 @@ struct App {
     link: link::Link,
     outline: outline::Outline,
     inlay_hints: inlay_hints::InlayHints,
+    semantic: pull::Pull<semantic::Token>,
     watch: watch::Watch,
     project_search: project_search::ProjectSearch,
     terminals: terminal::Terminals,
@@ -299,6 +302,7 @@ enum Message {
     Rename(rename::Msg),
     CodeAction(code_action::Msg),
     InlayHints(inlay_hints::Msg),
+    Semantic(semantic::Msg),
     Signature(signature::Msg),
     /// The edits of a formatting request (`None`: timed out).
     Formatted(format::Pending, Box<format::FormatResult>),
@@ -349,6 +353,7 @@ impl App {
             link: link::Link::default(),
             outline: outline::Outline::default(),
             inlay_hints: inlay_hints::InlayHints::default(),
+            semantic: pull::Pull::default(),
             watch: watch::Watch::default(),
             project_search: project_search::ProjectSearch::default(),
             terminals: terminal::Terminals::default(),
@@ -421,7 +426,7 @@ impl App {
             | Message::Parsed(..)
             | Message::Formatted(..)
             | Message::References(..) => false,
-            Message::Lsp(_) | Message::InlayHints(_) => false,
+            Message::Lsp(_) | Message::InlayHints(_) | Message::Semantic(_) => false,
             Message::Git(msg) => {
                 matches!(
                     msg,
@@ -547,6 +552,7 @@ impl App {
             Message::Rename(msg) => self.rename_message(msg),
             Message::CodeAction(msg) => self.code_action_message(msg),
             Message::InlayHints(msg) => self.inlay_hints_message(msg),
+            Message::Semantic(msg) => self.semantic_message(msg),
             Message::References(ticket, encoding, result) => {
                 self.references_result(ticket, encoding, *result)
             }
@@ -744,6 +750,7 @@ impl App {
             self.nav.map(id, &changes);
             self.outline.map(id, &changes);
             self.inlay_hints.map(id, &changes);
+            semantic::map(&mut self.semantic, id, &changes);
             self.completion_map(id, &changes);
             self.signature_map(id, &changes);
             self.lsp_changed(id, &changes);
@@ -751,7 +758,7 @@ impl App {
         }
         let lsp = self.sync_lsp();
         let (syntax, git) = (self.sync_syntax(), self.sync_git());
-        let hints = self.sync_inlay_hints();
+        let hints = Task::batch([self.sync_inlay_hints(), self.sync_semantic()]);
         Task::batch([lsp, syntax, git, hints, self.sync_outline()])
     }
 

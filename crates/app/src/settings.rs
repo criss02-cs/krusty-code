@@ -34,6 +34,8 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # inline_diagnostics = true
 # Tipi e nomi dei parametri mostrati dal server in mezzo al codice.
 # inlay_hints = true
+# I nomi colorati secondo quello che sono per il server (tipi, parametri...).
+# semantic_tokens = true
 # tab_size = 4
 # insert_spaces = true
 # Il rientro del testo vince su tab_size/insert_spaces (.editorconfig vince su tutto).

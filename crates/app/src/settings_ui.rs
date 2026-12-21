@@ -26,6 +26,7 @@ pub enum Key {
     LineHeight,
     InlineDiagnostics,
     InlayHints,
+    SemanticTokens,
     TabSize,
     InsertSpaces,
     DetectIndentation,
@@ -39,12 +40,13 @@ pub enum Key {
 }
 
 impl Key {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::FontFamily,
         Self::FontSize,
         Self::LineHeight,
         Self::InlineDiagnostics,
         Self::InlayHints,
+        Self::SemanticTokens,
         Self::TabSize,
         Self::InsertSpaces,
         Self::DetectIndentation,
@@ -65,6 +67,7 @@ impl Key {
             Self::LineHeight => ("editor", "line_height"),
             Self::InlineDiagnostics => ("editor", "inline_diagnostics"),
             Self::InlayHints => ("editor", "inlay_hints"),
+            Self::SemanticTokens => ("editor", "semantic_tokens"),
             Self::TabSize => ("editor", "tab_size"),
             Self::InsertSpaces => ("editor", "insert_spaces"),
             Self::DetectIndentation => ("editor", "detect_indentation"),
@@ -85,6 +88,7 @@ impl Key {
             Self::LineHeight => "Altezza della riga",
             Self::InlineDiagnostics => "Messaggi a fine riga",
             Self::InlayHints => "Suggerimenti nel codice",
+            Self::SemanticTokens => "Colori dal server",
             Self::TabSize => "Larghezza del rientro",
             Self::InsertSpaces => "Rientro con",
             Self::DetectIndentation => "Rientro dal testo",
@@ -105,6 +109,7 @@ impl Key {
             Self::LineHeight => "In pixel; vuoto: in proporzione al font",
             Self::InlineDiagnostics => "Errori e avvisi accanto alla loro riga",
             Self::InlayHints => "Tipi e nomi dei parametri, se il server li dà",
+            Self::SemanticTokens => "I nomi colorati secondo quello che sono per il server",
             Self::TabSize => "Colonne per livello, se il file non dice altro",
             Self::InsertSpaces => "Cosa inserisce Tab",
             Self::DetectIndentation => "Il rientro già usato nel file vince",
@@ -178,6 +183,7 @@ impl Key {
         Some(match self {
             Self::InlineDiagnostics => yes_no(e.inline_diagnostics),
             Self::InlayHints => yes_no(e.inlay_hints),
+            Self::SemanticTokens => yes_no(e.semantic_tokens),
             Self::DetectIndentation => yes_no(e.detect_indentation),
             Self::AutoClose => yes_no(e.auto_close_brackets),
             Self::LspMessages => yes_no(config.log.lsp_messages),
@@ -227,6 +233,7 @@ const SECTIONS: [(&str, &[Key]); 5] = [
             Key::LineHeight,
             Key::InlineDiagnostics,
             Key::InlayHints,
+            Key::SemanticTokens,
         ],
     ),
     (

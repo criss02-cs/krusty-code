@@ -49,8 +49,10 @@ const INIT_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(60)
 };
 
-/// The server has other inlay hints: also passed on as a notification.
+/// The server has other inlay hints, or semantic tokens: also passed on as
+/// notifications.
 pub const INLAY_HINT_REFRESH: &str = "workspace/inlayHint/refresh";
+pub const SEMANTIC_TOKENS_REFRESH: &str = "workspace/semanticTokens/refresh";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
@@ -314,6 +316,7 @@ impl Client {
                             "client/registerCapability" => Some("client/registerCapability"),
                             "client/unregisterCapability" => Some("client/unregisterCapability"),
                             INLAY_HINT_REFRESH => Some(INLAY_HINT_REFRESH),
+                            SEMANTIC_TOKENS_REFRESH => Some(SEMANTIC_TOKENS_REFRESH),
                             _ => None,
                         };
                         if let Some(method) = forwarded {
@@ -579,6 +582,7 @@ fn answer(
         }
         "window/workDoneProgress/create"
         | INLAY_HINT_REFRESH
+        | SEMANTIC_TOKENS_REFRESH
         | "client/registerCapability"
         | "client/unregisterCapability"
         | "window/showMessageRequest" => Ok(Value::Null),
@@ -764,21 +768,21 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn new_inlay_hints_are_announced() {
+    async fn refreshes_are_announced() {
         let (_client, mut server, mut events) = pair();
-        let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": INLAY_HINT_REFRESH });
-        server.send(ask).await;
-        assert!(matches!(
-            server.recv().await,
-            Incoming::Response {
-                result: Ok(Value::Null),
-                ..
-            }
-        ));
-        let event = events.recv().await.unwrap().event;
-        assert!(
-            matches!(event, Event::Notification { method, .. } if method == INLAY_HINT_REFRESH)
-        );
+        for refresh in [INLAY_HINT_REFRESH, SEMANTIC_TOKENS_REFRESH] {
+            let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": refresh });
+            server.send(ask).await;
+            assert!(matches!(
+                server.recv().await,
+                Incoming::Response {
+                    result: Ok(Value::Null),
+                    ..
+                }
+            ));
+            let event = events.recv().await.unwrap().event;
+            assert!(matches!(event, Event::Notification { method, .. } if method == refresh));
+        }
     }
 
     #[tokio::test]

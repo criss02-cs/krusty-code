@@ -1,18 +1,12 @@
 //! Inlay hint (`textDocument/inlayHint`): tipi e nomi dei parametri che il
 //! server mostra in mezzo al codice. Li disegna il widget (`widget/inlay.rs`).
 //!
-//! Si chiedono per tutto il documento, quelli dei pannelli visibili, quando il
-//! testo è fermo da [`DELAY`] o il server dice che sono cambiati; intanto
-//! quelli di prima seguono le modifiche.
+//! Quando si chiedono: `pull.rs`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use editor_core::transaction::{Assoc, Change, Transaction};
 use editor_core::{AppliedTxn, DocId};
-use editor_lsp::ServerId;
-use editor_lsp::jsonrpc::{CONTENT_MODIFIED, SERVER_CANCELLED};
 use editor_lsp::lsp_types::request::InlayHintRequest;
 use editor_lsp::lsp_types::{
     InlayHint, InlayHintKind, InlayHintLabel, InlayHintParams, OneOf, Position, Range,
@@ -21,22 +15,12 @@ use editor_lsp::lsp_types::{
 use editor_lsp::position::{from_lsp, to_lsp};
 use iced::Task;
 
+use crate::pull::{Key, Pull, is_outdated};
 use crate::widget::Hint;
 use crate::{App, Message};
 
-const DELAY: Duration = Duration::from_millis(400);
 /// Chars of a label, at most.
 const MAX_LABEL: usize = 40;
-
-/// What the hints depend on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Key {
-    doc: DocId,
-    revision: u64,
-    /// The server and its process.
-    server: (ServerId, u64),
-    refresh: u64,
-}
 
 pub type HintsResult = Result<Option<Vec<InlayHint>>, editor_lsp::Error>;
 
@@ -48,44 +32,31 @@ pub enum Msg {
 }
 
 #[derive(Default)]
-struct DocHints {
-    hints: Arc<Vec<Hint>>,
-    asked: Option<Key>,
-    /// The request waiting for its answer.
-    pending: Option<(ServerId, i64)>,
-}
-
-#[derive(Default)]
 pub struct InlayHints {
-    docs: HashMap<DocId, DocHints>,
-    /// Grows when a server says that its hints changed.
-    refresh: u64,
+    pub pull: Pull<Hint>,
     /// Hidden by the command, until it is run again.
     pub hidden: bool,
 }
 
 impl InlayHints {
     pub fn of(&self, doc: DocId) -> Arc<Vec<Hint>> {
-        let hints = self.docs.get(&doc).filter(|_| !self.hidden);
-        hints.map(|d| d.hints.clone()).unwrap_or_default()
-    }
-
-    pub fn refresh(&mut self) {
-        self.refresh += 1;
+        if self.hidden {
+            return Arc::default();
+        }
+        self.pull.of(doc)
     }
 
     pub fn map(&mut self, doc: DocId, changes: &[AppliedTxn]) {
-        let Some(doc) = self.docs.get_mut(&doc).filter(|d| !d.hints.is_empty()) else {
-            return;
-        };
         for change in changes {
-            let moved = doc.hints.iter().filter_map(|h| {
-                Some(Hint {
-                    pos: moved(&change.txn, h)?,
-                    ..h.clone()
-                })
+            self.pull.update(doc, |hints| {
+                let moved = hints.iter().filter_map(|h| {
+                    Some(Hint {
+                        pos: moved(&change.txn, h)?,
+                        ..h.clone()
+                    })
+                });
+                sorted(moved.collect())
             });
-            doc.hints = Arc::new(sorted(moved.collect()));
         }
     }
 }
@@ -134,72 +105,29 @@ fn text(hint: &InlayHint) -> Arc<str> {
     format!("{left}{short}{right}").into()
 }
 
-impl App {
-    fn inlay_key(&self, doc: DocId) -> Option<Key> {
-        let manager = self.lsp.manager()?;
-        let server = manager.server_of(doc)?;
-        match server.capabilities.as_ref()?.inlay_hint_provider.as_ref()? {
-            OneOf::Left(false) => return None,
-            OneOf::Left(true) | OneOf::Right(_) => {}
-        }
-        // Not before `didOpen`.
-        manager.target(doc)?;
-        Some(Key {
-            doc,
-            revision: self.ws.get(doc)?.revision(),
-            server: (server.id, server.process),
-            refresh: self.inlay_hints.refresh,
-        })
-    }
+fn due(key: Key) -> Message {
+    Message::InlayHints(Msg::Due(key))
+}
 
-    /// After every message: asks for the hints of the documents on screen,
-    /// if something changed.
+impl App {
     pub(crate) fn sync_inlay_hints(&mut self) -> Task<Message> {
         if !self.settings.config.editor.inlay_hints || self.inlay_hints.hidden {
-            self.inlay_hints.docs.clear();
+            self.inlay_hints.pull.clear();
             return Task::none();
         }
-        let ws = &self.ws;
-        self.inlay_hints.docs.retain(|id, _| ws.get(*id).is_some());
-        let mut tasks = Vec::new();
-        for id in self.ws.visible() {
-            let Some(key) = self.inlay_key(id) else {
-                // Its server is gone.
-                self.inlay_hints.docs.remove(&id);
-                continue;
-            };
-            let doc = self.inlay_hints.docs.entry(id).or_default();
-            if doc.asked == Some(key) {
-                continue;
-            }
-            let edited = doc.asked.is_some_and(|a| a.revision != key.revision);
-            doc.asked = Some(key);
-            if let Some((server, request)) = doc.pending.take() {
-                self.lsp.cancel(server, request);
-            }
-            tasks.push(if edited {
-                self.ask_inlay_hints_later(key)
-            } else {
-                self.ask_inlay_hints(key)
-            });
-        }
-        Task::batch(tasks)
-    }
-
-    fn ask_inlay_hints_later(&self, key: Key) -> Task<Message> {
-        self.lsp.manager().map_or_else(Task::none, |manager| {
-            Task::perform(manager.sleep(DELAY), move |()| {
-                Message::InlayHints(Msg::Due(key))
-            })
-        })
+        self.pull(
+            |app| &mut app.inlay_hints.pull,
+            |caps| !matches!(caps.inlay_hint_provider, None | Some(OneOf::Left(false))),
+            Self::ask_inlay_hints,
+            due,
+        )
     }
 
     fn ask_inlay_hints(&mut self, key: Key) -> Task<Message> {
-        let Some(doc) = self.inlay_hints.docs.get_mut(&key.doc) else {
+        if !self.inlay_hints.pull.is_current(key) {
             return Task::none();
-        };
-        let manager = self.lsp.manager().filter(|_| doc.asked == Some(key));
-        let request = manager.and_then(|m| {
+        }
+        let request = self.lsp.manager().and_then(|m| {
             let target = m.target(key.doc)?;
             let text = m.versions(key.doc)?.0.text()?;
             let end = to_lsp(text, text.len_chars(), target.encoding);
@@ -212,51 +140,41 @@ impl App {
         let Some((id, result)) = request else {
             return Task::none();
         };
-        doc.pending = Some((key.server.0, id));
+        self.inlay_hints.pull.sent(key, id);
         Task::perform(result, move |r| {
             Message::InlayHints(Msg::Response(key, Box::new(r)))
         })
     }
 
     pub(crate) fn inlay_hints_message(&mut self, msg: Msg) -> Task<Message> {
-        match msg {
-            Msg::Due(key) => self.ask_inlay_hints(key),
-            Msg::Response(key, result) => {
-                let doc = self.inlay_hints.docs.get_mut(&key.doc);
-                // An answer about another text: the next is on its way.
-                let Some(doc) = doc.filter(|d| d.asked == Some(key)) else {
-                    return Task::none();
-                };
-                doc.pending = None;
-                let (Some(text_now), Some((_, encoding))) = (
-                    self.ws
-                        .get(key.doc)
-                        .filter(|d| d.revision() == key.revision),
-                    self.lsp.manager().and_then(|m| m.versions(key.doc)),
-                ) else {
-                    return Task::none();
-                };
-                let hints = match *result {
-                    Ok(hints) => hints.unwrap_or_default(),
-                    Err(editor_lsp::Error::Response(e))
-                        if matches!(e.code, CONTENT_MODIFIED | SERVER_CANCELLED) =>
-                    {
-                        return self.ask_inlay_hints_later(key);
-                    }
-                    Err(e) => {
-                        tracing::warn!("inlay hint: {e}");
-                        return Task::none();
-                    }
-                };
-                let hints = hints.iter().map(|h| Hint {
-                    pos: from_lsp(text_now.rope(), h.position, encoding),
-                    leads: h.kind == Some(InlayHintKind::PARAMETER),
-                    text: text(h),
-                });
-                doc.hints = Arc::new(sorted(hints.collect()));
-                Task::none()
-            }
+        let (key, result) = match msg {
+            Msg::Due(key) => return self.ask_inlay_hints(key),
+            Msg::Response(key, result) => (key, *result),
+        };
+        // An answer about another text: the next is on its way.
+        if !self.inlay_hints.pull.is_current(key) {
+            return Task::none();
         }
+        let hints = match result {
+            Ok(hints) => hints.unwrap_or_default(),
+            Err(e) if is_outdated(&e) => return self.pull_later(key, due),
+            Err(e) => {
+                tracing::warn!("inlay hint: {e}");
+                return Task::none();
+            }
+        };
+        let versions = self.lsp.manager().and_then(|m| m.versions(key.doc));
+        let (Some(doc), Some((_, encoding))) = (self.ws.get(key.doc), versions) else {
+            return Task::none();
+        };
+        let hints = hints.iter().map(|h| Hint {
+            pos: from_lsp(doc.rope(), h.position, encoding),
+            leads: h.kind == Some(InlayHintKind::PARAMETER),
+            text: text(h),
+        });
+        let hints = Arc::new(sorted(hints.collect()));
+        self.inlay_hints.pull.answered(key, hints);
+        Task::none()
     }
 }
 
@@ -342,7 +260,7 @@ mod tests {
             let x = bounds.x + (8.0 + column) * cell;
             ui.click(x, bounds.y + line_height / 2.0);
             // Not a double click with the next one.
-            std::thread::sleep(Duration::from_millis(350));
+            std::thread::sleep(std::time::Duration::from_millis(350));
             ui.app.primary().head
         };
         assert_eq!(click(&mut ui, 4.0), 4);

@@ -22,6 +22,8 @@
 //!   `--changes` usa `changes`);
 //! - `textDocument/inlayHint`: `: tipo` dopo il nome di ogni `let <nome>` e
 //!   `primo: ` dopo ogni `esempio(`;
+//! - `textDocument/semanticTokens/full`: ogni `let` è una parola chiave, ogni
+//!   `esempio` una funzione;
 //! - `textDocument/codeAction`: vedi [`Server::code_actions`]; il comando
 //!   `fake.prepend` chiede `workspace/applyEdit` e pubblica come diagnostica
 //!   la risposta (`applied <bool>`);
@@ -215,6 +217,10 @@ impl Server {
                         "workspaceSymbolProvider": true,
                         "renameProvider": { "prepareProvider": true },
                         "inlayHintProvider": true,
+                        "semanticTokensProvider": {
+                            "legend": { "tokenTypes": ["keyword", "function"], "tokenModifiers": [] },
+                            "full": true
+                        },
                         "codeActionProvider": { "resolveProvider": true },
                         "executeCommandProvider": { "commands": ["fake.prepend"] }
                     }
@@ -323,6 +329,13 @@ impl Server {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
                 match self.docs.get(uri) {
                     Some(doc) => inlay_hints(&doc.text, utf8),
+                    None => Value::Null,
+                }
+            }
+            "textDocument/semanticTokens/full" => {
+                let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                match self.docs.get(uri) {
+                    Some(doc) => json!({ "data": semantic_tokens(&doc.text, utf8) }),
                     None => Value::Null,
                 }
             }
@@ -567,6 +580,38 @@ fn inlay_hints(text: &str, utf8: bool) -> Value {
         })
     });
     Value::Array(types.chain(parameters).collect())
+}
+
+fn semantic_tokens(text: &str, utf8: bool) -> Vec<u64> {
+    let words = ["let", "esempio"];
+    let mut found: Vec<(usize, usize)> = (0..words.len())
+        .flat_map(|kind| {
+            text.match_indices(words[kind])
+                .map(move |(at, _)| (at, kind))
+        })
+        .collect();
+    found.sort_unstable();
+    let mut last = (0, 0);
+    let mut data = Vec::new();
+    for (at, kind) in found {
+        let p = position(text, at, utf8);
+        let number = |name: &str| p[name].as_u64().unwrap_or_default();
+        let (line, character) = (number("line"), number("character"));
+        let start = if line == last.0 {
+            character - last.1
+        } else {
+            character
+        };
+        data.extend([
+            line - last.0,
+            start,
+            words[kind].len() as u64,
+            kind as u64,
+            0,
+        ]);
+        last = (line, character);
+    }
+    data
 }
 
 /// Trailing whitespace removed, leading tabs turned into 4 spaces.
