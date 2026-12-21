@@ -13,7 +13,7 @@ use editor_core::workspace::find_root;
 use editor_core::{AppliedTxn, DocId};
 use editor_lsp::lsp_types::{InitializeResult, PublishDiagnosticsParams};
 use editor_lsp::manager::Start;
-use editor_lsp::{Event, Manager, Server, ServerEvent, ServerId, Status};
+use editor_lsp::{Event, Manager, Requests, Server, ServerEvent, ServerId, Status};
 use editor_lsp::{install, shell_env, uri};
 use iced::futures::Stream;
 use iced::{Subscription, Task};
@@ -157,18 +157,29 @@ impl Lsp {
         }
     }
 
-    /// The state of `doc`'s server, if it has one.
-    pub fn status(&self, doc: DocId) -> Option<ServerStatus> {
-        let server = self.manager.as_ref()?.server_of(doc)?;
+    /// Cancels `requests`, if still waiting.
+    pub fn cancel_all(&self, requests: &mut Requests) {
+        for (server, id) in requests.drain(..) {
+            self.cancel(server, id);
+        }
+    }
+
+    /// The state of each server of `doc`.
+    pub fn statuses(&self, doc: DocId) -> Vec<ServerStatus> {
+        let servers = self.manager.iter().flat_map(|m| m.servers_of(doc));
+        servers.map(|s| self.status(s)).collect()
+    }
+
+    fn status(&self, server: &Server) -> ServerStatus {
         let name = &server.config.name;
         let command = &server.config.command;
         if self.installing.as_ref() == Some(command) {
-            return Some(ServerStatus {
+            return ServerStatus {
                 state: State::Busy,
                 text: format!("{name}: installazione…"),
                 restart: None,
                 install: None,
-            });
+            };
         }
         let install = missing(server).then_some(server.id);
         let state = match &server.status {
@@ -195,12 +206,12 @@ impl Lsp {
             },
             Status::Stopped => (format!("{name}: fermo"), Some(server.id)),
         };
-        Some(ServerStatus {
+        ServerStatus {
             text,
             state,
             restart,
             install,
-        })
+        }
     }
 
     fn progress(&mut self, server: ServerId, params: &Value) {
@@ -330,9 +341,8 @@ impl App {
                 (Some(path), Some(language)) => {
                     // No folder open: the file's own project.
                     let root = ws.root().map_or_else(|| find_root(path), Path::to_path_buf);
-                    if let Some(start) = manager.open(id, path, language, doc.rope(), &root) {
-                        tasks.push(started(start));
-                    }
+                    let starts = manager.open(id, path, language, doc.rope(), &root);
+                    tasks.extend(starts.into_iter().map(started));
                 }
                 _ => manager.close(id),
             }
@@ -469,8 +479,9 @@ impl App {
     /// "LSP: install the language server": the one of the active document.
     pub(crate) fn install_active_server(&mut self) -> Task<Message> {
         let id = self.ws.active_id();
-        let server = self.lsp.manager().and_then(|m| m.server_of(id));
-        match server {
+        let manager = self.lsp.manager();
+        let absent = manager.and_then(|m| m.servers_of(id).find(|s| missing(s)));
+        match absent.or_else(|| manager?.server_of(id)) {
             Some(server) if missing(server) => self.install_server(server.id),
             Some(server) => {
                 self.notice = Some(match install::recipe(&server.config.command) {
@@ -631,7 +642,7 @@ mod tests {
         ui.app.lsp.forget(doc);
         ui.send(Message::Status(crate::status_bar::Msg::DismissMessage));
         ui.settle();
-        let status = ui.app.lsp.status(doc).unwrap();
+        let status = ui.app.lsp.statuses(doc).remove(0);
         assert!(status.text.contains("non installato"), "{}", status.text);
         let id = status.install.unwrap();
 

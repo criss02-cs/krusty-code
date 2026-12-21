@@ -421,6 +421,7 @@ fn look() {
         source: Some("clippy".into()),
         code: Some("needless_borrow".into()),
         raw: editor_lsp::lsp_types::Diagnostic::default(),
+        server: 0,
     };
     let id = ui.app.ws.active_id();
     let list = vec![

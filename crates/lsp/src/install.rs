@@ -53,6 +53,7 @@ const RECIPES: &[(&str, Recipe)] = &[
         "bash-language-server",
         Recipe::Npm(&["bash-language-server"]),
     ),
+    ("ngserver", Recipe::Npm(&["@angular/language-server"])),
 ];
 
 /// How to install the server whose program is `command`; `None` for the
@@ -157,6 +158,37 @@ pub fn missing_part(command: &str, failure: &str) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+/// The arguments that depend on where server `command` was found (`program`)
+/// and on the `version` of its framework. Angular's looks for TypeScript and
+/// for its own library only where it is told.
+pub fn found_args(command: &str, program: &Path, version: Option<&str>) -> Vec<String> {
+    if command != "ngserver" {
+        return Vec::new();
+    }
+    // npm's program is a link into the package, or a script next to
+    // `node_modules` (Windows).
+    let real = program.canonicalize();
+    let real = real.as_deref().unwrap_or(program);
+    let package = |p: &Path| p.join("node_modules/@angular/language-server");
+    let package = [real, program]
+        .iter()
+        .flat_map(|p| p.ancestors().skip(1))
+        .map(package)
+        .find(|p| p.is_dir());
+    let mut args = Vec::new();
+    if let Some(package) = package {
+        let package = crate::uri::normalize(&package);
+        let package = package.to_string_lossy();
+        for option in ["--tsProbeLocations", "--ngProbeLocations"] {
+            args.extend([option.to_owned(), package.clone().into_owned()]);
+        }
+    }
+    if let Some(version) = version {
+        args.extend(["--angularCoreVersion".to_owned(), version.to_owned()]);
+    }
+    args
 }
 
 /// `init_options` of server `command` with, for TypeScript, the `tsserver`

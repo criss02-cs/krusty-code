@@ -81,7 +81,9 @@ use commands::Cmd;
 use editor_config::keys::Chord;
 use editor_core::grapheme::next_grapheme_boundary;
 use editor_core::workspace::find_root;
-use editor_core::{Close, Command, DocId, Document, Editing, Movement, PaneId, Range, Workspace};
+use editor_core::{
+    Close, Command, DocId, Document, Editing, Movement, PaneId, Range, Tags, Workspace,
+};
 use editor_project::tree::Tree;
 use editor_syntax::{Parsed, Syntax, language};
 use iced::widget::pane_grid::Axis;
@@ -146,7 +148,7 @@ struct App {
     /// The go-to-definition waiting for its answer.
     definition: Option<goto::Ticket>,
     /// The hover request waiting for its answer (to cancel it).
-    hover_request: Option<(editor_lsp::ServerId, i64)>,
+    hover_request: editor_lsp::Requests,
     /// Bumped to center the view on the cursor (after a jump).
     center: u64,
     /// Where the jumps came from (Alt+←/→).
@@ -337,7 +339,7 @@ impl App {
             popup: None,
             generation: 0,
             definition: None,
-            hover_request: None,
+            hover_request: Vec::new(),
             center: 0,
             nav: nav::History::default(),
             completion: None,
@@ -1373,7 +1375,9 @@ impl App {
         let Some(syntax) = self.syntaxes.get(&id).and_then(|s| s.syntax.as_ref()) else {
             return;
         };
-        if !syntax.has_layers() {
+        let first = syntax.language_name();
+        let jsx = editor_syntax::language::editing(Some(first)).tags == Tags::Jsx;
+        if !syntax.has_layers() && (comment || !jsx) {
             return;
         }
         let doc = self.doc();
@@ -1387,11 +1391,16 @@ impl App {
         } else {
             range.head
         };
-        let language = syntax.language_at(rope.char_to_byte(at));
-        let editing = Editing {
+        let at = rope.char_to_byte(at);
+        let language = syntax.language_at(at);
+        let mut editing = Editing {
             auto_close: self.settings.config.editor.auto_close_brackets,
             ..editor_syntax::language::editing(Some(language))
         };
+        // The scripts of a page have no JSX, nor do strings.
+        if language != first || (jsx && syntax.in_literal(at)) {
+            editing.tags = Tags::None;
+        }
         if let Some(doc) = self.ws.get_mut(id) {
             doc.set_editing(editing);
         }
@@ -1810,7 +1819,7 @@ impl App {
             column,
             indent: doc.settings().indent,
             line_ending: doc.buffer().line_ending(),
-            server: self.lsp.status(self.ws.active_id()),
+            servers: self.lsp.statuses(self.ws.active_id()),
             counts: self.diagnostics.counts(),
             message: self.notice.as_deref(),
         }

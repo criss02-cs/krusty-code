@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::command::Unit;
+use crate::editing::Tags;
 
 const PANE: PaneId = PaneId(1);
 
@@ -13,7 +14,7 @@ const RUST: Editing = Editing {
     colon_indents: false,
     quotes: "\"",
     auto_close: true,
-    tags: false,
+    tags: Tags::None,
 };
 
 fn doc(marked: &str) -> Document {
@@ -175,11 +176,11 @@ fn brackets_and_quotes_come_in_pairs() {
 
 #[test]
 fn tags_are_closed_and_indented() {
-    let html = |before: &str, text: &str, after: &str| {
+    let typed = |tags: Tags, before: &str, text: &str, after: &str| {
         // `<>` here are not a selection.
         let cursors: Vec<usize> = before.match_indices('|').map(|(i, _)| i).collect();
         let mut d = Document::from_text(&before.replace('|', ""));
-        d.set_editing(Editing { tags: true, ..RUST });
+        d.set_editing(Editing { tags, ..RUST });
         let points = cursors
             .iter()
             .enumerate()
@@ -204,6 +205,7 @@ fn tags_are_closed_and_indented() {
         }
         assert_eq!(found, after, "{before:?} {text:?}");
     };
+    let html = |before: &str, text: &str, after: &str| typed(Tags::Html, before, text, after);
     html("<div|", ">", "<div>|</div>");
     html("<p a=\"x > y\" b='<i'|", ">", "<p a=\"x > y\" b='<i'>|</p>");
     html("<p *ngIf=\"a <b\"|", ">", "<p *ngIf=\"a <b\">|</p>");
@@ -221,6 +223,34 @@ fn tags_are_closed_and_indented() {
     html("<ul>|", "\n", "<ul>\n    |");
     html("<ul></ul>|", "\n", "<ul></ul>\n|");
     html("<br>|</p>", "\n", "<br>\n|</p>");
+
+    let jsx = |before: &str, text: &str, after: &str| typed(Tags::Jsx, before, text, after);
+    jsx("return <div|", ">", "return <div>|</div>");
+    jsx("(<|", ">", "(<>|</>");
+    jsx(
+        "<Foo.Bar a=\"x > y\" b={x > 1 ? '}' : <i/>}|",
+        ">",
+        "<Foo.Bar a=\"x > y\" b={x > 1 ? '}' : <i/>}>|</Foo.Bar>",
+    );
+    jsx("<Link to={a}|", ">", "<Link to={a}>|</Link>");
+    jsx("<p>Ciao <b|</p>", ">", "<p>Ciao <b>|</b></p>");
+    jsx("<A x={<b|} />", ">", "<A x={<b>|</b>} />");
+    jsx("<A x={y <b} c|", ">", "<A x={y <b} c>|</A>");
+    jsx("  <ul>|</ul>", "\n", "  <ul>\n      |\n  </ul>");
+    // Not these.
+    jsx("useState<string|", ">", "useState<string>|");
+    jsx("Map<A, Set<b|", ">", "Map<A, Set<b>|");
+    jsx("= <T extends A|", ">", "= <T extends A>|");
+    jsx("= <T,|", ">", "= <T,>|");
+    jsx("a <b && c|", ">", "a <b && c>|");
+    jsx("a <|", ">", "a <>|</>");
+    jsx("<A f={() =|}", ">", "<A f={() =>|}");
+    jsx("<A f={x =>|}", "\n", "<A f={x =>\n|}");
+    jsx("<br|", ">", "<br>|");
+    jsx("<A /|", ">", "<A />|");
+    jsx("<A b=\"<i x|\"", ">", "<A b=\"<i x>|\"");
+    jsx("</A|", ">", "</A>|");
+    jsx("x => a|", ">", "x => a>|");
 }
 
 #[test]

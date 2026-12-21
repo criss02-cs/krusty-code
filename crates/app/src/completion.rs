@@ -9,17 +9,19 @@
 //! voce viene accettata. La documentazione della voce selezionata arriva
 //! con `completionItem/resolve`, chiesto solo per quella.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use editor_core::transaction::Assoc;
 use editor_core::{AppliedTxn, Command, Completion, DocId, Snippet};
-use editor_lsp::ServerId;
 use editor_lsp::lsp_types::request::{Completion as CompletionRequest, ResolveCompletionItem};
 use editor_lsp::lsp_types::{
     self as lsp, CompletionContext, CompletionItem, CompletionItemKind, CompletionParams,
     CompletionResponse, CompletionTextEdit, CompletionTriggerKind, InsertTextFormat,
+    ServerCapabilities,
 };
 use editor_lsp::position::from_lsp;
+use editor_lsp::{Requests, ServerId};
 use iced::widget::{Column, container, row, space};
 use iced::{Alignment, Element, Task};
 use nucleo::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
@@ -47,8 +49,10 @@ const REPLACE_WORD: bool = false;
 pub enum Msg {
     /// The pause after typing a word char is over.
     Delay(u64),
+    /// Of one of the servers asked.
     Response(
         u64,
+        ServerId,
         Box<Result<Option<CompletionResponse>, editor_lsp::Error>>,
     ),
     /// The resolved item `index` of the session.
@@ -69,18 +73,24 @@ enum Trigger {
 
 struct Item {
     raw: CompletionItem,
+    /// Who gave it, and can resolve it.
+    server: ServerId,
     /// `filterText` or the label, for nucleo.
     filter: Utf32String,
+    /// Nothing more to ask about it.
     resolved: bool,
     /// Detail and documentation as Markdown, once needed.
     docs: Option<Vec<Block>>,
 }
 
-/// A request waiting for its answer.
+/// A request to one or more servers, until they all answered: the first
+/// answer replaces the items, the others add to them.
 #[derive(Debug, Clone)]
 struct Pending {
-    id: i64,
+    requests: Requests,
     generation: u64,
+    /// No answer yet.
+    fresh: bool,
     /// Where the answer's positions refer to.
     at: RequestAt,
     /// The word typed when it was sent.
@@ -100,10 +110,8 @@ struct RequestAt {
 
 pub struct Session {
     pub doc: DocId,
-    server: ServerId,
     /// Where the word being completed starts (char, kept in step with edits).
     pub start: usize,
-    resolve: bool,
     /// Opened by typing a word: it closes if the word is deleted.
     auto: bool,
     items: Vec<Item>,
@@ -118,14 +126,24 @@ pub struct Session {
     /// Matching items, best first, with the matched chars of their label.
     shown: Vec<(usize, Vec<u32>)>,
     selected: usize,
+    /// The selection was moved by hand.
+    moved: bool,
     /// The first row shown.
     offset: usize,
     pending: Option<Pending>,
-    /// The resolve in flight: request id, generation, item.
-    resolving: Option<(i64, u64, usize)>,
+    /// The resolve in flight: request, generation, item.
+    resolving: Option<((ServerId, i64), u64, usize)>,
     /// The item accepted before it was resolved: applied (in one
     /// transaction with its imports) when the resolve answers.
     accepting: Option<usize>,
+}
+
+/// The server completes; with `typed`, right after that char.
+fn completes(c: &ServerCapabilities, typed: Option<char>) -> bool {
+    c.completion_provider.as_ref().is_some_and(|p| {
+        let mut triggers = p.trigger_characters.iter().flatten();
+        typed.is_none_or(|c| triggers.any(|t| t.starts_with(c)))
+    })
 }
 
 fn is_word(c: char) -> bool {
@@ -133,12 +151,13 @@ fn is_word(c: char) -> bool {
 }
 
 impl Item {
-    fn new(raw: CompletionItem) -> Self {
+    fn new(raw: CompletionItem, server: ServerId, resolves: bool) -> Self {
         let filter = Utf32String::from(raw.filter_text.as_deref().unwrap_or(&raw.label));
         Self {
             raw,
+            server,
             filter,
-            resolved: false,
+            resolved: !resolves,
             docs: None,
         }
     }
@@ -205,7 +224,31 @@ impl Session {
             0
         };
         self.offset = 0;
+        self.moved = false;
         self.scroll();
+    }
+
+    /// The items of one more server; one that is already there stays as it
+    /// is (an attribute of HTML, for the server of the framework too).
+    fn add(&mut self, items: Vec<CompletionItem>, server: ServerId, resolves: bool) {
+        let known: HashSet<String> = self.items.iter().map(|i| i.raw.label.clone()).collect();
+        let new = items.into_iter().filter(|i| !known.contains(&i.label));
+        self.items
+            .extend(new.map(|raw| Item::new(raw, server, resolves)));
+    }
+
+    /// Selects item `index`, if shown.
+    fn select(&mut self, index: usize) {
+        if let Some(row) = self.shown.iter().position(|(i, _)| *i == index) {
+            self.selected = row;
+            self.moved = true;
+            self.scroll();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn has(&self, label: &str) -> bool {
+        self.items.iter().any(|i| i.raw.label == label)
     }
 
     fn step(&mut self, down: bool) {
@@ -213,6 +256,7 @@ impl Session {
         if n == 0 {
             return;
         }
+        self.moved = true;
         self.selected = if down {
             (self.selected + 1) % n
         } else {
@@ -371,15 +415,14 @@ impl App {
         })
     }
 
-    /// The server's completion trigger characters and whether it resolves
-    /// items, if `doc`'s server completes at all.
-    fn completion_provider(&self, doc: DocId) -> Option<(Vec<String>, bool)> {
-        let server = self.lsp.manager()?.server_of(doc)?;
-        let provider = server.capabilities.as_ref()?.completion_provider.as_ref()?;
-        Some((
-            provider.trigger_characters.clone().unwrap_or_default(),
-            provider.resolve_provider == Some(true),
-        ))
+    /// A server of `doc` completes; with `typed`, right after that char.
+    fn completes(&self, doc: DocId, typed: Option<char>) -> bool {
+        let mut servers = self
+            .lsp
+            .manager()
+            .into_iter()
+            .flat_map(|m| m.servers_of(doc));
+        servers.any(|s| s.capabilities.as_ref().is_some_and(|c| completes(c, typed)))
     }
 
     /// After typing `typed` in the active document: a trigger character
@@ -390,10 +433,10 @@ impl App {
             return Task::none();
         };
         let doc = self.ws.active_id();
-        let Some((triggers, _)) = self.completion_provider(doc) else {
+        if !self.completes(doc, None) {
             return Task::none();
-        };
-        if triggers.iter().any(|t| t.starts_with(c)) {
+        }
+        if self.completes(doc, Some(c)) {
             return self.request_completion(Trigger::Char(c));
         }
         if !is_word(c) || self.completion.is_some() || self.completion_delay.is_some() {
@@ -423,10 +466,7 @@ impl App {
     fn send_completion(&mut self, trigger: Trigger) -> Task<Message> {
         let doc = self.ws.active_id();
         let primary = self.ws.selection().primary();
-        let Some((_, resolve)) = self.completion_provider(doc) else {
-            return Task::none();
-        };
-        if !primary.is_empty() {
+        if !primary.is_empty() || !self.completes(doc, None) {
             return Task::none();
         }
         let head = primary.head;
@@ -436,7 +476,12 @@ impl App {
         let Some(manager) = self.lsp.manager() else {
             return Task::none();
         };
-        let Some((target, params)) = manager.position(doc, head) else {
+        let typed = match trigger {
+            Trigger::Char(c) => Some(c),
+            _ => None,
+        };
+        let able = manager.able(doc, head, |c| completes(c, typed));
+        let Some(version) = able.first().map(|(_, target, _)| target.version) else {
             return Task::none();
         };
         let context = CompletionContext {
@@ -445,49 +490,48 @@ impl App {
                 Trigger::Char(_) => CompletionTriggerKind::TRIGGER_CHARACTER,
                 Trigger::Incomplete => CompletionTriggerKind::TRIGGER_FOR_INCOMPLETE_COMPLETIONS,
             },
-            trigger_character: match trigger {
-                Trigger::Char(c) => Some(c.to_string()),
-                _ => None,
-            },
+            trigger_character: typed.map(String::from),
         };
-        let (id, result) = target
-            .client
-            .request::<CompletionRequest>(CompletionParams {
-                text_document_position: params,
+        let (mut requests, mut answers) = (Vec::new(), Vec::new());
+        for (server, target, position) in able {
+            let params = CompletionParams {
+                text_document_position: position,
                 work_done_progress_params: Default::default(),
                 partial_result_params: Default::default(),
-                context: Some(context),
-            });
-        let server = manager.server_of(doc).map_or(0, |s| s.id);
+                context: Some(context.clone()),
+            };
+            let (id, answer) = target.client.request::<CompletionRequest>(params);
+            requests.push((server.id, id));
+            answers.push((server.id, answer));
+        }
         let word = match &self.completion {
             Some(session) if trigger == Trigger::Incomplete => session.start,
             _ => word_start(self.ws.active_doc().rope(), head),
         };
         let at = RequestAt {
-            version: target.version,
+            version,
             word,
             head,
         };
         self.generation += 1;
         let pending = Pending {
-            id,
+            requests,
             generation: self.generation,
+            fresh: true,
             at,
             word: self.ws.active_doc().rope().slice(word..head).to_string(),
         };
         let generation = pending.generation;
         match &mut self.completion {
             Some(session) if trigger == Trigger::Incomplete => {
-                if let Some(old) = session.pending.replace(pending) {
-                    self.lsp.cancel(server, old.id);
+                if let Some(mut old) = session.pending.replace(pending) {
+                    self.lsp.cancel_all(&mut old.requests);
                 }
             }
             _ => {
                 self.completion = Some(Session {
                     doc,
-                    server,
                     start: word,
-                    resolve,
                     auto: trigger == Trigger::Typing,
                     items: Vec::new(),
                     at,
@@ -497,6 +541,7 @@ impl App {
                     query: None,
                     shown: Vec::new(),
                     selected: 0,
+                    moved: false,
                     offset: 0,
                     pending: Some(pending),
                     resolving: None,
@@ -504,22 +549,27 @@ impl App {
                 });
             }
         }
-        Task::perform(result, move |r| {
-            Message::Completion(Msg::Response(generation, Box::new(r)))
-        })
+        Task::batch(answers.into_iter().map(|(server, answer)| {
+            Task::perform(answer, move |r| {
+                Message::Completion(Msg::Response(generation, server, Box::new(r)))
+            })
+        }))
     }
 
     /// Closes the completion, cancelling its requests.
     pub(crate) fn close_completion(&mut self) {
         self.completion_delay = None;
-        let Some(session) = self.completion.take() else {
-            return;
-        };
-        if let Some(p) = session.pending {
-            self.lsp.cancel(session.server, p.id);
+        if let Some(mut session) = self.completion.take() {
+            self.cancel_completion(&mut session);
         }
-        if let Some((id, _, _)) = session.resolving {
-            self.lsp.cancel(session.server, id);
+    }
+
+    fn cancel_completion(&self, session: &mut Session) {
+        if let Some(mut p) = session.pending.take() {
+            self.lsp.cancel_all(&mut p.requests);
+        }
+        if let Some(((server, id), _, _)) = session.resolving.take() {
+            self.lsp.cancel(server, id);
         }
     }
 
@@ -536,30 +586,54 @@ impl App {
                 }
                 self.request_completion(Trigger::Typing)
             }
-            Msg::Response(generation, result) => {
+            Msg::Response(generation, server, result) => {
+                let resolves = self
+                    .lsp
+                    .manager()
+                    .and_then(|m| m.server(server)?.capabilities.as_ref())
+                    .and_then(|c| c.completion_provider.as_ref())
+                    .is_some_and(|p| p.resolve_provider == Some(true));
                 let Some(session) = &mut self.completion else {
                     return Task::none();
                 };
-                let Some(pending) = session.pending.take_if(|p| p.generation == generation) else {
+                let Some(pending) = &mut session.pending else {
                     return Task::none();
                 };
+                if pending.generation != generation {
+                    return Task::none();
+                }
+                pending.requests.retain(|(s, _)| *s != server);
+                let fresh = std::mem::take(&mut pending.fresh);
                 let (items, incomplete) = match *result {
                     Ok(Some(CompletionResponse::Array(items))) => (items, false),
                     Ok(Some(CompletionResponse::List(list))) => (list.items, list.is_incomplete),
                     Ok(None) | Err(_) => (Vec::new(), false),
                 };
-                if let Some((id, _, _)) = session.resolving.take() {
-                    self.lsp.cancel(session.server, id);
+                if fresh {
+                    if let Some(((server, id), _, _)) = session.resolving.take() {
+                        self.lsp.cancel(server, id);
+                    }
+                    // New items: an accept still waiting refers to the old ones.
+                    session.accepting = None;
+                    session.items.clear();
+                    session.incomplete = false;
+                    session.at = pending.at;
+                    session.asked.clone_from(&pending.word);
+                    session.received = true;
                 }
-                // New items: an accept still waiting refers to the old ones.
-                session.accepting = None;
-                session.items = items.into_iter().map(Item::new).collect();
-                session.incomplete = incomplete;
-                session.at = pending.at;
-                session.asked = pending.word;
-                session.received = true;
+                if pending.requests.is_empty() {
+                    session.pending = None;
+                }
+                session.add(items, server, resolves);
+                session.incomplete |= incomplete;
+                // The row chosen with the arrows while waiting for the others.
+                let chosen = session.selected_item().filter(|_| !fresh && session.moved);
                 session.query = None;
-                self.sync_completion()
+                let task = self.sync_completion();
+                if let (Some(item), Some(session)) = (chosen, &mut self.completion) {
+                    session.select(item);
+                }
+                task
             }
             Msg::Resolved(generation, index, result) => {
                 let Some(session) = &mut self.completion else {
@@ -636,6 +710,7 @@ impl App {
         // An incomplete list stays open (hidden) even when nothing matches:
         // a longer word can bring new items.
         let incomplete = session.incomplete;
+        let waiting = session.pending.is_some();
         let again = incomplete && session.pending.is_none() && query != session.asked;
         session.filter(&query);
         let empty = session.shown.is_empty();
@@ -644,7 +719,7 @@ impl App {
         } else {
             Task::none()
         };
-        if empty && !incomplete {
+        if empty && !incomplete && !waiting {
             self.close_completion();
             return task;
         }
@@ -671,20 +746,21 @@ impl App {
         let Some(session) = &mut self.completion else {
             return Task::none();
         };
-        if !session.resolve || session.items[index].resolved {
+        let server = session.items[index].server;
+        if session.items[index].resolved {
             return Task::none();
         }
-        if let Some((id, _, i)) = session.resolving {
+        if let Some((old, _, i)) = session.resolving {
             if i == index {
                 return Task::none();
             }
             session.resolving = None;
-            self.lsp.cancel(session.server, id);
+            self.lsp.cancel(old.0, old.1);
         }
         let Some(client) = self
             .lsp
             .manager()
-            .and_then(|m| m.server(session.server))
+            .and_then(|m| m.server(server))
             .and_then(|s| s.client())
         else {
             return Task::none();
@@ -693,7 +769,7 @@ impl App {
             client.request::<ResolveCompletionItem>(session.items[index].raw.clone());
         self.generation += 1;
         let generation = self.generation;
-        session.resolving = Some((id, generation, index));
+        session.resolving = Some(((server, id), generation, index));
         Task::perform(result, move |r| {
             Message::Completion(Msg::Resolved(generation, index, Box::new(r)))
         })
@@ -730,7 +806,7 @@ impl App {
             return Task::none();
         };
         // Its imports (additionalTextEdits) may come only with the resolve.
-        if session.resolve && !session.items[index].resolved {
+        if !session.items[index].resolved {
             session.accepting = Some(index);
             return self.resolve_item(index);
         }
@@ -738,15 +814,10 @@ impl App {
     }
 
     fn apply_completion(&mut self, index: usize) -> Task<Message> {
-        let Some(session) = self.completion.take() else {
+        let Some(mut session) = self.completion.take() else {
             return Task::none();
         };
-        if let Some(p) = session.pending {
-            self.lsp.cancel(session.server, p.id);
-        }
-        if let Some((id, _, _)) = session.resolving {
-            self.lsp.cancel(session.server, id);
-        }
+        self.cancel_completion(&mut session);
         let Some(item) = session.items.get(index) else {
             return Task::none();
         };
@@ -872,11 +943,9 @@ pub(crate) mod tests {
     fn session(items: Vec<CompletionItem>) -> Session {
         Session {
             doc: editor_core::Workspace::new(".").active_id(),
-            server: 1,
             start: 0,
-            resolve: false,
             auto: false,
-            items: items.into_iter().map(Item::new).collect(),
+            items: items.into_iter().map(|i| Item::new(i, 1, false)).collect(),
             at: RequestAt::default(),
             asked: String::new(),
             incomplete: false,
@@ -884,6 +953,7 @@ pub(crate) mod tests {
             query: None,
             shown: Vec::new(),
             selected: 0,
+            moved: false,
             offset: 0,
             pending: None,
             resolving: None,

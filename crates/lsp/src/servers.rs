@@ -17,6 +17,30 @@ pub struct ServerConfig {
     pub args: Vec<String>,
     /// `(language of editor-syntax, LSP languageId)`.
     pub languages: Vec<(String, String)>,
+    /// It works beside the server of the language, only in these projects.
+    pub beside: Option<Framework>,
+}
+
+/// A framework with a server of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Framework {
+    Angular,
+}
+
+impl Framework {
+    /// The file at `path` is in a project of this framework: with the version
+    /// of the framework, if installed.
+    pub fn project_of(self, path: &Path) -> Option<Option<String>> {
+        let Self::Angular = self;
+        path.ancestors().skip(1).find_map(|dir| {
+            let core = dir.join("node_modules/@angular/core/package.json");
+            if let Ok(text) = std::fs::read_to_string(core) {
+                let package: Option<Value> = serde_json::from_str(&text).ok();
+                return Some(package.and_then(|p| Some(p["version"].as_str()?.to_owned())));
+            }
+            dir.join("angular.json").is_file().then_some(None)
+        })
+    }
 }
 
 impl ServerConfig {
@@ -29,6 +53,7 @@ impl ServerConfig {
                 .iter()
                 .map(|&(l, id)| (l.to_owned(), id.to_owned()))
                 .collect(),
+            beside: None,
         }
     }
 }
@@ -85,6 +110,16 @@ pub fn defaults() -> Vec<ServerConfig> {
             &["start"],
             &[("Shell", "shellscript")],
         ),
+        // The templates, also the ones in a component.
+        ServerConfig {
+            beside: Some(Framework::Angular),
+            ..ServerConfig::new(
+                "angular",
+                "ngserver",
+                &["--stdio"],
+                &[("HTML", "html"), ("TypeScript", "typescript")],
+            )
+        },
     ]
 }
 
@@ -203,6 +238,20 @@ pub fn language_id(language: &str) -> String {
         .map_or_else(|| language.to_lowercase(), |(_, id)| id.clone())
 }
 
+/// The servers beside the one of `language` for the file at `path`, with the
+/// version of their framework.
+pub fn beside(
+    servers: &[Arc<ServerConfig>],
+    language: &str,
+    path: &Path,
+) -> Vec<(Arc<ServerConfig>, Option<String>)> {
+    servers
+        .iter()
+        .filter(|s| s.languages.iter().any(|(l, _)| l == language))
+        .filter_map(|s| Some((s.clone(), s.beside?.project_of(path)?)))
+        .collect()
+}
+
 /// The server for files of `language` among `servers` (the first that
 /// serves it), and the languageId of `path`.
 pub fn for_language(
@@ -210,7 +259,7 @@ pub fn for_language(
     language: &str,
     path: &Path,
 ) -> Option<(Arc<ServerConfig>, String)> {
-    servers.iter().find_map(|s| {
+    servers.iter().filter(|s| s.beside.is_none()).find_map(|s| {
         let (_, id) = s.languages.iter().find(|(l, _)| l == language)?;
         // JSX shares the JavaScript grammar but has its own languageId.
         let id = match (id.as_str(), path.extension().and_then(|e| e.to_str())) {

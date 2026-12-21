@@ -7,7 +7,7 @@ use ropey::Rope;
 
 use super::Document;
 use super::view::View;
-use crate::editing::{closing, opening};
+use crate::editing::{Tags, closing, opening};
 use crate::grapheme::{line_end, line_start, prev_grapheme_boundary};
 use crate::history::EditKind;
 use crate::movement;
@@ -67,7 +67,7 @@ impl Document {
         let (Some(c), None) = (chars.next(), chars.next()) else {
             return self.insert(v, text, now);
         };
-        if c == '>' && self.editing.tags && self.editing.auto_close {
+        if c == '>' && self.editing.tags != Tags::None && self.editing.auto_close {
             return self.close_tags(v, now);
         }
         let is_quote = self.editing.quotes.contains(c);
@@ -141,10 +141,11 @@ impl Document {
         if v.selection.ranges().iter().any(|r| !r.is_empty()) {
             self.history.break_group();
         }
+        let tags = self.editing.tags;
         self.edit_at(v, EditKind::Insert, now, |rope, _, r| {
             let mut edit = Insertion::plain(r, ">".to_owned());
             if r.is_empty()
-                && let Some(name) = open_tag(rope, r.head)
+                && let Some(name) = open_tag(rope, r.head, tags)
             {
                 let close = format!("</{name}>");
                 let line = rope.char_to_line(r.head);
@@ -201,7 +202,7 @@ impl Document {
             }
             let close = last.and_then(closing);
             // After an opening tag, whose closing one may be next.
-            let tag = tags && last == Some('>') && open_tag(rope, end - 1).is_some();
+            let tag = last == Some('>') && open_tag(rope, end - 1, tags).is_some();
             let mut text = format!("\n{indent}");
             let mut back = 0;
             if close.is_some() || tag || (colon && last == Some(':')) {
@@ -331,7 +332,110 @@ fn pairs(rope: &Rope, head: usize, c: char, is_quote: bool) -> bool {
 
 /// The name of the opening tag that a `>` at `pos` ends; none for an element
 /// without a closing tag, a `/>`, a `>` in a value or in the text.
-fn open_tag(rope: &Rope, pos: usize) -> Option<String> {
+fn open_tag(rope: &Rope, pos: usize, tags: Tags) -> Option<String> {
+    match tags {
+        Tags::None => None,
+        Tags::Html => html_tag(rope, pos),
+        Tags::Jsx => jsx_tag(rope, pos),
+    }
+}
+
+/// How far back a JSX tag is looked for: this many `<`.
+const MAX_JSX_TAGS: usize = 8;
+
+/// [`open_tag`] among code: a `<` right after a name is a type's or a
+/// comparison (`Array<string>`). The name of a fragment (`<>`) is empty.
+fn jsx_tag(rope: &Rope, pos: usize) -> Option<String> {
+    let starts = |at: usize| {
+        let before = at.checked_sub(1).and_then(|p| rope.get_char(p));
+        !before.is_some_and(|c| c.is_alphanumeric() || "_$)].<".contains(c))
+    };
+    let last = pos.checked_sub(1)?;
+    if rope.get_char(last) == Some('<') {
+        return starts(last).then(String::new);
+    }
+    let mut chars = rope.chars_at(pos);
+    let mut next = None;
+    let mut found: Option<(usize, String)> = None;
+    let mut tries = 0;
+    for back in 1..=pos.min(MAX_TAG) {
+        let c = chars.prev()?;
+        let at = pos - back;
+        if c == '<' && next.is_some_and(char::is_alphabetic) && starts(at) {
+            let whole = rope.slice(at + 1..pos).to_string();
+            if let Some((inner, _)) = &found {
+                // It may be in a value of this one.
+                let before = rope.slice(at + 1..*inner).to_string();
+                if jsx_scan(&before) == Some(Inside::Quotes) {
+                    found = Some((at, whole));
+                }
+                break;
+            }
+            if jsx_scan(&whole) == Some(Inside::Tag) {
+                found = Some((at, whole));
+            }
+            tries += 1;
+            if tries == MAX_JSX_TAGS {
+                break;
+            }
+        }
+        next = Some(c);
+    }
+    let (_, tag) = found?;
+    if jsx_scan(&tag) != Some(Inside::Tag) {
+        return None;
+    }
+    let name = tag.split(|c: char| !is_jsx_name(c)).next()?;
+    // Components have a capital letter: `Link` is not `link`.
+    (!VOID.contains(&name)).then(|| name.to_owned())
+}
+
+fn is_jsx_name(c: char) -> bool {
+    c.is_alphanumeric() || "_$.-:".contains(c)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Inside {
+    Tag,
+    Quotes,
+    Braces,
+}
+
+/// Where the JSX tag `text`, without its `<`, stops; `None`: it already
+/// ended, or it is not one.
+fn jsx_scan(text: &str) -> Option<Inside> {
+    let mut quote = None;
+    let mut depth = 0usize;
+    let mut last = None;
+    for c in text.chars() {
+        match (quote, c) {
+            (Some(q), _) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '{') => depth += 1,
+            (None, '}') => depth = depth.checked_sub(1)?,
+            (None, '"' | '\'' | '`') if depth > 0 => quote = Some(c),
+            (None, _) if depth > 0 => {}
+            (None, '"' | '\'') if last == Some('=') => quote = Some(c),
+            (None, _) if is_jsx_name(c) || c == '=' || c.is_whitespace() => {}
+            _ => return None,
+        }
+        if !c.is_whitespace() {
+            last = Some(c);
+        }
+    }
+    // The parameter of a generic function.
+    if text.split_whitespace().nth(1) == Some("extends") {
+        return None;
+    }
+    Some(match (quote, depth) {
+        (Some(_), 0) => Inside::Quotes,
+        (_, 0) => Inside::Tag,
+        _ => Inside::Braces,
+    })
+}
+
+/// [`open_tag`] in HTML.
+fn html_tag(rope: &Rope, pos: usize) -> Option<String> {
     let mut chars = rope.chars_at(pos);
     let mut next = None;
     let mut found: Option<(usize, Option<String>)> = None;

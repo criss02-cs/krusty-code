@@ -5,7 +5,8 @@
 //! da attendere (`initialize`, richieste) e manda gli eventi dei server su
 //! un canale (vedi [`Manager::take_events`]). Un server per (configurazione,
 //! radice del workspace), avviato all'apertura del primo file del suo
-//! linguaggio.
+//! linguaggio. Un documento può averne altri accanto a quello del suo linguaggio
+//! (Angular): ricevono lo stesso testo con le stesse versioni.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -21,6 +22,7 @@ use lsp_types::notification::{
     DidChangeConfiguration, DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument,
     DidSaveTextDocument,
 };
+use lsp_types::request::Request;
 use lsp_types::{
     DidChangeConfigurationParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
@@ -75,6 +77,8 @@ pub struct Server {
     pub process: u64,
     client: Option<Client>,
     settings: SharedSettings,
+    /// Of the framework of its project.
+    version: Option<String>,
     /// Given at the start: a change waits for the next one.
     init_options: Option<Value>,
     /// It could not start, and now it has other settings.
@@ -107,13 +111,16 @@ impl Server {
 }
 
 struct Doc {
-    server: ServerId,
+    /// The one of its language first, then the ones beside it.
+    servers: Vec<ServerId>,
+    /// The servers that were sent `didOpen`.
+    opened: Vec<ServerId>,
     path: PathBuf,
     uri: Uri,
     language_id: String,
     /// The current text, for `didOpen` (also after a restart).
     text: Rope,
-    /// Set once `didOpen` was sent.
+    /// Set once `didOpen` was sent; the same for every server.
     versions: Option<Versions>,
 }
 
@@ -125,6 +132,30 @@ pub struct DocTarget<'a> {
     /// The version the server has: answers refer to it.
     pub version: i32,
 }
+
+/// The requests sent for one question, to cancel them.
+pub type Requests = Vec<(ServerId, i64)>;
+
+/// A question to the servers of a document (see [`Manager::ask`]).
+pub struct Asked<F> {
+    pub requests: Requests,
+    pub encoding: Encoding,
+    pub answer: F,
+}
+
+/// Who answers first, when more than one server can.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum First {
+    /// The server of the language, except in a template: there the ones
+    /// beside it know more.
+    Language,
+    /// The ones beside it: they also see the templates that use a name.
+    Beside,
+}
+
+/// How long a server is waited for when another one can answer: a project
+/// may still be loading.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 pub struct Manager {
     rt: Option<Runtime>,
@@ -286,9 +317,17 @@ impl Manager {
         self.servers.iter_mut().find(|s| s.id == id)
     }
 
-    /// The server of document `doc`, if it has one.
+    /// The server of the language of document `doc`, if it has one.
     pub fn server_of(&self, doc: DocId) -> Option<&Server> {
-        self.server(self.docs.get(&doc)?.server)
+        self.server(*self.docs.get(&doc)?.servers.first()?)
+    }
+
+    /// All of them: the one of its language, then the ones beside it.
+    pub fn servers_of(&self, doc: DocId) -> impl Iterator<Item = &Server> {
+        let ids = self.docs.get(&doc).map(|d| d.servers.as_slice());
+        ids.unwrap_or_default()
+            .iter()
+            .filter_map(|id| self.server(*id))
     }
 
     /// The document open at `path` on `server`.
@@ -296,7 +335,7 @@ impl Manager {
         let path = uri::normalize(path);
         self.docs
             .iter()
-            .find(|(_, d)| d.server == server && d.path == path)
+            .find(|(_, d)| d.servers.contains(&server) && d.path == path)
             .map(|(&id, _)| id)
     }
 
@@ -310,19 +349,32 @@ impl Manager {
         language: &str,
         text: &Rope,
         root: &Path,
-    ) -> Option<Start> {
+    ) -> Vec<Start> {
         let path = uri::normalize(path);
         if self.docs.get(&doc).is_some_and(|d| d.path == path) {
-            return None;
+            return Vec::new();
         }
         self.close(doc);
-        let (config, language_id) = servers::for_language(&self.registry, language, &path)?;
-        let uri = uri::from_path(&path)?;
-        let (server, start) = self.server_for(config, root);
+        let Some((config, language_id)) = servers::for_language(&self.registry, language, &path)
+        else {
+            return Vec::new();
+        };
+        let Some(uri) = uri::from_path(&path) else {
+            return Vec::new();
+        };
+        let mut configs = vec![(config, None)];
+        configs.extend(servers::beside(&self.registry, language, &path));
+        let (mut servers, mut starts) = (Vec::new(), Vec::new());
+        for (config, version) in configs {
+            let (server, start) = self.server_for(config, root, version);
+            servers.push(server);
+            starts.extend(start);
+        }
         self.docs.insert(
             doc,
             Doc {
-                server,
+                servers: servers.clone(),
+                opened: Vec::new(),
                 path,
                 uri,
                 language_id,
@@ -330,13 +382,10 @@ impl Manager {
                 versions: None,
             },
         );
-        if self
-            .server(server)
-            .is_some_and(|s| s.status == Status::Running)
-        {
-            self.did_open(doc);
+        for server in servers {
+            self.did_open(doc, server);
         }
-        start
+        starts
     }
 
     /// Starts the server of `language` for `root` before any document needs
@@ -347,13 +396,18 @@ impl Manager {
         let config = self
             .registry
             .iter()
-            .find(|s| s.languages.iter().any(|(l, _)| l == language))?
+            .find(|s| s.beside.is_none() && s.languages.iter().any(|(l, _)| l == language))?
             .clone();
-        self.server_for(config, root).1
+        self.server_for(config, root, None).1
     }
 
     /// The server of `config` for `root`, created and started if missing.
-    fn server_for(&mut self, config: Arc<ServerConfig>, root: &Path) -> (ServerId, Option<Start>) {
+    fn server_for(
+        &mut self,
+        config: Arc<ServerConfig>,
+        root: &Path,
+        version: Option<String>,
+    ) -> (ServerId, Option<Start>) {
         let root = uri::normalize(root);
         let existing = self
             .servers
@@ -372,6 +426,7 @@ impl Manager {
             process: 0,
             client: None,
             settings: SharedSettings::default(),
+            version,
             init_options: None,
             try_again: false,
             capabilities: None,
@@ -418,8 +473,13 @@ impl Manager {
             let text = format!("avvio: {} {args:?} in {root}", program.display());
             log.write(name, "!!", &text);
         }
+        let found =
+            install::found_args(&server.config.command, &program, server.version.as_deref());
         let mut command = tokio::process::Command::new(program);
-        command.args(&server.config.args).current_dir(&server.root);
+        command
+            .args(&server.config.args)
+            .args(found)
+            .current_dir(&server.root);
         // The servers start programs too (cargo, node).
         if let Some(path) = path {
             command.env("PATH", path);
@@ -497,11 +557,11 @@ impl Manager {
                 let docs: Vec<DocId> = self
                     .docs
                     .iter()
-                    .filter(|(_, d)| d.server == id)
+                    .filter(|(_, d)| d.servers.contains(&id))
                     .map(|(&doc, _)| doc)
                     .collect();
                 for doc in docs {
-                    self.did_open(doc);
+                    self.did_open(doc, id);
                 }
             }
             Err(e) => {
@@ -515,28 +575,39 @@ impl Manager {
         }
     }
 
-    fn did_open(&mut self, doc: DocId) {
+    /// Nothing happens if `server` is not running yet.
+    fn did_open(&mut self, doc: DocId, server: ServerId) {
         let Some(d) = self.docs.get_mut(&doc) else {
             return;
         };
-        let Some(server) = self.servers.iter().find(|s| s.id == d.server) else {
+        let Some(server) = self.servers.iter().find(|s| s.id == server) else {
             return;
         };
         let Some(client) = server.client() else {
             return;
         };
-        let version = 0;
+        let versions = d
+            .versions
+            .get_or_insert_with(|| Versions::new(0, d.text.clone()));
         if server.sync.open_close {
             client.notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
                 text_document: TextDocumentItem {
                     uri: d.uri.clone(),
                     language_id: d.language_id.clone(),
-                    version,
+                    version: versions.current(),
                     text: d.text.to_string(),
                 },
             });
         }
-        d.versions = Some(Versions::new(version, d.text.clone()));
+        d.opened.push(server.id);
+    }
+
+    /// The servers that have `doc` open.
+    fn opened<'a>(&'a self, d: &'a Doc) -> impl Iterator<Item = (&'a Server, &'a Client)> {
+        d.opened.iter().filter_map(|id| {
+            let server = self.server(*id)?;
+            Some((server, server.client()?))
+        })
     }
 
     /// The text of `doc` changed: `didChange` with a new version.
@@ -551,22 +622,21 @@ impl Manager {
         let Some(versions) = &mut d.versions else {
             return;
         };
-        let Some(server) = self.servers.iter().find(|s| s.id == d.server) else {
-            return;
-        };
-        let Some(client) = server.client() else {
-            return;
-        };
-        let changes = content_changes(applied, server.encoding, server.sync.change);
         let version = versions.push(applied);
-        if server.sync.open_close && !changes.is_empty() {
-            client.notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
-                text_document: VersionedTextDocumentIdentifier {
-                    uri: d.uri.clone(),
-                    version,
-                },
-                content_changes: changes,
-            });
+        let Some(d) = self.docs.get(&doc) else {
+            return;
+        };
+        for (server, client) in self.opened(d) {
+            let changes = content_changes(applied, server.encoding, server.sync.change);
+            if server.sync.open_close && !changes.is_empty() {
+                client.notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        uri: d.uri.clone(),
+                        version,
+                    },
+                    content_changes: changes,
+                });
+            }
         }
     }
 
@@ -574,18 +644,14 @@ impl Manager {
         let Some(d) = self.docs.get(&doc) else {
             return;
         };
-        let Some(server) = self.server(d.server) else {
-            return;
-        };
-        let (Some(client), Some(include_text), Some(_)) =
-            (server.client(), server.sync.save, &d.versions)
-        else {
-            return;
-        };
-        client.notify::<DidSaveTextDocument>(DidSaveTextDocumentParams {
-            text_document: TextDocumentIdentifier { uri: d.uri.clone() },
-            text: include_text.then(|| d.text.to_string()),
-        });
+        for (server, client) in self.opened(d) {
+            if let Some(include_text) = server.sync.save {
+                client.notify::<DidSaveTextDocument>(DidSaveTextDocumentParams {
+                    text_document: TextDocumentIdentifier { uri: d.uri.clone() },
+                    text: include_text.then(|| d.text.to_string()),
+                });
+            }
+        }
     }
 
     /// `doc` was closed (or bound to another file): `didClose`.
@@ -593,15 +659,12 @@ impl Manager {
         let Some(d) = self.docs.remove(&doc) else {
             return;
         };
-        let Some(server) = self.server(d.server) else {
-            return;
-        };
-        if let (Some(client), Some(_), true) =
-            (server.client(), &d.versions, server.sync.open_close)
-        {
-            client.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
-                text_document: TextDocumentIdentifier { uri: d.uri },
-            });
+        for (server, client) in self.opened(&d) {
+            if server.sync.open_close {
+                client.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
+                    text_document: TextDocumentIdentifier { uri: d.uri.clone() },
+                });
+            }
         }
     }
 
@@ -687,7 +750,7 @@ impl Manager {
         let root = uri::normalize(root);
         let docs = &self.docs;
         self.servers.retain_mut(|s| {
-            let used = s.root == root || docs.values().any(|d| d.server == s.id);
+            let used = s.root == root || docs.values().any(|d| d.servers.contains(&s.id));
             if !used && let Some(client) = s.client.take() {
                 // The task is already spawned.
                 drop(client.shutdown());
@@ -713,8 +776,11 @@ impl Manager {
             // After a failed `initialize` the reason stays.
             server.status = Status::Stopped;
         }
-        for d in self.docs.values_mut().filter(|d| d.server == id) {
-            d.versions = None;
+        for d in self.docs.values_mut() {
+            d.opened.retain(|s| *s != id);
+            if d.opened.is_empty() {
+                d.versions = None;
+            }
         }
     }
 
@@ -743,8 +809,14 @@ impl Manager {
     /// Where requests about `doc` go: `None` without a running server or
     /// before `didOpen`.
     pub fn target(&self, doc: DocId) -> Option<DocTarget<'_>> {
+        self.target_of(doc, self.server_of(doc)?)
+    }
+
+    fn target_of<'a>(&'a self, doc: DocId, server: &'a Server) -> Option<DocTarget<'a>> {
         let d = self.docs.get(&doc)?;
-        let server = self.server(d.server)?;
+        if !d.opened.contains(&server.id) {
+            return None;
+        }
         Some(DocTarget {
             client: server.client()?,
             uri: d.uri.clone(),
@@ -760,7 +832,16 @@ impl Manager {
         doc: DocId,
         pos: usize,
     ) -> Option<(DocTarget<'_>, TextDocumentPositionParams)> {
-        let target = self.target(doc)?;
+        self.position_of(doc, self.server_of(doc)?, pos)
+    }
+
+    fn position_of<'a>(
+        &'a self,
+        doc: DocId,
+        server: &'a Server,
+        pos: usize,
+    ) -> Option<(DocTarget<'a>, TextDocumentPositionParams)> {
+        let target = self.target_of(doc, server)?;
         let text = self.docs.get(&doc)?.versions.as_ref()?.text()?;
         let params = TextDocumentPositionParams {
             text_document: TextDocumentIdentifier {
@@ -771,10 +852,81 @@ impl Manager {
         Some((target, params))
     }
 
+    /// The servers of `doc` that can be asked something `supports` tells from
+    /// what they declare, with the parameters for char `pos`. The answers are
+    /// read with one encoding: a server beside with another is left out.
+    pub fn able(
+        &self,
+        doc: DocId,
+        pos: usize,
+        supports: impl Fn(&ServerCapabilities) -> bool,
+    ) -> Vec<(&Server, DocTarget<'_>, TextDocumentPositionParams)> {
+        let encoding = self.server_of(doc).map(|s| s.encoding);
+        self.servers_of(doc)
+            .filter(|s| Some(s.encoding) == encoding)
+            .filter(|s| s.capabilities.as_ref().is_some_and(&supports))
+            .filter_map(|s| {
+                let (target, params) = self.position_of(doc, s, pos)?;
+                Some((s, target, params))
+            })
+            .collect()
+    }
+
+    /// Asks every server of `doc` that `supports` it about char `pos`: the
+    /// answer is the first one, in the order of `first`, that `found`
+    /// something. `None`: no server can.
+    pub fn ask<R>(
+        &self,
+        doc: DocId,
+        pos: usize,
+        first: First,
+        supports: fn(&ServerCapabilities) -> bool,
+        params: &dyn Fn(TextDocumentPositionParams) -> R::Params,
+        found: fn(&R::Result) -> bool,
+    ) -> Option<Asked<impl Future<Output = Result<R::Result, Error>> + Send + 'static + use<R>>>
+    where
+        R: Request + 'static,
+        R::Result: Send + 'static,
+    {
+        let mut able = self.able(doc, pos, supports);
+        let encoding = able.first()?.1.encoding;
+        let template = self.docs.get(&doc)?.language_id == "html";
+        if first == First::Beside || template {
+            able.reverse();
+        }
+        let mut requests = Vec::new();
+        let mut answers = Vec::new();
+        for (server, target, position) in able {
+            let (id, answer) = target.client.request::<R>(params(position));
+            requests.push((server.id, id));
+            answers.push(answer);
+        }
+        let last = answers.pop()?;
+        let others: Vec<_> = answers
+            .into_iter()
+            .map(|answer| self.timeout(PATIENCE, answer))
+            .collect();
+        let answer = async move {
+            for answer in others {
+                if let Some(Ok(result)) = answer.await
+                    && found(&result)
+                {
+                    return Ok(result);
+                }
+            }
+            last.await
+        };
+        Some(Asked {
+            requests,
+            encoding,
+            answer,
+        })
+    }
+
     /// The versions sent for `doc` and the server's encoding, to map answers.
     pub fn versions(&self, doc: DocId) -> Option<(&Versions, Encoding)> {
         let d = self.docs.get(&doc)?;
-        Some((d.versions.as_ref()?, self.server(d.server)?.encoding))
+        Some((d.versions.as_ref()?, self.server_of(doc)?.encoding))
     }
 
     /// A future that completes after `duration` (a timer of the LSP

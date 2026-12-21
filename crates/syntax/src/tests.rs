@@ -700,3 +700,64 @@ fn matching_brackets() {
     assert_eq!(pair(at("\"(\"") + 1), None);
     assert_eq!(pair(at("fn") + 1), None);
 }
+
+#[test]
+fn a_comparison_in_a_template_is_not_a_tag() {
+    let mut text = "\
+@if (a < b && c<d) {
+  <b title=\"x\">{{ i <n ? 'è' : '<i>' }}</b>
+} @else {
+  <i>no</i>
+}
+<p>1 < 2, {{ aperta <b>x</b></p>
+"
+    .to_owned();
+    let html = by_name("HTML").unwrap();
+    let mut syntax = Syntax::new(html).unwrap();
+    let mut rope = Rope::from_str(&text);
+    syntax.parse(&rope, None);
+    let colors = |syntax: &Syntax, rope: &Rope| -> Vec<(String, &'static str)> {
+        let lines = syntax.highlight_lines(rope, 0..rope.len_lines());
+        let lines = lines.iter().enumerate();
+        lines
+            .flat_map(|(i, spans)| {
+                let line = rope.line(i).to_string();
+                spans
+                    .iter()
+                    .map(move |s| (line[s.start..s.end].to_owned(), s.highlight.name()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let found = colors(&syntax, &rope);
+    let count = |word: &str, name: &str| {
+        found
+            .iter()
+            .filter(|(w, n)| w == word && *n == name)
+            .count()
+    };
+    assert_eq!(count("<", "operator"), 3, "{found:?}");
+    assert_eq!(count("@else", "keyword"), 1);
+    assert_eq!(count("b", "tag"), 4, "{found:?}");
+    assert_eq!(count("i", "tag"), 2, "{found:?}");
+    assert_eq!(count("title", "attribute"), 1);
+
+    // Writing one, char by char, is the same as reading it.
+    let at = text.find(" && c").unwrap();
+    for (i, c) in " < zeta".char_indices() {
+        let mut doc = Document::from_text(&text);
+        doc.track_changes();
+        let pos = text[..at + i].chars().count();
+        let mut b = [0; 4];
+        let edit = (pos, pos, c.encode_utf8(&mut b).to_owned());
+        doc.replace(vec![edit], std::time::Instant::now());
+        let changes = doc.take_changes();
+        syntax.edit(&editor_core::byte_edit::byte_edits(&changes));
+        text = doc.rope().to_string();
+        rope = doc.rope().clone();
+        syntax.parse(&rope, None);
+        let mut fresh = Syntax::new(html).unwrap();
+        fresh.parse(&rope, None);
+        assert_eq!(colors(&syntax, &rope), colors(&fresh, &rope), "{text}");
+    }
+}

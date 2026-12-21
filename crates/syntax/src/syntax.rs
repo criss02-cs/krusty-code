@@ -24,7 +24,7 @@ use tree_sitter::{
 
 use crate::highlight::{Highlight, Span};
 use crate::language::{LanguageConfig, Loaded, by_name};
-use crate::template::Template;
+use crate::template::{Template, comparisons};
 
 /// What is inside the first tree.
 #[derive(Clone, Default)]
@@ -101,6 +101,44 @@ impl Drop for Syntax {
             discard(tree);
         }
     }
+}
+
+/// The tree of `lang` for `rope`: in a page, without the `<` of the
+/// expressions.
+fn parse_first(
+    parser: &mut Parser,
+    lang: &Loaded,
+    rope: &Rope,
+    old: Option<&Tree>,
+    budget: Option<Duration>,
+) -> Option<Tree> {
+    if lang.template {
+        let started = Instant::now();
+        let point = |byte: usize| {
+            let row = rope.byte_to_line(byte);
+            Point::new(row, byte - rope.line_to_byte(row))
+        };
+        let mut ranges = Vec::new();
+        let mut start = 0;
+        let holes = comparisons(rope, budget)?;
+        // Nothing to leave out: no ranges, that is the whole text.
+        let ends = holes.iter().map(|at| (*at, at + 1));
+        for (end, next) in ends.chain((!holes.is_empty()).then_some((rope.len_bytes(), 0))) {
+            if start < end {
+                ranges.push(tree_sitter::Range {
+                    start_byte: start,
+                    end_byte: end,
+                    start_point: point(start),
+                    end_point: point(end),
+                });
+            }
+            start = next;
+        }
+        parser.set_included_ranges(&ranges).ok()?;
+        let left = budget.map(|b| b.saturating_sub(started.elapsed()));
+        return parse_rope(parser, rope, old, left);
+    }
+    parse_rope(parser, rope, old, budget)
 }
 
 /// The trees of the layers of `lang`, whose own is `tree` (from `old`, edited
@@ -237,12 +275,18 @@ impl Syntax {
             return false;
         }
         let started = Instant::now();
-        let parsed =
-            parse_rope(&mut self.parser, rope, self.tree.as_ref(), budget).and_then(|tree| {
-                let left = budget.map(|b| b.saturating_sub(started.elapsed()));
-                let layers = parse_layers(self.lang, rope, &tree, &self.layers, left)?;
-                Some((tree, layers))
-            });
+        let parsed = parse_first(
+            &mut self.parser,
+            self.lang,
+            rope,
+            self.tree.as_ref(),
+            budget,
+        )
+        .and_then(|tree| {
+            let left = budget.map(|b| b.saturating_sub(started.elapsed()));
+            let layers = parse_layers(self.lang, rope, &tree, &self.layers, left)?;
+            Some((tree, layers))
+        });
         if let Some((tree, layers)) = parsed {
             self.replace_tree(tree, layers);
             self.dirty = false;
@@ -358,6 +402,29 @@ impl Syntax {
         !self.lang.layers.is_empty()
     }
 
+    /// Byte `at` is inside a string or a comment.
+    pub fn in_literal(&self, at: usize) -> bool {
+        let Some(tree) = &self.tree else {
+            return false;
+        };
+        let mut node = tree
+            .root_node()
+            .descendant_for_byte_range(at.saturating_sub(1), at);
+        while let Some(n) = node {
+            let kind = n.kind();
+            let string = kind.contains("string") && at < n.end_byte();
+            if n.start_byte() < at && (string || kind.contains("comment")) {
+                return true;
+            }
+            // Code again.
+            if kind == "template_substitution" {
+                return false;
+            }
+            node = n.parent();
+        }
+        false
+    }
+
     /// The language of the text around byte `at`: in an HTML page, that of
     /// the script or the style it is in.
     pub fn language_at(&self, at: usize) -> &'static str {
@@ -416,7 +483,15 @@ impl ParseJob {
         let tree = parser
             .set_language(&self.lang.language)
             .ok()
-            .and_then(|()| parse_rope(&mut parser, &self.rope, self.old_tree.as_ref(), None));
+            .and_then(|()| {
+                parse_first(
+                    &mut parser,
+                    self.lang,
+                    &self.rope,
+                    self.old_tree.as_ref(),
+                    None,
+                )
+            });
         let layers = tree
             .as_ref()
             .and_then(|tree| parse_layers(self.lang, &self.rope, tree, &self.old_layers, None));

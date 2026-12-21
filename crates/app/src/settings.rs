@@ -136,6 +136,7 @@ impl Settings {
                     command: lsp.command.clone(),
                     args: lsp.args.clone(),
                     languages: vec![(lang.name.to_owned(), servers::language_id(lang.name))],
+                    beside: None,
                 })
             })
             .collect();
@@ -555,6 +556,51 @@ mod tests {
         }
     }
 
+    /// With the real servers in `KRUSTY_SERVERS` and, in `KRUSTY_ANGULAR`, a
+    /// project with `@angular/core` installed: in a template both servers
+    /// work, and the one of Angular sees the components.
+    #[test]
+    #[ignore = "vuole i server (KRUSTY_SERVERS) e un progetto Angular (KRUSTY_ANGULAR)"]
+    fn angular_works_beside_the_other_servers() {
+        use crate::code_action::tests::wait;
+        let root = std::path::PathBuf::from(std::env::var("KRUSTY_ANGULAR").unwrap());
+        // Not saved over what is there.
+        let base = root.join("src/krusty-prova.component");
+        let (page, code) = (
+            base.with_extension("component.html"),
+            base.with_extension("component.ts"),
+        );
+        let component = "import { Component } from '@angular/core';\n\
+            @Component({ selector: 'krusty-prova', templateUrl: './krusty-prova.component.html' })\n\
+            export class Prova { utente = 'Ada'; }\n";
+        std::fs::write(&page, "<p>{{ utente }}</p>\n<p>{{ utnte }}</p>\n").unwrap();
+        std::fs::write(&code, component).unwrap();
+        let mut ui = crate::ui_test::Ui::new(editor_core::Workspace::new(&root));
+        let servers = std::env::var("KRUSTY_SERVERS").unwrap();
+        let manager = ui.app.lsp.manager_mut().unwrap();
+        manager.set_servers_dir(servers.into());
+        let events = &mut ui.app.lsp.take_events().unwrap();
+        ui.app.load_settings();
+        ui.app.ws.open(&page).unwrap();
+        ui.send(Message::Fs(Vec::new()));
+        let doc = ui.app.ws.active_id();
+        wait(&mut ui, events, "the mistake", |app| {
+            app.diagnostics
+                .of(doc)
+                .iter()
+                .any(|d| d.message.contains("utnte"))
+        });
+        assert_eq!(ui.app.lsp.statuses(doc).len(), 2);
+        // The components of one, the tags of the other.
+        ui.type_text("<");
+        wait(&mut ui, events, "the completion", |app| {
+            let has = |label| app.completion.as_ref().is_some_and(|c| c.has(label));
+            has("krusty-prova") && has("section")
+        });
+        std::fs::remove_file(page).unwrap();
+        std::fs::remove_file(code).unwrap();
+    }
+
     /// With the real typescript-language-server and only TypeScript 7 (without
     /// `tsserver`): it asks for the installation, then uses what is in our folder.
     #[test]
@@ -581,9 +627,9 @@ mod tests {
         ui.send(Message::Fs(Vec::new()));
         let doc = ui.app.ws.active_id();
         wait(&mut ui, events, "manca", |app| {
-            app.lsp.status(doc).is_some_and(|s| s.install.is_some())
+            app.lsp.statuses(doc)[0].install.is_some()
         });
-        let text = ui.app.lsp.status(doc).unwrap().text;
+        let text = ui.app.lsp.statuses(doc).remove(0).text;
         assert!(text.contains("tsserver"), "{text}");
 
         // As npm would leave it.

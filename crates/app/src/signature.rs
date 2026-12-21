@@ -9,12 +9,12 @@
 
 use editor_core::transaction::Assoc;
 use editor_core::{AppliedTxn, DocId};
-use editor_lsp::ServerId;
 use editor_lsp::lsp_types::request::SignatureHelpRequest;
 use editor_lsp::lsp_types::{
     ParameterLabel, SignatureHelp, SignatureHelpContext, SignatureHelpParams,
     SignatureHelpTriggerKind,
 };
+use editor_lsp::{First, Requests};
 use iced::widget::text::Span;
 use iced::widget::{container, rich_text};
 use iced::{Element, Font, Task};
@@ -41,11 +41,10 @@ pub enum Trigger {
 /// The popup, from the first request until the server has no signature.
 pub struct Session {
     doc: DocId,
-    server: ServerId,
     /// (revision, cursor) the last request was made for.
     key: (u64, usize),
-    /// The request waiting for its answer (id, generation, cursor).
-    pending: Option<(i64, u64, usize)>,
+    /// The requests waiting for their answer (with generation and cursor).
+    pending: Option<(Requests, u64, usize)>,
     /// The answer shown (none yet: nothing is drawn).
     shown: Option<Shown>,
 }
@@ -145,16 +144,17 @@ fn param_range(label: &str, param: &ParameterLabel) -> Option<(usize, usize)> {
 
 impl App {
     fn signature_provider(&self, doc: DocId) -> Option<(Vec<String>, Vec<String>)> {
-        let server = self.lsp.manager()?.server_of(doc)?;
-        let provider = server
-            .capabilities
-            .as_ref()?
-            .signature_help_provider
-            .as_ref()?;
-        Some((
-            provider.trigger_characters.clone().unwrap_or_default(),
-            provider.retrigger_characters.clone().unwrap_or_default(),
-        ))
+        let servers = self.lsp.manager()?.servers_of(doc);
+        let mut providers = servers
+            .filter_map(|s| s.capabilities.as_ref()?.signature_help_provider.as_ref())
+            .peekable();
+        providers.peek()?;
+        let (mut triggers, mut retriggers) = (Vec::new(), Vec::new());
+        for p in providers {
+            triggers.extend(p.trigger_characters.iter().flatten().cloned());
+            retriggers.extend(p.retrigger_characters.iter().flatten().cloned());
+        }
+        Some((triggers, retriggers))
     }
 
     /// After typing `typed`: a trigger character asks (also with the popup
@@ -197,9 +197,6 @@ impl App {
         let Some(manager) = self.lsp.manager() else {
             return Task::none();
         };
-        let Some((target, params)) = manager.position(doc, primary.head) else {
-            return Task::none();
-        };
         let session = self.signature.as_ref().filter(|s| s.doc == doc);
         let context = SignatureHelpContext {
             trigger_kind: match trigger {
@@ -214,22 +211,29 @@ impl App {
             is_retrigger: session.is_some(),
             active_signature_help: session.and_then(|s| Some(s.shown.as_ref()?.help.clone())),
         };
-        let (id, result) = target
-            .client
-            .request::<SignatureHelpRequest>(SignatureHelpParams {
-                context: Some(context),
-                text_document_position_params: params,
+        let asked = manager.ask::<SignatureHelpRequest>(
+            doc,
+            primary.head,
+            First::Language,
+            |c| c.signature_help_provider.is_some(),
+            &|position| SignatureHelpParams {
+                context: Some(context.clone()),
+                text_document_position_params: position,
                 work_done_progress_params: Default::default(),
-            });
-        let server = manager.server_of(doc).map_or(0, |s| s.id);
+            },
+            |help| help.as_ref().is_some_and(|h| !h.signatures.is_empty()),
+        );
+        let Some(asked) = asked else {
+            return Task::none();
+        };
         self.generation += 1;
         let generation = self.generation;
-        let pending = Some((id, generation, primary.head));
+        let pending = (asked.requests, generation, primary.head);
         let key = (revision, primary.head);
         match &mut self.signature {
             Some(session) if session.doc == doc => {
-                if let Some((old, _, _)) = session.pending.replace((id, generation, primary.head)) {
-                    self.lsp.cancel(session.server, old);
+                if let Some((mut old, _, _)) = session.pending.replace(pending) {
+                    self.lsp.cancel_all(&mut old);
                 }
                 session.key = key;
             }
@@ -237,23 +241,22 @@ impl App {
                 self.close_signature();
                 self.signature = Some(Session {
                     doc,
-                    server,
                     key,
-                    pending,
+                    pending: Some(pending),
                     shown: None,
                 });
             }
         }
-        Task::perform(result, move |r| {
+        Task::perform(asked.answer, move |r| {
             Message::Signature(Msg::Response(generation, Box::new(r)))
         })
     }
 
     pub(crate) fn close_signature(&mut self) {
         if let Some(session) = self.signature.take()
-            && let Some((id, _, _)) = session.pending
+            && let Some((mut requests, _, _)) = session.pending
         {
-            self.lsp.cancel(session.server, id);
+            self.lsp.cancel_all(&mut requests);
         }
     }
 
@@ -363,7 +366,6 @@ pub(crate) mod tests {
         };
         app.signature = Some(Session {
             doc: app.ws.active_id(),
-            server: 1,
             key: (app.doc().revision(), anchor),
             pending: None,
             shown: Shown::new(anchor, help, &app.theme.syntax),

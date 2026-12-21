@@ -27,7 +27,7 @@ pub use buffer::Buffer;
 pub use byte_edit::{ByteEdit, Point};
 pub use command::{Command, Completion, Unit};
 pub use document::{Ctx, DiskChange, Document, PaneId};
-pub use editing::Editing;
+pub use editing::{Editing, Tags};
 pub use line_ending::LineEnding;
 pub use movement::Movement;
 pub use ropey;

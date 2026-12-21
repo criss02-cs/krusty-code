@@ -9,14 +9,15 @@
 //! L'elenco si chiude appena cambia qualcosa: testo, cursore, documento.
 
 use editor_core::{Command, Movement, PaneId};
-use editor_lsp::ServerId;
 use editor_lsp::lsp_types::request::{CodeActionRequest, CodeActionResolveRequest, ExecuteCommand};
 use editor_lsp::lsp_types::{
     self as lsp, ApplyWorkspaceEditParams, ApplyWorkspaceEditResponse, CodeAction,
     CodeActionContext, CodeActionOrCommand, CodeActionParams, CodeActionProviderCapability,
-    CodeActionTriggerKind, ExecuteCommandParams, TextDocumentIdentifier, WorkspaceEdit,
+    CodeActionTriggerKind, ExecuteCommandParams, ServerCapabilities, TextDocumentIdentifier,
+    WorkspaceEdit,
 };
 use editor_lsp::position::to_lsp;
+use editor_lsp::{Requests, ServerId};
 use iced::widget::{Column, container, operation, row, space, text::Wrapping};
 use iced::{Alignment, Element, Task};
 use serde_json::Value;
@@ -36,7 +37,8 @@ type Actions = Result<Option<Vec<CodeActionOrCommand>>, editor_lsp::Error>;
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    Response(Ticket, Box<Actions>),
+    /// Of one of the servers asked.
+    Response(Ticket, ServerId, Box<Actions>),
     /// The chosen action, with its edit (see [`Applying`]).
     Resolved(u64, Box<Result<CodeAction, editor_lsp::Error>>),
     /// A command of the server ended: its title.
@@ -58,10 +60,10 @@ struct List {
     pane: PaneId,
     /// The selection asked about (anchor, head): moving it closes the list.
     selection: (usize, usize),
-    server: ServerId,
-    /// The request, until its answer.
-    pending: Option<i64>,
-    actions: Vec<CodeActionOrCommand>,
+    /// The requests still waiting.
+    pending: Requests,
+    /// With the server that gave them.
+    actions: Vec<(ServerId, CodeActionOrCommand)>,
     selected: usize,
     offset: usize,
 }
@@ -83,6 +85,19 @@ impl CodeActions {
 }
 
 impl List {
+    /// The actions of one more server; the selection stays on its row's
+    /// action, if it was moved.
+    fn add(&mut self, server: ServerId, actions: Vec<CodeActionOrCommand>) {
+        let chosen = self.actions.get(self.selected).cloned();
+        let chosen = chosen.filter(|_| self.selected > 0);
+        self.actions
+            .extend(actions.into_iter().map(|a| (server, a)));
+        arrange(&mut self.actions);
+        let row = chosen.and_then(|c| self.actions.iter().position(|a| *a == c));
+        self.selected = row.unwrap_or(0);
+        self.offset = (self.selected + 1).saturating_sub(ROWS);
+    }
+
     fn step(&mut self, down: bool) {
         let n = self.actions.len().max(1);
         self.selected = (self.selected + if down { 1 } else { n - 1 }) % n;
@@ -95,7 +110,7 @@ impl List {
 
     fn view(&self, theme: &AppTheme) -> Element<'_, Msg> {
         let rows = self.actions.iter().enumerate().skip(self.offset);
-        let rows = rows.take(ROWS).map(|(i, action)| {
+        let rows = rows.take(ROWS).map(|(i, (_, action))| {
             let (state, tint) = if i == self.selected {
                 (RowState::Selected, theme.ui.foreground)
             } else {
@@ -162,14 +177,14 @@ fn title(action: &CodeActionOrCommand) -> &str {
 
 /// The actions that can be chosen, the fixes first (and among them the ones
 /// the server prefers); otherwise in the server's order.
-fn arrange(mut actions: Vec<CodeActionOrCommand>) -> Vec<CodeActionOrCommand> {
-    actions.retain(|a| !matches!(a, CodeActionOrCommand::CodeAction(a) if a.disabled.is_some()));
-    actions.sort_by_key(|a| {
+fn arrange(actions: &mut Vec<(ServerId, CodeActionOrCommand)>) {
+    actions
+        .retain(|(_, a)| !matches!(a, CodeActionOrCommand::CodeAction(a) if a.disabled.is_some()));
+    actions.sort_by_key(|(_, a)| {
         let preferred =
             matches!(a, CodeActionOrCommand::CodeAction(a) if a.is_preferred == Some(true));
         (group(a), !preferred)
     });
-    actions
 }
 
 impl App {
@@ -187,78 +202,74 @@ impl App {
             primary.anchor.min(primary.head),
             primary.anchor.max(primary.head),
         );
-        let request = self.lsp.manager().and_then(|manager| {
-            let server = manager.server_of(doc)?;
-            match server
-                .capabilities
-                .as_ref()?
-                .code_action_provider
-                .as_ref()?
-            {
-                CodeActionProviderCapability::Simple(false) => return None,
-                CodeActionProviderCapability::Simple(true)
-                | CodeActionProviderCapability::Options(_) => {}
-            }
-            let target = manager.target(doc)?;
-            let text = manager.versions(doc)?.0.text()?;
-            let range = |from, to| {
-                lsp::Range::new(
-                    to_lsp(text, from, target.encoding),
-                    to_lsp(text, to, target.encoding),
+        let (mut pending, mut answers) = (Vec::new(), Vec::new());
+        let manager = self.lsp.manager();
+        let text = manager.and_then(|m| m.versions(doc)?.0.text());
+        if let Some((manager, text)) = manager.zip(text) {
+            let provides = |c: &ServerCapabilities| {
+                !matches!(
+                    c.code_action_provider,
+                    None | Some(CodeActionProviderCapability::Simple(false))
                 )
             };
-            let touched = self.diagnostics.of(doc).iter();
-            let diagnostics = touched
-                .filter(|d| d.start <= to && from <= d.end)
-                .map(|d| lsp::Diagnostic {
-                    range: range(d.start, d.end),
-                    ..d.raw.clone()
-                })
-                .collect();
-            let params = CodeActionParams {
-                text_document: TextDocumentIdentifier { uri: target.uri },
-                range: range(from, to),
-                context: CodeActionContext {
-                    diagnostics,
-                    only: None,
-                    trigger_kind: Some(CodeActionTriggerKind::INVOKED),
-                },
-                work_done_progress_params: Default::default(),
-                partial_result_params: Default::default(),
-            };
-            let (id, result) = target.client.request::<CodeActionRequest>(params);
-            Some((server.id, id, result))
-        });
-        let Some((server, id, result)) = request else {
+            for (server, target, _) in manager.able(doc, primary.head, provides) {
+                let range = |from, to| {
+                    lsp::Range::new(
+                        to_lsp(text, from, target.encoding),
+                        to_lsp(text, to, target.encoding),
+                    )
+                };
+                // To each server its own.
+                let touched = self.diagnostics.of(doc).iter();
+                let diagnostics = touched
+                    .filter(|d| d.server == server.id && d.start <= to && from <= d.end)
+                    .map(|d| lsp::Diagnostic {
+                        range: range(d.start, d.end),
+                        ..d.raw.clone()
+                    })
+                    .collect();
+                let params = CodeActionParams {
+                    range: range(from, to),
+                    text_document: TextDocumentIdentifier { uri: target.uri },
+                    context: CodeActionContext {
+                        diagnostics,
+                        only: None,
+                        trigger_kind: Some(CodeActionTriggerKind::INVOKED),
+                    },
+                    work_done_progress_params: Default::default(),
+                    partial_result_params: Default::default(),
+                };
+                let (id, answer) = target.client.request::<CodeActionRequest>(params);
+                pending.push((server.id, id));
+                answers.push((server.id, answer));
+            }
+        }
+        if pending.is_empty() {
             self.notice = Some("Correzioni e refactoring non disponibili per questo file".into());
             return Task::batch([flush, focus]);
-        };
+        }
         let ticket = self.ticket();
         self.code_actions.list = Some(List {
             ticket,
             pane: self.ws.pane(),
             selection: (primary.anchor, primary.head),
-            server,
-            pending: Some(id),
+            pending,
             actions: Vec::new(),
             selected: 0,
             offset: 0,
         });
-        let answer = Task::perform(result, move |r| {
-            Message::CodeAction(Msg::Response(ticket, Box::new(r)))
+        let answers = answers.into_iter().map(|(server, answer)| {
+            Task::perform(answer, move |r| {
+                Message::CodeAction(Msg::Response(ticket, server, Box::new(r)))
+            })
         });
-        Task::batch([flush, focus, answer])
+        Task::batch([flush, focus].into_iter().chain(answers))
     }
 
     /// Closes the list; its request, if still waiting, is cancelled.
     pub(crate) fn close_code_actions(&mut self) {
-        if let Some(List {
-            server,
-            pending: Some(id),
-            ..
-        }) = self.code_actions.list.take()
-        {
-            self.lsp.cancel(server, id);
+        if let Some(mut list) = self.code_actions.list.take() {
+            self.lsp.cancel_all(&mut list.pending);
         }
     }
 
@@ -278,24 +289,24 @@ impl App {
 
     pub(crate) fn code_action_message(&mut self, msg: Msg) -> Task<Message> {
         match msg {
-            Msg::Response(ticket, result) => {
+            Msg::Response(ticket, server, result) => {
                 let Some(list) = &mut self.code_actions.list else {
                     return Task::none();
                 };
                 if list.ticket != ticket {
                     return Task::none();
                 }
-                list.pending = None;
+                list.pending.retain(|(s, _)| *s != server);
                 let problem = match *result {
                     Ok(actions) => {
-                        list.actions = arrange(actions.unwrap_or_default());
-                        if !list.actions.is_empty() {
-                            return Task::none();
-                        }
+                        list.add(server, actions.unwrap_or_default());
                         "Nessuna correzione o refactoring qui".to_owned()
                     }
                     Err(e) => format!("Correzioni e refactoring: {e}"),
                 };
+                if !list.actions.is_empty() || !list.pending.is_empty() {
+                    return Task::none();
+                }
                 self.code_actions.list = None;
                 self.notice = Some(problem);
                 Task::none()
@@ -356,8 +367,9 @@ impl App {
         if index >= list.actions.len() || !self.is_current(list.ticket) {
             return Task::none();
         }
-        let server = list.server;
-        let action = match list.actions.swap_remove(index) {
+        self.lsp.cancel_all(&mut list.pending);
+        let (server, action) = list.actions.swap_remove(index);
+        let action = match action {
             CodeActionOrCommand::Command(command) => {
                 return self.run_server_command(server, command);
             }
@@ -548,15 +560,18 @@ pub(crate) mod tests {
             }),
             ..CodeAction::default()
         });
-        let list = arrange(vec![
+        let mut list: Vec<_> = [
             action("importa tutto", "source.organizeImports", false),
             action("estrai", "refactor.extract", false),
             disabled,
             action("fix 1", "quickfix", false),
             action("sposta", "refactor", false),
             action("fix 2", "quickfix", true),
-        ]);
-        let titles: Vec<_> = list.iter().map(title).collect();
+        ]
+        .map(|a| (1, a))
+        .into();
+        arrange(&mut list);
+        let titles: Vec<_> = list.iter().map(|(_, a)| title(a)).collect();
         assert_eq!(
             titles,
             ["fix 2", "fix 1", "estrai", "sposta", "importa tutto"]
@@ -615,7 +630,9 @@ pub(crate) mod tests {
 
     fn titles(app: &App) -> Vec<&str> {
         let list = app.code_actions.list.as_ref();
-        list.map_or_else(Vec::new, |l| l.actions.iter().map(title).collect())
+        list.map_or_else(Vec::new, |l| {
+            l.actions.iter().map(|(_, a)| title(a)).collect()
+        })
     }
 
     #[test]
@@ -710,6 +727,13 @@ pub(crate) mod tests {
         let pos = code.find("HashMap").unwrap();
         ui.app.execute(Command::SetCursor { pos, extend: false });
         let import = "Import `std::collections::HashMap`";
+        // Before, the answer is a notice at once: the loop would never read
+        // the events.
+        let doc = ui.app.ws.active_id();
+        wait(&mut ui, events, "server", |app| {
+            let server = app.lsp.manager().and_then(|m| m.server_of(doc));
+            server.is_some_and(|s| s.capabilities.is_some())
+        });
         let start = std::time::Instant::now();
         // Until it has read std the list is empty, or without the import.
         while !titles(&ui.app).contains(&import) {

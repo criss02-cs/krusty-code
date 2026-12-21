@@ -6,6 +6,7 @@
 //! TypeScript. Restano i colori, non gli alberi: sono pezzi piccoli, e quelli
 //! che non cambiano vengono dalla cache.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -62,6 +63,78 @@ const NOT_TEXT: [&str; 9] = [
     "doctype",
     "erroneous_end_tag",
 ];
+
+/// The bytes of the `<` in the expressions of the text (`@if (a < b)`): for
+/// the grammar of HTML they would open a tag. `None`: `budget` was not
+/// enough.
+pub(crate) fn comparisons(rope: &Rope, budget: Option<Duration>) -> Option<Vec<usize>> {
+    let started = Instant::now();
+    let mut found = Vec::new();
+    let mut base = 0;
+    let mut done = 0;
+    for chunk in rope.chunks() {
+        if budget.is_some_and(|b| started.elapsed() > b) {
+            return None;
+        }
+        let bytes = chunk.as_bytes();
+        for (i, b) in bytes.iter().enumerate() {
+            let at = base + i;
+            if !matches!(b, b'@' | b'{') || at < done {
+                continue;
+            }
+            // Nearly all of them are short, and most are in this chunk.
+            let near = chunk.get(i..(i + SHORT_EXPRESSION).min(chunk.len()));
+            let mut text = near.map(Cow::Borrowed).unwrap_or_default();
+            let mut len = expression_len(&text);
+            if len.is_none() && may_start(rope, at) {
+                let start = rope.byte_to_char(at);
+                let end = rope.len_chars().min(start + MAX_EXPRESSION);
+                text = Cow::Owned(rope.slice(start..end).to_string());
+                len = expression_len(&text);
+            }
+            let Some(len) = len else { continue };
+            found.extend(text[..len].match_indices('<').map(|(i, _)| at + i));
+            done = at + len;
+        }
+        base += bytes.len();
+    }
+    Some(found)
+}
+
+const SHORT_EXPRESSION: usize = 200;
+
+/// Whether a `{{` or a block with an expression starts at byte `at`.
+fn may_start(rope: &Rope, at: usize) -> bool {
+    let first: String = rope.byte_slice(at..).chars().take(20).collect();
+    let block = |rest: &str| {
+        let after = BLOCKS.iter().find_map(|b| Some((b, rest.strip_prefix(b)?)));
+        after.is_some_and(|(b, rest)| *b == "let" || rest.trim_start().starts_with('('))
+    };
+    first.starts_with("{{") || first.strip_prefix('@').is_some_and(block)
+}
+
+/// The length of the `{{ }}`, or of the block up to the end of its header,
+/// that `text` starts with.
+fn expression_len(text: &str) -> Option<usize> {
+    if let Some(inside) = text.strip_prefix("{{") {
+        let len = inside.find("}}")?;
+        // An unclosed one does not reach into the next.
+        return (!inside[..len].contains("{{")).then_some(len + 4);
+    }
+    let block = text.strip_prefix('@')?;
+    let block = BLOCKS.iter().find(|b| block.starts_with(**b))?;
+    let from = 1 + block.len();
+    let rest = &text[from..];
+    if *block == "let" {
+        return rest
+            .starts_with(' ')
+            .then(|| rest.find(';'))?
+            .map(|i| from + i);
+    }
+    let open = rest.len() - rest.trim_start().len();
+    let close = closing(&rest[open..]).filter(|_| rest[open..].starts_with('('))?;
+    Some(from + open + close + 1)
+}
 
 impl Template {
     /// `None`: `budget` was not enough.

@@ -11,10 +11,19 @@ pub struct Editing {
     /// The quotes that come in pairs.
     pub quotes: &'static str,
     /// Typing the `>` of an opening tag also inserts the closing one (if
-    /// `auto_close`), and what is inside a tag is indented (HTML).
-    pub tags: bool,
+    /// `auto_close`), and what is inside a tag is indented.
+    pub tags: Tags,
     /// Typing an opening bracket or quote also inserts the closing one.
     pub auto_close: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tags {
+    #[default]
+    None,
+    Html,
+    /// Among code: `<` is also a comparison, or a type.
+    Jsx,
 }
 
 /// The bracket closing `c`.

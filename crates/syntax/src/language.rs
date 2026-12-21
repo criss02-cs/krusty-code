@@ -4,8 +4,8 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use editor_core::Editing;
 use editor_core::ropey::Rope;
+use editor_core::{Editing, Tags};
 use tree_sitter::{Language, Query};
 
 use crate::highlight::Highlight;
@@ -409,7 +409,11 @@ pub fn editing(name: Option<&str>) -> Editing {
         comment,
         quotes,
         colon_indents: matches!(name, Some("Python" | "YAML")),
-        tags: name == Some("HTML"),
+        tags: match name {
+            Some("HTML") => Tags::Html,
+            Some("JavaScript" | "TSX") => Tags::Jsx,
+            _ => Tags::None,
+        },
         auto_close: false,
     }
 }

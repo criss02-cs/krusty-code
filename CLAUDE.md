@@ -39,6 +39,8 @@ piccolo Zed/Lapce). Si lavora per milestone.
 - **Semantic tokens (fatto):** i nomi colorati secondo il server (vedi Semantic tokens).
 - **Impostazioni dei server (fatto):** `[lsp.<nome>]` nella configurazione (vedi Impostazioni dei server).
 - **Nuovi linguaggi (fatto):** HTML (con script e stili), CSS, SCSS, YAML, shell (vedi Linguaggi).
+- **Angular e JSX (fatto):** il server di Angular accanto agli altri (vedi Server accanto), tag
+  chiusi da soli in JSX/TSX.
 - Da fare: debug (DAP).
 
 ## Comandi
@@ -490,6 +492,9 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
 - Tag (`Editing::tags`, HTML): `>` che chiude un tag di apertura inserisce anche quello di chiusura
   (non per `br`, `input`..., né se è già sulla riga); Invio dopo un tag rientra, e tra i due tag va
   su tre righe. Dipende da `auto_close_brackets`, tranne il rientro.
+- `Tags::Jsx` (JavaScript, TSX): un `<` subito dopo un nome è un tipo o un confronto, non un tag;
+  si saltano le `{}` e i valori degli attributi; `<>` si chiude con `</>`. Niente tag in stringhe e
+  commenti (`Syntax::in_literal`, chiesto da `edit_in_language`). `a <b>` con lo spazio inganna.
 - I comandi sulle righe lavorano su `blocks` (righe toccate, blocchi adiacenti uniti; una
   selezione che finisce a inizio riga non la tocca), una transazione e un undo. Tab rientra se
   la selezione tocca più righe, altrimenti la sostituisce; Shift+Tab (`BackTab`) fuori da uno
@@ -649,6 +654,9 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
   ogni espressione è analizzata da sola come TypeScript e restano solo i colori (cache per testo),
   spostati da `edit`. Il crate `tree-sitter-angular` vuole tree-sitter 0.25: due versioni non
   possono stare insieme.
+- I `<` delle espressioni nel testo (`@if (a < b)`) per la grammatica aprirebbero un tag:
+  `template::comparisons` li trova prima del parse e `parse_first` li toglie da ciò che la
+  grammatica legge (`set_included_ranges`). ~3 ms su 12.000 righe, dentro il budget.
 - Regole nostre **prima** di quelle della grammatica dove servono (`JAVASCRIPT_FIRST`: funzioni e
   classi, che altrimenti sono variabili; `CSS_FIRST`, `SCSS_FIRST`,
   `YAML_KEYS`, `SHELL_FIRST`): vince il primo pattern. "Shell" è la grammatica di bash, anche per
@@ -1292,6 +1300,20 @@ iced non permette.
   `bash-language-server` (gli errori solo con `shellcheck` nel PATH). Ai due di VS Code servono
   `init_options` (`default_init_options`: formattazione, linguaggi incorporati) e sezioni non
   vuote (`default_settings`): con `null` il controllo degli stili va in errore.
+- **Server accanto** (`ServerConfig::beside`, per ora solo Angular): un documento può averne più
+  d'uno, prima quello del suo linguaggio. Ricevono lo stesso testo con gli stessi numeri di
+  versione (un solo `Versions`). `angular` (`ngserver`, HTML e TypeScript) c'è se, salendo dal file,
+  si trova `node_modules/@angular/core` o `angular.json` (`Framework::project_of`: per documento,
+  così va anche con Angular in una sottocartella); `install::found_args` gli dice dove sono
+  TypeScript e il suo servizio.
+  - Una risposta sola (hover, definizione, firma, riferimenti, rename): `Manager::ask` chiede a
+    tutti e vale il primo, nell'ordine, che ha trovato qualcosa (`PATIENCE` = 20 s per gli altri).
+    Nei template e per riferimenti e rename (`First::Beside`) viene prima quello accanto, che vede
+    anche gli usi nei template.
+  - Completamento e code action uniscono le voci man mano che arrivano, ognuna con il suo server
+    (resolve e comandi tornano a lui); le diagnostiche si tengono per server.
+  - Formattazione, struttura, semantic tokens, inlay hint e `workspace/symbol`: solo il principale.
+  - La barra di stato ha una pillola per server.
 - Un server per (configurazione, radice del workspace), avviato al primo documento del
   linguaggio, oppure **all'apertura della cartella** (avvio e "Apri cartella"): `sync_lsp`
   chiede a `editor_project::kind::languages` il tipo di progetto (`Cargo.toml` → Rust;
@@ -1740,12 +1762,14 @@ Da fare quando serve (non sono stub nel codice):
 - Anteprima del Markdown: niente HTML (resta testo), note a piè di pagina, ancore (`#titolo`
   non fa niente), immagini remote; non si seleziona né si copia; lo scroll va solo
   dall'editor all'anteprima.
-- HTML: niente server di Angular (nei template né errori né completamento dei componenti); scrivere
-  `</` non completa il tag; niente tag automatici in JSX/TSX; gli script sono sempre JavaScript
-  (anche `lang="ts"`) e senza typescript-language-server; un `<` in `@if (a < b)` per la grammatica
-  apre un tag, e i colori lì possono sbagliare; il titolo nella struttura si ferma alla prima entità
-  o al primo tag. Niente Less, Vue, Svelte, XML, Dockerfile. Server provati solo su macOS (test
-  ignorato `web_servers_find_mistakes`, con `KRUSTY_SERVERS`).
+- HTML: scrivere `</` non completa il tag; gli script sono sempre JavaScript (anche `lang="ts"`) e
+  senza typescript-language-server; il titolo nella struttura si ferma alla prima entità o al primo
+  tag. Niente Less, Vue, Svelte, XML, Dockerfile. Server provati solo su macOS (test ignorati
+  `web_servers_find_mistakes`, con `KRUSTY_SERVERS`, e `angular_works_beside_the_other_servers`,
+  anche con `KRUSTY_ANGULAR` = un progetto con `@angular/core` installato).
+- Angular: provato solo con `@angular/language-server` 22 e Angular 22; un server accanto con
+  un'altra codifica delle posizioni non riceve domande; `@angular/core` installato dopo aver aperto
+  un file conta quando il file si riapre.
 - Highlighting: niente altre injection (codice nei blocchi del Markdown, regex, SQL...),
   nessun highlighting per i documenti inattivi finché non si torna su di loro; righe
   enormi (file minificati) costano: l'array dei colori è per byte delle righe visibili.

@@ -161,3 +161,25 @@ fn save_as() {
     assert_eq!(ui.app.doc().buffer().path(), Some(new.as_path()));
     assert!(path.exists());
 }
+
+#[test]
+fn jsx_tags_are_closed_among_code() {
+    let dir = TempDir::new("jsx");
+    // Not the real server.
+    let config = "[languages.javascript]\nlsp = { command = \"nessun-server\" }\n";
+    dir.write(".krustycode/config.toml", config);
+    let mut ws = Workspace::new(&dir.0);
+    ws.open(dir.write("a.js", "")).unwrap();
+    let mut ui = Ui::new(ws);
+    ui.app.load_settings();
+    ui.frame();
+    ui.type_text("x = <A b={() => 1}>c");
+    assert_eq!(text(&ui), "x = <A b={() => 1}>c</A>");
+    ui.key(Named::End, NONE);
+    ui.key(Named::Enter, NONE);
+    ui.type_text("y = '<b>");
+    assert_eq!(text(&ui).lines().last(), Some("y = '<b>'"));
+    ui.key(Named::End, NONE);
+    ui.type_text(" // <b>");
+    assert_eq!(text(&ui).lines().last(), Some("y = '<b>' // <b>"));
+}

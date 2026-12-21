@@ -4,8 +4,11 @@
 //! Il `WorkspaceEdit` della risposta si applica come dice `workspace_edit.rs`.
 
 use editor_core::movement::word_at;
+use editor_lsp::First;
 use editor_lsp::lsp_types::request::{PrepareRenameRequest, Rename as RenameRequest};
-use editor_lsp::lsp_types::{OneOf, PrepareRenameResponse, RenameParams, WorkspaceEdit};
+use editor_lsp::lsp_types::{
+    OneOf, PrepareRenameResponse, RenameParams, ServerCapabilities, WorkspaceEdit,
+};
 use iced::widget::Id;
 use iced::{Element, Task};
 
@@ -48,6 +51,14 @@ pub struct Pending {
     basis: Basis,
 }
 
+fn renames(c: &ServerCapabilities) -> bool {
+    matches!(&c.rename_provider, Some(p) if *p != OneOf::Left(false))
+}
+
+fn prepares(c: &ServerCapabilities) -> bool {
+    matches!(&c.rename_provider, Some(OneOf::Right(o)) if o.prepare_provider == Some(true))
+}
+
 impl App {
     /// F2 on the symbol at the cursor.
     pub(crate) fn start_rename(&mut self) -> Task<Message> {
@@ -57,29 +68,29 @@ impl App {
         let Some(manager) = self.lsp.manager() else {
             return Task::none();
         };
-        let provider = manager
-            .server_of(doc)
-            .and_then(|s| s.capabilities.as_ref())
-            .and_then(|c| c.rename_provider.as_ref());
-        let prepare = match provider {
-            None | Some(OneOf::Left(false)) => {
-                self.notice = Some("Rinomina non disponibile per questo file".into());
-                return Task::none();
-            }
-            Some(OneOf::Left(true)) => false,
-            Some(OneOf::Right(options)) => options.prepare_provider == Some(true),
-        };
-        if !prepare {
+        let able = manager.able(doc, head, renames);
+        if able.is_empty() {
+            self.notice = Some("Rinomina non disponibile per questo file".into());
+            return Task::none();
+        }
+        let prepare = able
+            .iter()
+            .all(|(s, _, _)| s.capabilities.as_ref().is_some_and(prepares));
+        let asked = manager.ask::<PrepareRenameRequest>(
+            doc,
+            head,
+            First::Beside,
+            prepares,
+            &|position| position,
+            Option::is_some,
+        );
+        let Some(asked) = asked.filter(|_| prepare) else {
             let ticket = self.ticket();
             return self.open_rename_field(ticket, head, None);
-        }
-        let Some((target, params)) = manager.position(doc, head) else {
-            return Task::none();
         };
-        let (_, result) = target.client.request::<PrepareRenameRequest>(params);
         let ticket = self.ticket();
         self.rename_prepare = Some(ticket);
-        Task::perform(result, move |r| {
+        Task::perform(asked.answer, move |r| {
             Message::Rename(Msg::Prepared(ticket, Box::new(r)))
         })
     }
@@ -196,18 +207,30 @@ impl App {
         let Some(manager) = self.lsp.manager() else {
             return focus;
         };
-        let Some((target, params)) = manager.position(field.ticket.doc, field.pos) else {
+        let asked = manager.ask::<RenameRequest>(
+            field.ticket.doc,
+            field.pos,
+            First::Beside,
+            renames,
+            &|position| RenameParams {
+                text_document_position: position,
+                new_name: new_name.clone(),
+                work_done_progress_params: Default::default(),
+            },
+            |edit| {
+                edit.as_ref().is_some_and(|e| {
+                    e.document_changes.is_some()
+                        || e.changes.as_ref().is_some_and(|c| !c.is_empty())
+                })
+            },
+        );
+        let Some(asked) = asked else {
             return focus;
         };
-        let (_, result) = target.client.request::<RenameRequest>(RenameParams {
-            text_document_position: params,
-            new_name,
-            work_done_progress_params: Default::default(),
-        });
-        let basis = self.edit_basis(target.encoding);
+        let basis = self.edit_basis(asked.encoding);
         let ticket = self.ticket();
         self.rename_request = Some(Pending { ticket, basis });
-        let request = Task::perform(result, move |r| {
+        let request = Task::perform(asked.answer, move |r| {
             Message::Rename(Msg::Renamed(ticket, Box::new(r)))
         });
         Task::batch([focus, request])

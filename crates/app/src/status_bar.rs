@@ -23,7 +23,7 @@ pub struct Info<'a> {
     pub column: usize,
     pub indent: Indent,
     pub line_ending: LineEnding,
-    pub server: Option<ServerStatus>,
+    pub servers: Vec<ServerStatus>,
     /// Errors and warnings in the workspace.
     pub counts: (usize, usize),
     /// See `App::notice`.
@@ -59,7 +59,7 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
     // These take what is left and are clipped: the others always stay
     // visible.
     let mut left = row![].spacing(1.5 * GRID).align_y(Alignment::Center);
-    if let Some(server) = info.server {
+    for server in info.servers {
         let tint = match server.state {
             State::Ready => d.success,
             State::Busy => d.warning,
