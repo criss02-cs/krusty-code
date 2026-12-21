@@ -585,9 +585,9 @@ mod tests {
             std::fs::write(
                 &file,
                 format!(
-                    "#!/bin/sh\nmkdir -p \"$3/node_modules/.bin\"\n\
+                    "#!/bin/sh\n/bin/mkdir -p \"$3/node_modules/.bin\"\n\
                      printf '#!/bin/sh\\n' > \"$3/node_modules/.bin/{program}\"\n\
-                     chmod +x \"$3/node_modules/.bin/{program}\"\n"
+                     /bin/chmod +x \"$3/node_modules/.bin/{program}\"\n"
                 ),
             )
             .unwrap();

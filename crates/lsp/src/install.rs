@@ -301,9 +301,9 @@ mod tests {
                 "#!/bin/sh\necho 'npm error code E404' >&2\nexit 1\n".to_owned()
             } else {
                 format!(
-                    "#!/bin/sh\nmkdir -p \"$3/node_modules/.bin\"\n\
+                    "#!/bin/sh\n/bin/mkdir -p \"$3/node_modules/.bin\"\n\
                      printf '#!/bin/sh\\n' > \"$3/node_modules/.bin/{program}\"\n\
-                     chmod +x \"$3/node_modules/.bin/{program}\"\n"
+                     /bin/chmod +x \"$3/node_modules/.bin/{program}\"\n"
                 )
             };
             let file = dir.join("npm");
