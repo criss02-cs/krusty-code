@@ -46,7 +46,7 @@ impl Insertion {
     }
 }
 
-fn is_blank(c: char) -> bool {
+pub(super) fn is_blank(c: char) -> bool {
     c == ' ' || c == '\t'
 }
 
@@ -332,7 +332,7 @@ fn pairs(rope: &Rope, head: usize, c: char, is_quote: bool) -> bool {
 
 /// The name of the opening tag that a `>` at `pos` ends; none for an element
 /// without a closing tag, a `/>`, a `>` in a value or in the text.
-fn open_tag(rope: &Rope, pos: usize, tags: Tags) -> Option<String> {
+pub(super) fn open_tag(rope: &Rope, pos: usize, tags: Tags) -> Option<String> {
     match tags {
         Tags::None => None,
         Tags::Html => html_tag(rope, pos),

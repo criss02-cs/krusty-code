@@ -335,6 +335,7 @@ impl App {
         }
         Some(widget::Popup {
             anchor: shown.anchor.min(self.doc().rope().len_chars()),
+            reachable: false,
             below: false,
             content: shown.view(&self.theme),
         })

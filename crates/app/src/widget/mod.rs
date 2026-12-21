@@ -9,7 +9,7 @@ pub mod layout;
 mod long;
 pub mod terminal;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -110,6 +110,8 @@ pub struct Popup<'a, Message> {
     /// Below the anchor's line if there is room (otherwise above), or the
     /// other way round.
     pub below: bool,
+    /// The mouse can go into it (to scroll it) without closing it.
+    pub reachable: bool,
     pub content: Element<'a, Message, Theme, Renderer>,
 }
 
@@ -411,6 +413,8 @@ struct State {
     thumb_grab: Option<(bool, f32)>,
     /// The mouse is over the scrollbar (drawn brighter).
     over_scrollbar: bool,
+    /// Where the reachable popup was last drawn, in the window.
+    reachable: Cell<Rectangle>,
 }
 
 impl Default for State {
@@ -443,6 +447,7 @@ impl Default for State {
             link_pos: None,
             thumb_grab: None,
             over_scrollbar: false,
+            reachable: Cell::default(),
             centered: 0,
         }
     }
@@ -999,6 +1004,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     at,
                     below: popup.below,
                     line_height,
+                    placed: popup.reachable.then_some(&state.reachable),
                 })))
             })
             .collect();
@@ -1327,6 +1333,15 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     .hover
                     .is_none_or(|(p, _, _)| p.distance(*position) > HOVER_SLOP);
                 if !moved {
+                    return;
+                }
+                if self.popups.iter().any(|p| p.reachable)
+                    && on_the_way(
+                        state.hover.map(|(p, _, _)| p),
+                        *position,
+                        state.reachable.get(),
+                    )
+                {
                     return;
                 }
                 if let (false, Some(on_pointer)) = (self.popups.is_empty(), &self.on_pointer) {
@@ -2101,6 +2116,28 @@ struct PopupOverlay<'a, 'b, Message> {
     at: Point,
     below: bool,
     line_height: f32,
+    /// Where to say its place.
+    placed: Option<&'b Cell<Rectangle>>,
+}
+
+/// Whether the mouse, now at `at`, is on a popup or going there from the
+/// symbol where it stopped.
+fn on_the_way(from: Option<Point>, at: Point, popup: Rectangle) -> bool {
+    /// How far sideways, before reaching it.
+    const SIDE: f32 = 60.0;
+    if popup.expand(HOVER_SLOP).contains(at) {
+        return true;
+    }
+    from.is_some_and(|from| {
+        let edge = if popup.y < from.y {
+            popup.y + popup.height
+        } else {
+            popup.y
+        };
+        let between = (from.y.min(edge)..=from.y.max(edge)).contains(&at.y);
+        // Not along the line: that is towards another symbol.
+        between && at.y != from.y && (at.x - from.x).abs() <= SIDE
+    })
 }
 
 impl<Message> overlay::Overlay<Message, Theme, Renderer> for PopupOverlay<'_, '_, Message> {
@@ -2123,7 +2160,11 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for PopupOverlay<'_, '_
             _ => bounds.height - size.height,
         };
         let x = self.at.x.min(bounds.width - size.width - 4.0).max(4.0);
-        node.move_to(Point::new(x, y.max(0.0)))
+        let at = Point::new(x, y.max(0.0));
+        if let Some(placed) = self.placed {
+            placed.set(Rectangle::new(at, size));
+        }
+        node.move_to(at)
     }
 
     fn draw(

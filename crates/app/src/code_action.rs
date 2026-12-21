@@ -521,6 +521,7 @@ impl App {
         let list = list.filter(|l| !l.actions.is_empty() && l.ticket.doc == self.ws.active_id())?;
         Some(widget::Popup {
             anchor: list.selection.1,
+            reachable: false,
             below: true,
             content: list.view(&self.theme).map(Message::CodeAction),
         })
@@ -596,7 +597,7 @@ pub(crate) mod tests {
             .unwrap()
     }
 
-    type Events = tokio::sync::mpsc::UnboundedReceiver<editor_lsp::ServerEvent>;
+    pub(crate) type Events = tokio::sync::mpsc::UnboundedReceiver<editor_lsp::ServerEvent>;
 
     /// The fake server for the TOML file in front.
     pub(crate) fn use_fake_server(ui: &mut Ui) -> Events {

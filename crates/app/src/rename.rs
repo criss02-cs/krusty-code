@@ -289,6 +289,7 @@ impl App {
             .into();
         Some(widget::Popup {
             anchor: field.anchor,
+            reachable: false,
             below: true,
             content,
         })

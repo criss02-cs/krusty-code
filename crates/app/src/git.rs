@@ -934,6 +934,7 @@ impl App {
         let popup = self.git.popup.as_ref()?;
         (popup.doc == self.ws.active_id()).then(|| widget::Popup {
             anchor: popup.anchor,
+            reachable: false,
             below: true,
             content: popup.view(&self.theme).map(Message::Git),
         })

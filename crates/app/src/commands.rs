@@ -45,6 +45,9 @@ pub enum Cmd {
     Complete,
     SignatureHelp,
     Format,
+    FormatSelection,
+    TabLeft,
+    TabRight,
     NextDiagnostic,
     Problems,
     PrevDiagnostic,
@@ -255,6 +258,18 @@ pub static COMMANDS: &[Info] = &[
         "Tab: chiudi tutte",
         &["mod+k mod+w"],
     ),
+    app(
+        Cmd::TabLeft,
+        "tab.move_left",
+        "Tab: sposta a sinistra",
+        &["ctrl+shift+pageup"],
+    ),
+    app(
+        Cmd::TabRight,
+        "tab.move_right",
+        "Tab: sposta a destra",
+        &["ctrl+shift+pagedown"],
+    ),
     // Ctrl also on macOS (Cmd+Tab belongs to the system).
     app(Cmd::TabNext, "tab.next", "Tab: successiva", &["ctrl+tab"]),
     app(
@@ -445,6 +460,12 @@ pub static COMMANDS: &[Info] = &[
         "lsp.format",
         "Formatta documento",
         &["shift+alt+f"],
+    ),
+    app(
+        Cmd::FormatSelection,
+        "lsp.format_selection",
+        "Formatta la selezione",
+        &["mod+k mod+f"],
     ),
     app(
         Cmd::Problems,

@@ -42,14 +42,22 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # detect_indentation = true
 # Parentesi e virgolette a coppie.
 # auto_close_brackets = true
+# Le righe incollate prendono il rientro del punto in cui finiscono.
+# indent_on_paste = true
 # Formattazione al salvataggio (di default solo per Rust).
 # format_on_save = false
+# Al salvataggio, se il server lo sa fare: le correzioni sicure, e gli import in ordine
+# (senza quelli non usati).
+# fix_on_save = true
+# organize_imports_on_save = true
 
 # Per linguaggio (il nome come nella barra di stato, maiuscole ignorate;
 # C# si scrive anche csharp).
 # [languages.python]
 # tab_size = 4
 # format_on_save = true
+# fix_on_save = false
+# organize_imports_on_save = false
 # lsp = { command = "pylsp", args = [] }
 
 # Impostazioni dei server, per nome (quello nella barra di stato) e per sezione, con
@@ -114,6 +122,17 @@ impl Settings {
         self.config = loaded.config;
         self.generation += 1;
         loaded.errors
+    }
+
+    /// How `language` is typed, with the choices of the configuration.
+    pub fn editing(&self, language: Option<&str>) -> Editing {
+        let editor = &self.config.editor;
+        let editing = language::editing(language);
+        Editing {
+            auto_close: editor.auto_close_brackets,
+            paste_indent: editing.paste_indent && editor.indent_on_paste,
+            ..editing
+        }
     }
 
     /// The indentation the configuration asks for files of `language`.
@@ -326,10 +345,7 @@ impl App {
                 continue;
             }
             doc.set_prefs(self.settings.prefs(language));
-            doc.set_editing(Editing {
-                auto_close: self.settings.config.editor.auto_close_brackets,
-                ..language::editing(language)
-            });
+            doc.set_editing(self.settings.editing(language));
             self.settings.applied.insert(id, key);
         }
     }

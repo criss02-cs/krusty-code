@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use ropey::Rope;
 
+use super::paste::adapt;
 use super::typing::leading;
 use super::view::View;
 use super::{Document, PaneId};
@@ -155,7 +156,8 @@ impl Document {
         let edits = lines.iter().enumerate().map(|(i, line)| {
             let at = line_start(rope, *line);
             let text = if one_each { pieces[i] } else { text };
-            (at, at, text.to_owned())
+            let adapted = adapt(rope, at, at, text, &self.settings, &self.editing);
+            (at, at, adapted.unwrap_or_else(|| text.to_owned()))
         });
         let txn = Transaction::replace(rope, edits);
         let selection = v.selection.map(&txn);

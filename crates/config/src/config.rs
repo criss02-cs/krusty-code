@@ -67,8 +67,13 @@ pub struct Editor {
     pub detect_indentation: bool,
     /// Typing an opening bracket or quote also inserts the closing one.
     pub auto_close_brackets: bool,
+    /// Pasted lines take the indentation of the place they go to.
+    pub indent_on_paste: bool,
     /// None: each language's default (on for Rust).
     pub format_on_save: Option<bool>,
+    /// The fixes the server is sure about (`source.fixAll`).
+    pub fix_on_save: bool,
+    pub organize_imports_on_save: bool,
 }
 
 impl Default for Editor {
@@ -84,7 +89,10 @@ impl Default for Editor {
             insert_spaces: true,
             detect_indentation: true,
             auto_close_brackets: true,
+            indent_on_paste: true,
             format_on_save: None,
+            fix_on_save: false,
+            organize_imports_on_save: false,
         }
     }
 }
@@ -96,6 +104,8 @@ pub struct Language {
     pub tab_size: Option<u32>,
     pub insert_spaces: Option<bool>,
     pub format_on_save: Option<bool>,
+    pub fix_on_save: Option<bool>,
+    pub organize_imports_on_save: Option<bool>,
     pub lsp: Option<Lsp>,
 }
 
@@ -215,6 +225,18 @@ impl Config {
                     .iter()
                     .any(|l| l.eq_ignore_ascii_case(language))
             })
+    }
+
+    pub fn fix_on_save(&self, language: &str) -> bool {
+        self.language(language)
+            .and_then(|l| l.fix_on_save)
+            .unwrap_or(self.editor.fix_on_save)
+    }
+
+    pub fn organize_imports_on_save(&self, language: &str) -> bool {
+        self.language(language)
+            .and_then(|l| l.organize_imports_on_save)
+            .unwrap_or(self.editor.organize_imports_on_save)
     }
 
     /// `(tab size, spaces)` for `language` (None: no language).

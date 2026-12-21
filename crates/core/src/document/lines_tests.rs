@@ -14,6 +14,7 @@ const RUST: Editing = Editing {
     colon_indents: false,
     quotes: "\"",
     auto_close: true,
+    paste_indent: true,
     tags: Tags::None,
 };
 
@@ -385,4 +386,100 @@ fn words_are_deleted_and_selected() {
     assert_eq!(select(Unit::Word, 8, 8), (8, 10));
     assert_eq!(select(Unit::Line, 1, 1), (0, 8));
     assert_eq!(select(Unit::Line, 9, 1), (13, 0));
+}
+
+#[test]
+fn pasted_lines_take_the_indentation_of_their_place() {
+    let paste = |t: &str| Command::Paste(t.into());
+    let lines = |t: &str| Command::PasteLines(t.into());
+    // Copied from the first column, onto an indented line.
+    let block = "if a {\n    b();\n}\n";
+    check(
+        "{\n    |\n}",
+        paste(block.trim_end()),
+        "{\n    if a {\n        b();\n    }|\n}",
+    );
+    check(
+        "{\n    |c\n}",
+        paste(block),
+        "{\n    if a {\n        b();\n    }\n    |c\n}",
+    );
+    // From a deeper one: whole lines, or from the text of the first on.
+    let deep = "        if a {\n            b();\n        }";
+    check(
+        "{\n    |\n}",
+        paste(deep),
+        "{\n    if a {\n        b();\n    }|\n}",
+    );
+    let cut = deep.trim_start();
+    check(
+        "{\n    |\n}",
+        paste(cut),
+        "{\n    if a {\n        b();\n    }|\n}",
+    );
+    check("|", paste(cut), "if a {\n    b();\n}|");
+    check("|", paste("a();\n        b();"), "a();\nb();|");
+    check(
+        "|",
+        paste("let a = b\n            .c();"),
+        "let a = b\n    .c();|",
+    );
+    // After code, the first line goes on.
+    check(
+        "    x = |;",
+        paste("f(\n    1,\n)"),
+        "    x = f(\n        1,\n    )|;",
+    );
+    // In the first column: of the text there, or of the lines above.
+    check("{\n    a\n|\n}", paste("b\n"), "{\n    a\n    b\n|\n}");
+    check("{\n|\n}", paste("b"), "{\n    b|\n}");
+    check("{\n|}", paste("b\n"), "{\n    b\n|}");
+    check("|    a", paste("b"), "b|    a");
+    // Whole lines.
+    check("{\n    a|\n}", lines("b\n"), "{\n    b\n    a|\n}");
+    check("{\n    a\n}|", lines("b\n"), "{\n    a\n    b\n}|");
+    // Blank lines stay empty; only spaces, or one line in the text: as is.
+    check("    |", paste("a;\n\nb;"), "    a;\n\n    b;|");
+    check("  |", paste("   "), "     |");
+    check("  a|", paste("  b"), "  a  b|");
+
+    // With tabs, from a text with spaces, and the other way round.
+    let typed = |text: &str, pasted: &str, editing: Editing, after: &str| {
+        let mut d = doc(text);
+        d.set_prefs(Prefs::default());
+        d.set_editing(editing);
+        run(&mut d, paste(pasted));
+        assert_eq!(marked(&d), after);
+    };
+    typed(
+        "{\n\ta\n\t|\n}",
+        "b {\n  c\n}",
+        RUST,
+        "{\n\ta\n\tb {\n\t\tc\n\t}|\n}",
+    );
+    typed(
+        "{\n  a\n  |\n}",
+        "b {\n\tc\n}",
+        RUST,
+        "{\n  a\n  b {\n    c\n  }|\n}",
+    );
+    // In Python the first column may be the end of the block.
+    let python = Editing {
+        colon_indents: true,
+        ..RUST
+    };
+    typed(
+        "if a:\n    b\n|",
+        "def f():\n    c",
+        python,
+        "if a:\n    b\ndef f():\n    c|",
+    );
+    typed(
+        "if a:\n    |",
+        "def f():\n    c",
+        python,
+        "if a:\n    def f():\n        c|",
+    );
+    // Off.
+    typed("{\n    |\n}", "a\nb", Editing::default(), "{\n    a\nb|\n}");
 }

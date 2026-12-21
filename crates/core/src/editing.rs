@@ -13,6 +13,8 @@ pub struct Editing {
     /// Typing the `>` of an opening tag also inserts the closing one (if
     /// `auto_close`), and what is inside a tag is indented.
     pub tags: Tags,
+    /// Pasted lines take the indentation of the place they go to.
+    pub paste_indent: bool,
     /// Typing an opening bracket or quote also inserts the closing one.
     pub auto_close: bool,
 }

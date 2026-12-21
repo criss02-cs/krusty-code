@@ -81,9 +81,7 @@ use commands::Cmd;
 use editor_config::keys::Chord;
 use editor_core::grapheme::next_grapheme_boundary;
 use editor_core::workspace::find_root;
-use editor_core::{
-    Close, Command, DocId, Document, Editing, Movement, PaneId, Range, Tags, Workspace,
-};
+use editor_core::{Close, Command, DocId, Document, Movement, PaneId, Range, Tags, Workspace};
 use editor_project::tree::Tree;
 use editor_syntax::{Parsed, Syntax, language};
 use iced::widget::pane_grid::Axis;
@@ -571,6 +569,14 @@ impl App {
                 self.panes.start_drag(pane, id);
                 operation::focus(widget::EDITOR_ID)
             }
+            Message::Tab(pane, tabs::Msg::Over(id)) => {
+                self.panes.over_tab(pane, id);
+                Task::none()
+            }
+            Message::Tab(_, tabs::Msg::Left(id)) => {
+                self.panes.left_tab(id);
+                Task::none()
+            }
             Message::Tab(pane, tabs::Msg::Close(id)) => self.request_close(vec![(pane, id)], false),
             Message::Tab(pane, tabs::Msg::Show(show)) => {
                 self.focus_pane(pane);
@@ -687,6 +693,7 @@ impl App {
             Message::Signature(msg) => self.signature_message(msg),
         };
         self.sync_panes();
+        let tabs = self.reveal_tabs();
         if self.omnibar.is_none() {
             // Closed by a choice that moved the keyboard by itself.
             self.terminals.keep_focus();
@@ -723,7 +730,7 @@ impl App {
         } else {
             Task::none()
         };
-        Task::batch([task, recount, parse, completion, signature, focus])
+        Task::batch([task, recount, parse, completion, signature, focus, tabs])
     }
 
     /// After every message: hands the changes of every document to its
@@ -1081,6 +1088,11 @@ impl App {
             }
             Cmd::Complete => self.invoke_completion(),
             Cmd::Format => self.format(),
+            Cmd::FormatSelection => self.format_selection(),
+            Cmd::TabLeft | Cmd::TabRight => {
+                self.ws.shift_tab(cmd == Cmd::TabRight);
+                Task::none()
+            }
             Cmd::TabNext | Cmd::TabPrev => {
                 self.ws.cycle(cmd == Cmd::TabNext);
                 Task::none()
@@ -1393,10 +1405,7 @@ impl App {
         };
         let at = rope.char_to_byte(at);
         let language = syntax.language_at(at);
-        let mut editing = Editing {
-            auto_close: self.settings.config.editor.auto_close_brackets,
-            ..editor_syntax::language::editing(Some(language))
-        };
+        let mut editing = self.settings.editing(Some(language));
         // The scripts of a page have no JSX, nor do strings.
         if language != first || (jsx && syntax.in_literal(at)) {
             editing.tags = Tags::None;
@@ -1440,7 +1449,7 @@ impl App {
             return self.ask_path(id, closing);
         }
         // Closing does not wait for the server.
-        if !closing && let Some(task) = self.format_before_save(id) {
+        if !closing && let Some(task) = self.before_save(id) {
             return task;
         }
         self.save_now(id, closing)
@@ -1706,6 +1715,7 @@ impl App {
             .map(|p| widget::Popup {
                 anchor: p.anchor,
                 below: false,
+                reachable: true,
                 content: p.view(&self.theme),
             });
         [

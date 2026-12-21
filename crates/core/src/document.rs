@@ -2,6 +2,7 @@ mod disk;
 mod lines;
 #[cfg(test)]
 mod lines_tests;
+mod paste;
 mod typing;
 mod view;
 
@@ -545,8 +546,11 @@ impl Document {
                 Some((r.from(), r.to(), lines[i].to_owned()))
             });
         } else {
-            self.edit(v, EditKind::Other, now, |_, _, r| {
-                Some((r.from(), r.to(), text.to_owned()))
+            let (settings, editing) = (self.settings, self.editing);
+            self.edit(v, EditKind::Other, now, |rope, _, r| {
+                let adapted = paste::adapt(rope, r.from(), r.to(), text, &settings, &editing);
+                let text = adapted.unwrap_or_else(|| text.to_owned());
+                Some((r.from(), r.to(), text))
             });
         }
     }

@@ -384,12 +384,44 @@ impl Server {
     /// - `Aggiungi in cima`: a bare command, `fake.prepend`;
     /// - for each diagnostic sent with its `data`, `Correggi: <data>`
     ///   (quickfix, preferred): `ok ` before it.
+    ///
+    /// Asked only for one of them:
+    /// - `source.fixAll`: `teh` becomes `the`, with the resolve;
+    /// - `source.organizeImports`: the first lines, those with `import`, in
+    ///   order.
     fn code_actions(&self, params: &Value) -> Value {
         let utf8 = self.opts.utf8;
         let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
         let Some(doc) = self.docs.get(uri) else {
             return Value::Null;
         };
+        if let Some(only) = params["context"]["only"][0].as_str() {
+            let text = &doc.text;
+            let (from, to, new) = match only {
+                "source.fixAll" => match text.find("teh") {
+                    Some(at) => (at, at + 3, "the".to_owned()),
+                    None => return json!([]),
+                },
+                "source.organizeImports" => {
+                    let lines = text.split_inclusive('\n');
+                    let mut lines: Vec<_> = lines.take_while(|l| l.starts_with("import")).collect();
+                    let end = lines.iter().map(|l| l.len()).sum();
+                    lines.sort_unstable();
+                    (0, end, lines.concat())
+                }
+                _ => return Value::Null,
+            };
+            let range = json!({
+                "start": position(text, from, utf8), "end": position(text, to, utf8)
+            });
+            let edit = json!({ "changes": { uri: [{ "range": range, "newText": new }] } });
+            let place = if only == "source.fixAll" {
+                "data"
+            } else {
+                "edit"
+            };
+            return json!([{ "title": only, "kind": format!("{only}.finto"), place: edit }]);
+        }
         let at = offset(&doc.text, &params["range"]["start"], utf8);
         let Some((start, end)) = word_range(&doc.text, at) else {
             return Value::Null;

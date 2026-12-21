@@ -410,6 +410,7 @@ impl App {
             .filter(|s| s.visible() && s.doc == self.ws.active_id())?;
         Some(widget::Popup {
             anchor: session.start,
+            reachable: false,
             below: true,
             content: session.view(&self.theme).map(Message::Completion),
         })

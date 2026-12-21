@@ -1039,6 +1039,7 @@ fn initialize_params(
                     "contextSupport": true
                 },
                 "formatting": { "dynamicRegistration": false },
+                "rangeFormatting": { "dynamicRegistration": false },
                 "inlayHint": { "dynamicRegistration": false },
                 "semanticTokens": {
                     "dynamicRegistration": false,

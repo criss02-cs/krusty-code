@@ -158,6 +158,11 @@ impl App {
     }
 }
 
+/// Whether `edit` changes the file at `path`, and no other.
+pub(crate) fn only_changes(edit: &WorkspaceEdit, path: &Path) -> bool {
+    file_edits(edit.clone()).is_ok_and(|files| files.iter().all(|f| f.path == path))
+}
+
 /// The edits per file, in the server's order; resource operations (create,
 /// rename, delete files) are not supported.
 fn file_edits(edit: WorkspaceEdit) -> Result<Vec<FileEdits>, String> {

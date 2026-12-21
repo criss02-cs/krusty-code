@@ -414,6 +414,8 @@ pub fn editing(name: Option<&str>) -> Editing {
             Some("JavaScript" | "TSX") => Tags::Jsx,
             _ => Tags::None,
         },
+        // In Markdown the indentation is part of the text.
+        paste_indent: name.is_some_and(|n| n != "Markdown"),
         auto_close: false,
     }
 }

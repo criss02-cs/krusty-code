@@ -41,6 +41,8 @@ piccolo Zed/Lapce). Si lavora per milestone.
 - **Nuovi linguaggi (fatto):** HTML (con script e stili), CSS, SCSS, YAML, shell (vedi Linguaggi).
 - **Angular e JSX (fatto):** il server di Angular accanto agli altri (vedi Server accanto), tag
   chiusi da soli in JSX/TSX.
+- **Rifiniture (fatto):** formattare la selezione, correzioni e import al salvataggio, hover che
+  scorre, rientro di ciò che si incolla, tab da riordinare e sempre in vista.
 - Da fare: debug (DAP).
 
 ## Comandi
@@ -119,6 +121,7 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
   document/view.rs  PaneId, View (selezione e tab stop di un pannello)
   editing.rs      Editing: commenti, virgolette e due punti del linguaggio
   document/typing.rs  Invio con rientro, coppie, cancellazione di parole, edit_at
+  document/paste.rs   incollare nel rientro del punto (adapt)
   document/lines.rs   rientro, commenti, sposta/duplica/elimina/copia righe
   document/lines_tests.rs  i loro test (`|` cursore, `<>` selezione)
   document/disk.rs  check_disk, reload_from_disk, keep_mine: file cambiato sul disco
@@ -495,6 +498,12 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
 - `Tags::Jsx` (JavaScript, TSX): un `<` subito dopo un nome è un tipo o un confronto, non un tag;
   si saltano le `{}` e i valori degli attributi; `<>` si chiude con `</>`. Niente tag in stringhe e
   commenti (`Syntax::in_literal`, chiesto da `edit_in_language`). `a <b>` con lo spazio inganna.
+- **Incollare** (`paste.rs`, `Editing::paste_indent`: linguaggi noti tranne il Markdown, e
+  `[editor] indent_on_paste`): le righe si spostano tutte insieme nel rientro prima del cursore (o
+  della riga, dopo del codice; in colonna 0 quello del testo che c'è, o delle righe sopra). La
+  prima riga copiata a metà non dice dov'era: si deduce dalle altre. Tab e spazi si convertono, la
+  larghezza dei livelli no. In colonna 0 di una riga vuota Python e YAML restano com'erano (lì il
+  rientro dice a che blocco si appartiene). Con una riga per cursore, o oltre 1 MB, niente.
 - I comandi sulle righe lavorano su `blocks` (righe toccate, blocchi adiacenti uniti; una
   selezione che finisce a inizio riga non la tocca), una transazione e un undo. Tab rientra se
   la selezione tocca più righe, altrimenti la sostituisce; Shift+Tab (`BackTab`) fuori da uno
@@ -831,8 +840,13 @@ iced non permette.
   i popup, la barra di ricerca, hover e link; click (anche sulla scrollbar) e Ctrl+click
   danno prima il focus al pannello. La rotella scorre quello sotto il mouse.
 - Un editor non attivo non segue il cursore: resta sulle sue righe (`stay_on_lines`).
-- Tab trascinata: `Panes::drag`; un livello sopra ogni pannello riceve il mouse e colora
-  la destinazione. Rilasciata altrove o Esc: niente.
+- Tab trascinata: `Panes::drag`; un livello sopra ogni pannello (tranne la sua barra) riceve il
+  mouse e colora la destinazione. Sopra un'altra tab un segno dice dove andrà (`drop_place`):
+  prima di lei, o dopo se si viene da sinistra. Rilasciata altrove o Esc: niente. Anche
+  Ctrl+Shift+PagSu/PagGiù.
+- La tab attiva resta in vista: `reveal_tabs` dopo ogni messaggio, se (tab attiva, posto, numero)
+  è cambiato, manda `Msg::Reveal`, cioè un messaggio dopo, quando la barra ha già le tab nuove; lo
+  scroll è un'`Operation` nostra (iced non sa portare in vista un widget).
 
 ### Terminale (`crates/terminal`, `terminal.rs`, `widget/terminal.rs`)
 - Non si usa l'event loop di alacritty ma `portable-pty` con quattro thread per
@@ -1406,9 +1420,10 @@ iced non permette.
   altri come file relativi al documento nell'editor. Immagini locali con la feature
   `image` di iced (al più larghe quanto l'anteprima); quelle remote sono il loro testo.
 - Popup (`popup.rs`): overlay di `EditorView` (`Widget::overlay`), sopra la riga se
-  c'è spazio, altrimenti sotto; al più 640×360, contenuto tagliato (niente scroll).
+  c'è spazio, altrimenti sotto; al più 640×360, il resto scorre (`scrollable` nel popup dell'hover).
   Si apre dopo 500 ms di mouse fermo sul testo (`Pointer::Rest`) o con Ctrl+K Ctrl+I
-  (al cursore); sparisce muovendo il mouse oltre 4 px, a ogni tasto o click.
+  (al cursore); sparisce muovendo il mouse oltre 4 px, a ogni tasto o click,
+  ma non mentre il mouse ci va o ci sta sopra (`Popup::reachable`, `on_the_way`).
 - Go-to-definition: F12 o Ctrl+click (il click sposta prima il cursore). Un risultato:
   apre o attiva il file, cursore sulla posizione (`targetSelectionRange` per i link),
   vista centrata (`EditorView::center(n)`: il widget centra quando `n` cambia). Più
@@ -1475,7 +1490,16 @@ iced non permette.
   con `map_range` dalla versione della richiesta, ridotte con `diff::minimize` e
   applicate con `ReplaceRanges` (una transazione, selezioni mappate). Una risposta
   per un documento cambiato nel frattempo è scartata.
-- Al salvataggio (`FORMAT_ON_SAVE`, per ora solo Rust): Ctrl+S formatta e poi salva;
+- Ctrl+K Ctrl+F: solo le righe selezionate (o quella del cursore), con `rangeFormatting` o, se il
+  server non lo offre, formattando tutto; in ogni caso `diff::minimize_lines` tiene solo le
+  modifiche che toccano quelle righe (un gruppo che cambia più degli spazi si prende intero).
+- Al salvataggio (`BEFORE_SAVE`), un passo alla volta, ognuno sul testo lasciato dal precedente:
+  `source.fixAll` (`fix_on_save`), import (`organize_imports_on_save`), formattazione
+  (`format_on_save`, di default solo Rust; nelle impostazioni un pulsante per linguaggio). Le tre
+  chiavi valgono in `[editor]` e in `[languages.x]`. Solo modifiche al documento stesso, mai
+  comandi. typescript-language-server con `organizeImports` ordina soltanto: prima si chiede
+  `source.removeUnusedImports`, se il server lo dichiara e il file non ha errori.
+  Poi si salva;
   dopo `SAVE_TIMEOUT` = 1,5 s, o con un errore, salva com'è. Una richiesta in attesa **per
   documento** (`format::Waiting`): salvare un altro file non annulla il primo. Chiudendo (Salva del
   modale) non si formatta.
@@ -1660,8 +1684,7 @@ Da fare quando serve (non sono stub nel codice):
   l'ultimo; le choice (`${1|a,b|}`) inseriscono la prima senza menu; il popup del
   completamento ha altezza fissa (10 righe) anche con poche voci; un'accettazione
   che aspetta il resolve si perde se nel frattempo arriva una nuova lista; la
-  formattazione al salvataggio è solo per Rust (costante) e non c'è formattazione
-  di una selezione; rename senza annullamento unico tra più file (un undo per file);
+  formattazione della selezione guarda solo il range primario; rename senza annullamento unico tra più file (un undo per file);
   l'elenco delle posizioni non scorre fino alla riga selezionata con ↑/↓; con molti
   riferimenti tutte le anteprime sono costruite subito. Del `.editorconfig` si usano
   solo rientro, `trim_trailing_whitespace` e `insert_final_newline` (questi due solo
@@ -1680,8 +1703,7 @@ Da fare quando serve (non sono stub nel codice):
   `rust_analyzer_follows_the_configuration` e `typescript_hints_follow_the_configuration`), non
   con pyright (che comunque non dà inlay hint) e csharp-ls.
 - LSP: documenti fuori dalla radice usano comunque il
-  server della radice; il popup
-  dell'hover non scorre (contenuto lungo tagliato); le diagnostiche dei file non aperti
+  server della radice; le diagnostiche dei file non aperti
   si vedono solo nella tab Problemi; un server bloccato dopo l'avvio accumula i `didChange` in memoria e "Riavvia"
   non vale finché risulta in esecuzione; uccidendo un server non si uccidono i processi
   che ha lanciato (gli shim `.cmd` di npm su Windows).
@@ -1695,8 +1717,7 @@ Da fare quando serve (non sono stub nel codice):
   orizzontale. Provati con rust-analyzer su macOS (test ignorato
   `rust_analyzer_gives_types_and_parameters`); e con
   typescript-language-server; gli altri server li danno solo se configurati.
-- Code action: niente lampadina (bisogna chiedere), niente correzioni automatiche al
-  salvataggio (`source.organizeImports`, `source.fixAll`); contano solo le diagnostiche toccate
+- Code action: niente lampadina (bisogna chiedere), contano solo le diagnostiche toccate
   dalla selezione, non quelle sulla stessa riga; un'azione che crea, rinomina o elimina file è
   rifiutata; dopo un'estrazione il nome nuovo non entra subito in rename. Provate con
   rust-analyzer 1.100.1 su macOS (test ignorato `rust_analyzer_imports_a_type`), non con gli
@@ -1706,8 +1727,7 @@ Da fare quando serve (non sono stub nel codice):
 - Errori: apertura e salvataggio dalla UI mostrano un dialogo; gli errori all'avvio
   (`editor <file>` non leggibile) vanno ancora solo su stderr.
 - Salva con nome (Ctrl+Shift+S) rifiuta il nome di un file già aperto in un'altra tab.
-- Digitazione: le coppie non guardano se si è in una stringa o in un commento; incollare non
-  adatta il rientro; niente commenti nei file senza linguaggio (Makefile, Dockerfile): lo dice la barra di
+- Digitazione: le coppie non guardano se si è in una stringa o in un commento; niente commenti nei file senza linguaggio (Makefile, Dockerfile): lo dice la barra di
   stato; `///` si decommenta in `/`.
 - `ReplaceFileW` non accetta percorsi oltre `MAX_PATH` senza prefisso `\\?\`: per
   file con percorsi molto lunghi il salvataggio può fallire (non verificato).
@@ -1792,8 +1812,7 @@ Da fare quando serve (non sono stub nel codice):
   creazioni), e i permessi e le date dei file ripristinati non sono quelli di prima.
   Il crate `trash` è segnato "unmaintained" su crates.io (scelto con l'utente:
   l'alternativa era codice COM `unsafe` nostro).
-- Barra delle tab: nessun riordino, nessun menu; con molte tab si scorre in
-  orizzontale ma la tab attiva non viene portata in vista.
+- Barra delle tab: nessun menu; trascinando una tab verso il bordo la barra non scorre.
 - Il click centrale chiude una tab solo se lo riceve la tab (non la barra vuota).
 - Il modale non ha navigazione da tastiera tra i pulsanti (i `button` di iced non
   prendono il focus): solo Invio, Esc e il mouse.
