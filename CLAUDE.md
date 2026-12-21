@@ -1286,13 +1286,20 @@ iced non permette.
 - Programma mancante → stato `NotFound` (nessun nuovo tentativo, l'editor funziona);
   crash → `Failed(messaggio)` con "Riavvia" nella barra di stato, che riapre tutti i
   documenti di quel server.
+- **TypeScript 7** non ha `tsserver`, la parte che usa typescript-language-server: con solo quello
+  il server non parte. Si installa quindi `typescript@6`, e la barra di stato propone
+  l'installazione anche se il server c'è ma non trova un TypeScript adatto (`missing_part`).
+  Quello nella nostra cartella è `tsserver.fallbackPath` (`with_tsserver`): vale anche per un
+  server nel `PATH`, e solo se il progetto non ha un TypeScript usabile. Il server LSP nativo di
+  TypeScript 7 (`tsc --lsp`) non è usato.
+- Un server fallito riprova da solo quando le sue impostazioni cambiano (`Manager::try_again`).
 - **Installazione guidata** (`install.rs`, nell'app `lsp.rs`): per i server predefiniti
   (`install::recipe`, per programma: un percorso nella configurazione non ce l'ha) la barra di
   stato dice "non installato: clic per installarlo", e così il comando "LSP: installa il
   server del linguaggio" (`lsp.install`). Anche un proxy di rustup senza il componente
   (`Failed` con "is not installed for the toolchain"/"rustup component add",
-  `component_missing`). La installano i programmi che li distribuiscono, mai un download
-  nostro: `rustup component add rust-analyzer`; `npm install --prefix <dir>` (typescript e
+  `missing_part`). La installano i programmi che li distribuiscono, mai un download
+  nostro: `rustup component add rust-analyzer`; `npm install --prefix <dir>` (typescript@6 e
   typescript-language-server, pyright); `dotnet tool install --tool-path <dir> csharp-ls`.
   `<dir>` = `editor_config::servers_dir()/<programma>` (`data_local_dir()/servers`, non
   osservata da `watch.rs`); `Manager::start` cerca lì dopo il `PATH`
@@ -1626,8 +1633,6 @@ Da fare quando serve (non sono stub nel codice):
   typescript-language-server 6.1 + TypeScript 5 su macOS (test ignorati
   `rust_analyzer_follows_the_configuration` e `typescript_hints_follow_the_configuration`), non
   con pyright (che comunque non dà inlay hint) e csharp-ls.
-  TypeScript 7 non ha `tsserver`: con solo quello typescript-language-server non parte; serve un
-  TypeScript 5 nel progetto o `init_options` con `tsserver.path = ".../typescript/lib/tsserver.js"`.
 - LSP: documenti fuori dalla radice usano comunque il
   server della radice; il popup
   dell'hover non scorre (contenuto lungo tagliato); le diagnostiche dei file non aperti

@@ -77,6 +77,8 @@ pub struct Server {
     settings: SharedSettings,
     /// Given at the start: a change waits for the next one.
     init_options: Option<Value>,
+    /// It could not start, and now it has other settings.
+    try_again: bool,
     pub capabilities: Option<ServerCapabilities>,
     pub encoding: Encoding,
     sync: SyncOptions,
@@ -235,10 +237,14 @@ impl Manager {
             let new = self.settings.get(&server.config.name);
             let new = new.cloned().unwrap_or_default();
             let running = matches!(server.status, Status::Starting | Status::Running);
-            if running && server.init_options != new.init_options {
+            let failed = matches!(server.status, Status::Failed(_));
+            if server.init_options != new.init_options {
                 // Said once.
                 server.init_options.clone_from(&new.init_options);
-                at_start.push(server.config.name.clone());
+                server.try_again |= failed;
+                if running {
+                    at_start.push(server.config.name.clone());
+                }
             }
             let changed = server.settings.write().is_ok_and(|mut old| {
                 let changed = *old != new.settings;
@@ -246,10 +252,21 @@ impl Manager {
                 changed
             });
             if changed {
+                server.try_again |= failed;
                 server.send_settings();
             }
         }
         at_start
+    }
+
+    /// Starts again the servers that had failed with other settings.
+    pub fn try_again(&mut self) -> Vec<Start> {
+        let again = self.servers.iter_mut().filter_map(|s| {
+            let again = std::mem::take(&mut s.try_again);
+            (again && matches!(s.status, Status::Failed(_))).then_some(s.id)
+        });
+        let ids: Vec<ServerId> = again.collect();
+        ids.into_iter().filter_map(|id| self.start(id)).collect()
     }
 
     /// The events of every server, once (for the UI's subscription).
@@ -356,6 +373,7 @@ impl Manager {
             client: None,
             settings: SharedSettings::default(),
             init_options: None,
+            try_again: false,
             capabilities: None,
             encoding: Encoding::default(),
             sync: SyncOptions::from_capabilities(&ServerCapabilities::default()),
@@ -372,7 +390,10 @@ impl Manager {
         let server = self.servers.iter_mut().find(|s| s.id == id)?;
         let name = &server.config.name;
         let settings = self.settings.get(name).cloned().unwrap_or_default();
-        let init_options = settings.initialization(name);
+        let mut init_options = settings.initialization(name);
+        if let Some(base) = &servers_dir {
+            init_options = install::with_tsserver(base, &server.config.command, init_options);
+        }
         // Not the ones of the process before, which may still be asking.
         server.settings = Arc::new(RwLock::new(settings.settings));
         server.init_options = settings.init_options;

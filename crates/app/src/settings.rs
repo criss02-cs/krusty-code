@@ -526,6 +526,50 @@ mod tests {
         });
     }
 
+    /// With the real typescript-language-server and only TypeScript 7 (without
+    /// `tsserver`): it asks for the installation, then uses what is in our folder.
+    #[test]
+    #[ignore = "vuole typescript-language-server, e un typescript con tsserver in KRUSTY_TYPESCRIPT"]
+    #[cfg(unix)]
+    fn our_typescript_replaces_one_without_tsserver() {
+        use crate::code_action::tests::wait;
+        let dir = crate::ui_test::TempDir::new("ts-7");
+        let mut ui = crate::ui_test::Ui::new(editor_core::Workspace::new(&dir.0));
+        let manager = ui.app.lsp.manager_mut().unwrap();
+        manager.set_servers_dir(dir.0.join("server"));
+        let events = &mut ui.app.lsp.take_events().unwrap();
+        ui.app.load_settings();
+        let package = "progetto/node_modules/typescript/package.json";
+        dir.write(
+            package,
+            "{ \"name\": \"typescript\", \"version\": \"7.1.2\" }",
+        );
+        dir.write("progetto/node_modules/typescript/lib/tsc.js", "");
+        let root = dir.0.join("progetto");
+        ui.app.ws.set_root(root);
+        let code = "const v = [1, 2].length;\n";
+        ui.app.ws.open(dir.write("progetto/a.ts", code)).unwrap();
+        ui.send(Message::Fs(Vec::new()));
+        let doc = ui.app.ws.active_id();
+        wait(&mut ui, events, "manca", |app| {
+            app.lsp.status(doc).is_some_and(|s| s.install.is_some())
+        });
+        let text = ui.app.lsp.status(doc).unwrap().text;
+        assert!(text.contains("tsserver"), "{text}");
+
+        // As npm would leave it.
+        let modules = dir.0.join("server/typescript-language-server/node_modules");
+        std::fs::create_dir_all(&modules).unwrap();
+        let typescript = std::env::var("KRUSTY_TYPESCRIPT").unwrap();
+        std::os::unix::fs::symlink(typescript, modules.join("typescript")).unwrap();
+        let command = "typescript-language-server".to_owned();
+        ui.send(Message::Lsp(crate::lsp::Msg::Installed(command, Ok(()))));
+        wait(&mut ui, events, "hint", |app| {
+            let hints = app.inlay_hints.of(doc);
+            hints.iter().any(|h| h.text.contains("number"))
+        });
+    }
+
     /// With the real rust-analyzer: read at the start, and while it runs.
     #[test]
     #[ignore = "vuole rust-analyzer"]

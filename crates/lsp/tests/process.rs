@@ -749,9 +749,15 @@ async fn settings_are_given_at_the_start_and_when_they_change() {
         .notify_raw("test/crash", Value::Null);
     next_closed(&mut events).await;
     manager.closed(id, false, None);
-    let start = manager.restart(id).unwrap();
+    // Stopped on its own: other settings are a reason to try again.
+    assert!(manager.set_settings(new()).is_empty());
+    assert!(manager.try_again().is_empty());
+    let other = settings("b", Some(json!({ "o": 2 })));
+    assert!(manager.set_settings(other).is_empty());
+    let start = manager.try_again().pop().unwrap();
+    assert!(manager.try_again().is_empty());
     let result = start.init.await;
     manager.initialized(start.server, start.process, result);
-    told(&manager, json!([{ "o": 1 }, all("b"), ["b"]])).await;
+    told(&manager, json!([{ "o": 2 }, all("b"), ["b"]])).await;
     manager.shutdown_all().await;
 }

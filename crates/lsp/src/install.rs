@@ -11,6 +11,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use serde_json::{Value, json};
+
 use crate::servers::find_program;
 
 /// How a server is installed.
@@ -29,8 +31,9 @@ const RECIPES: &[(&str, Recipe)] = &[
     ("rust-analyzer", Recipe::Rustup("rust-analyzer")),
     (
         "typescript-language-server",
-        // The server needs the compiler of the project or, without one, its own.
-        Recipe::Npm(&["typescript", "typescript-language-server"]),
+        // The server needs the compiler of the project or, without one, its
+        // own; TypeScript 7 has no `tsserver`, the part it uses.
+        Recipe::Npm(&["typescript@6", "typescript-language-server"]),
     ),
     ("pyright-langserver", Recipe::Npm(&["pyright"])),
     ("csharp-ls", Recipe::DotnetTool("csharp-ls")),
@@ -122,13 +125,44 @@ pub fn find_installed(base: &Path, command: &str) -> Option<PathBuf> {
     find_program(command, Some(bin.to_str()?))
 }
 
-/// The failure of a server started through rustup's proxy without its
-/// component (`'rust-analyzer' is not installed for the toolchain …`): it
-/// is found in the `PATH`, but missing all the same.
-pub fn component_missing(command: &str, failure: &str) -> bool {
-    matches!(recipe(command), Some(Recipe::Rustup(_)))
-        && (failure.contains("is not installed for the toolchain")
-            || failure.contains("rustup component add"))
+/// What a server that is in the `PATH` but could not start is missing, if
+/// installing it helps: rustup's proxy without its component (`'rust-analyzer'
+/// is not installed for the toolchain …`), or no TypeScript with `tsserver`.
+pub fn missing_part(command: &str, failure: &str) -> Option<&'static str> {
+    match recipe(command)? {
+        Recipe::Rustup(_)
+            if failure.contains("is not installed for the toolchain")
+                || failure.contains("rustup component add") =>
+        {
+            Some("rust-analyzer non installato in rustup")
+        }
+        Recipe::Npm(_) if failure.contains("valid TypeScript installation") => {
+            Some("manca un TypeScript con tsserver")
+        }
+        _ => None,
+    }
+}
+
+/// `init_options` of server `command` with, for TypeScript, the `tsserver`
+/// installed by us in `base`: used where the project has none, also by a
+/// server found in the `PATH`. What the user says wins.
+pub fn with_tsserver(base: &Path, command: &str, init_options: Option<Value>) -> Option<Value> {
+    if command != "typescript-language-server" {
+        return init_options;
+    }
+    let tsserver = dir(base, command).join("node_modules/typescript/lib/tsserver.js");
+    if !tsserver.is_file() {
+        return init_options;
+    }
+    let mut options = init_options.unwrap_or_else(|| json!({}));
+    if let Some(options) = options.as_object_mut() {
+        let ours = options.entry("tsserver").or_insert_with(|| json!({}));
+        if let Some(ours) = ours.as_object_mut() {
+            ours.entry("fallbackPath")
+                .or_insert_with(|| json!(tsserver));
+        }
+    }
+    Some(options)
 }
 
 /// Installs server `command` with `recipe`, in `base` if the tool installs
@@ -237,7 +271,7 @@ mod tests {
         assert_eq!(
             ts.command_line(dir),
             format!(
-                "npm install --prefix \"{}\" --no-audit --no-fund --loglevel=error typescript \
+                "npm install --prefix \"{}\" --no-audit --no-fund --loglevel=error typescript@6 \
                  typescript-language-server",
                 dir.display()
             )
@@ -255,16 +289,33 @@ mod tests {
     #[test]
     fn rustup_proxies_without_their_component_are_missing() {
         let failure = "exit code: 1: help: run `rustup component add rust-analyzer` to install it";
-        assert!(component_missing("rust-analyzer", failure));
-        assert!(component_missing(
-            "rust-analyzer",
-            "error: 'rust-analyzer.exe' is not installed for the toolchain 'stable'"
-        ));
-        assert!(!component_missing(
-            "rust-analyzer",
-            "exit code: 101: panicked"
-        ));
-        assert!(!component_missing("csharp-ls", failure));
+        let proxy = "error: 'rust-analyzer.exe' is not installed for the toolchain 'stable'";
+        assert!(missing_part("rust-analyzer", failure).is_some());
+        assert!(missing_part("rust-analyzer", proxy).is_some());
+        assert!(missing_part("rust-analyzer", "exit code: 101: panicked").is_none());
+        assert!(missing_part("csharp-ls", failure).is_none());
+        // The words of typescript-language-server 6.1.
+        let failure = "Could not find a valid TypeScript installation. Please ensure that";
+        assert!(missing_part("typescript-language-server", failure).is_some());
+        assert!(missing_part("rust-analyzer", failure).is_none());
+    }
+
+    #[test]
+    fn our_tsserver_is_the_last_resort() {
+        let tmp = temp("tsserver");
+        let ts = "typescript-language-server";
+        assert_eq!(with_tsserver(&tmp.0, ts, None), None, "not installed");
+        let lib = dir(&tmp.0, ts).join("node_modules/typescript/lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let ours = lib.join("tsserver.js");
+        std::fs::write(&ours, "").unwrap();
+        let options = with_tsserver(&tmp.0, ts, None).unwrap();
+        let path = Path::new(options["tsserver"]["fallbackPath"].as_str().unwrap());
+        assert_eq!(path, ours);
+        // Next to the options of the user, never over them.
+        let user = json!({ "preferences": {}, "tsserver": { "fallbackPath": "x" } });
+        assert_eq!(with_tsserver(&tmp.0, ts, Some(user.clone())), Some(user));
+        assert_eq!(with_tsserver(&tmp.0, "pyright-langserver", None), None);
     }
 
     #[test]

@@ -189,11 +189,10 @@ impl Lsp {
                 (format!("{name} non installato: clic per installarlo"), None)
             }
             Status::NotFound => (format!("{name} non trovato ({command} nel PATH)"), None),
-            Status::Failed(_) if install.is_some() => (
-                format!("{name} non installato in rustup: clic per installarlo"),
-                None,
-            ),
-            Status::Failed(why) => (format!("{name} si è fermato: {why}"), Some(server.id)),
+            Status::Failed(why) => match install::missing_part(command, why) {
+                Some(part) => (format!("{part}: clic per installarlo"), None),
+                None => (format!("{name} si è fermato: {why}"), Some(server.id)),
+            },
             Status::Stopped => (format!("{name}: fermo"), Some(server.id)),
         };
         Some(ServerStatus {
@@ -251,7 +250,7 @@ fn missing(server: &Server) -> bool {
     install::recipe(command).is_some()
         && match &server.status {
             Status::NotFound => true,
-            Status::Failed(why) => install::component_missing(command, why),
+            Status::Failed(why) => install::missing_part(command, why).is_some(),
             _ => false,
         }
 }
@@ -308,7 +307,7 @@ impl App {
             }
             open
         });
-        let mut tasks = Vec::new();
+        let mut tasks: Vec<_> = manager.try_again().into_iter().map(started).collect();
         for id in ws.ids() {
             let Some(doc) = ws.get(id) else { continue };
             let path = doc.buffer().path();

@@ -174,8 +174,8 @@ impl Modal {
             Self::ConfirmInstall { name, line, .. } => (
                 "Installa il server",
                 format!(
-                    "Per completamento, errori e definizioni serve {name}, che non è \
-                     installato. Krusty Code eseguirà:\n\n{line}\n\nServe la rete; può volerci \
+                    "Per completamento, errori e definizioni servono {name} e quello che \
+                     usa. Krusty Code eseguirà:\n\n{line}\n\nServe la rete; può volerci \
                      qualche minuto."
                 ),
                 row![
