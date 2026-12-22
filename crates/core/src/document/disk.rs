@@ -313,4 +313,45 @@ mod tests {
             DiskChange::Unchanged
         );
     }
+
+    #[test]
+    fn editorconfig_says_how_files_are_written() {
+        let dir = std::env::temp_dir().join(format!("editor-eol-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = "root = true\n[*.txt]\nend_of_line = crlf\ncharset = latin1\n\
+                      [*.sh]\nend_of_line = lf\n";
+        std::fs::write(dir.join(".editorconfig"), config).unwrap();
+        let type_in = |doc: &mut Document, text: &str| {
+            doc.execute(PaneId::default(), Command::InsertText(text.into()), &ctx());
+        };
+        let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+        // A new file, and one that is the same in both encodings.
+        std::fs::write(dir.join("ascii.txt"), "x\n").unwrap();
+        for (name, after) in [
+            ("nuovo.txt", &b"\xe0\r\n"[..]),
+            ("ascii.txt", b"\xe0\r\nx\r\n"),
+        ] {
+            let mut doc = Document::open(dir.join(name)).unwrap();
+            assert!(!doc.is_modified());
+            type_in(&mut doc, "à\n");
+            doc.save().unwrap();
+            assert_eq!(read(name), after, "{name}");
+            assert_eq!(
+                doc.check_disk(Instant::now()).unwrap(),
+                DiskChange::Unchanged
+            );
+        }
+        // One that is already something else keeps its encoding.
+        std::fs::write(dir.join("utf8.txt"), "è\n").unwrap();
+        let mut doc = Document::open(dir.join("utf8.txt")).unwrap();
+        doc.save().unwrap();
+        assert_eq!(read("utf8.txt"), "è\r\n".as_bytes());
+        // "Save as": the rules of the new name; undone if it cannot be saved.
+        assert!(doc.save_as(dir.join("manca/x.sh")).is_err());
+        doc.save().unwrap();
+        assert_eq!(read("utf8.txt"), "è\r\n".as_bytes());
+        doc.save_as(dir.join("a.sh")).unwrap();
+        assert_eq!(read("a.sh"), "è\n".as_bytes());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

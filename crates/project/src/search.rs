@@ -99,7 +99,14 @@ fn search_rope(searcher: &Searcher, rope: &Rope, cancel: &AtomicBool) -> Vec<Lin
     for (from, to) in matches {
         let line = rope.char_to_line(from);
         let start = rope.line_to_char(line);
-        let range = (from - start, to - start);
+        // Of a match on several lines, what is on the first.
+        let end = start + rope.line(line).len_chars();
+        let end = if to >= end {
+            end.saturating_sub(1).max(from)
+        } else {
+            to
+        };
+        let range = (from - start, end - start);
         match lines.last_mut() {
             Some(last) if last.line == line => last.ranges.push(range),
             _ => {
@@ -115,11 +122,15 @@ fn search_rope(searcher: &Searcher, rope: &Rope, cancel: &AtomicBool) -> Vec<Lin
     lines
 }
 
-/// The matches in a file that is not Unicode: byte by byte its accents are
-/// not those of the query. `None` for the other files.
-fn search_decoded(searcher: &Searcher, path: &Path, cancel: &AtomicBool) -> Option<Vec<LineMatch>> {
+/// The matches in a file read whole, if its encoding is among those `asked`.
+fn search_decoded(
+    searcher: &Searcher,
+    path: &Path,
+    asked: impl Fn(Encoding) -> bool,
+    cancel: &AtomicBool,
+) -> Option<Vec<LineMatch>> {
     let (text, encoding) = encoding::read(path).ok()?;
-    if encoding != Encoding::Windows1252 {
+    if !asked(encoding) || text.contains('\0') {
         return None;
     }
     let rope = Rope::from_str(&line_ending::normalize(&text));
@@ -154,7 +165,12 @@ pub fn search(
         .crlf(true)
         // The searcher strips only `\r\n` before matching a single line.
         .multi_line(true)
-        .build(searcher.pattern())
+        // It refuses a `\n`: those files are read whole.
+        .build(if searcher.is_multiline() {
+            ""
+        } else {
+            searcher.pattern()
+        })
         .map_err(|e| e.to_string())?;
     let overrides = overrides(root, &query.include, &query.exclude)?;
     let accents = !query.search.text.is_ascii();
@@ -190,6 +206,8 @@ pub fn search(
                 let path = entry.path();
                 let lines = if let Some(rope) = open.get(path) {
                     search_rope(searcher, rope, cancel)
+                } else if searcher.is_multiline() {
+                    search_decoded(searcher, path, |_| true, cancel).unwrap_or_default()
                 } else {
                     let mut lines = Vec::new();
                     let result = grep.search_path(
@@ -213,10 +231,11 @@ pub fn search(
                         unreadable.fetch_add(1, Ordering::Relaxed);
                     }
                     let garbled = lines.iter().any(|l| l.text.contains('\u{fffd}'));
-                    match (accents || garbled).then(|| search_decoded(searcher, path, cancel)) {
-                        Some(Some(decoded)) => decoded,
-                        _ => lines,
-                    }
+                    // Byte by byte its accents are not those of the query.
+                    let asked = |e| e == Encoding::Windows1252;
+                    let decoded =
+                        (accents || garbled).then(|| search_decoded(searcher, path, asked, cancel));
+                    decoded.flatten().unwrap_or(lines)
                 };
                 if lines.is_empty() {
                     return WalkState::Continue;
@@ -368,6 +387,25 @@ mod tests {
         assert_eq!(outcome.unwrap().unreadable, 2);
         // The rest is still found: b.txt and src/c.rs.
         assert_eq!(found.into_inner(), 3);
+    }
+
+    #[test]
+    fn matches_on_several_lines() {
+        let dir = TempDir::new("multiline");
+        dir.file("dos.txt", "a {\r\n}\r\nb {\r\n}\r\n");
+        dir.file("binario.bin", "a {\n}\0");
+        let mut q = query(r"\{\n\}", "", "");
+        q.search.regex = true;
+        assert_eq!(run(&dir, &q, &HashMap::new()), pairs(&[("dos.txt", 2)]));
+        let open = HashMap::from([(dir.0.join("dos.txt"), Rope::from_str("x {\n}"))]);
+        assert_eq!(run(&dir, &q, &open), pairs(&[("dos.txt", 1)]));
+        let s = Searcher::new(q.search).unwrap();
+        let rope = Rope::from_str("a {\n}\nb");
+        let found = search_rope(&s, &rope, &AtomicBool::new(false));
+        assert_eq!(
+            (found[0].text.as_str(), &found[0].ranges[..]),
+            ("a {", &[(2, 3)][..])
+        );
     }
 
     #[test]

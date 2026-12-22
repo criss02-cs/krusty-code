@@ -100,6 +100,7 @@ impl Document {
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let mut doc = Buffer::open(path).map(Self::from_buffer)?;
         doc.settings = Settings::for_file(doc.buffer.path(), doc.rope(), &doc.prefs);
+        doc.adopt_charset();
         Ok(doc)
     }
 
@@ -169,7 +170,25 @@ impl Document {
         self.settings = settings;
     }
 
+    /// The encoding of `.editorconfig`, for a file that does not say its own:
+    /// a new one, or one that is the same in both. The others keep theirs.
+    fn adopt_charset(&mut self) {
+        let Some(charset) = self.settings.charset else {
+            return;
+        };
+        let new = self.buffer.disk_hash().is_none();
+        let same = charset == Encoding::Windows1252 && self.buffer.encoding() == Encoding::Utf8;
+        let ascii = || self.rope().chunks().all(str::is_ascii);
+        let fits = || self.rope().chunks().all(|c| charset.missing(c).is_none());
+        if (new && fits()) || (same && ascii()) {
+            self.buffer.set_encoding(charset);
+        }
+    }
+
     pub fn save(&mut self) -> io::Result<()> {
+        if let Some(line_ending) = self.settings.line_ending {
+            self.buffer.set_line_ending(line_ending);
+        }
         self.buffer.save()?;
         self.mark_saved();
         Ok(())
@@ -177,10 +196,22 @@ impl Document {
 
     /// Saves to `path` and binds the document to it (only if saving worked).
     pub fn save_as(&mut self, path: PathBuf) -> io::Result<()> {
-        self.buffer.save_to(&path)?;
-        self.buffer.set_path(path);
         // Another name, maybe another `.editorconfig` section.
-        self.settings = Settings::for_file(self.buffer.path(), self.rope(), &self.prefs);
+        let settings = Settings::for_file(Some(&path), self.rope(), &self.prefs);
+        let before = (self.settings, self.buffer.line_ending());
+        let encoding = self.buffer.encoding();
+        self.settings = settings;
+        self.adopt_charset();
+        if let Some(line_ending) = settings.line_ending {
+            self.buffer.set_line_ending(line_ending);
+        }
+        if let Err(e) = self.buffer.save_to(&path) {
+            self.settings = before.0;
+            self.buffer.set_line_ending(before.1);
+            self.buffer.set_encoding(encoding);
+            return Err(e);
+        }
+        self.buffer.set_path(path);
         self.mark_saved();
         Ok(())
     }
@@ -520,11 +551,10 @@ impl Document {
     }
 
     /// The searcher for Ctrl+D/Ctrl+Shift+L: the primary's text, exact.
-    /// Multi-line selections are not searchable (matches stay on one line).
     fn occurrence_searcher(&self, v: &View) -> Option<Searcher> {
         let p = v.selection.primary();
         let text = self.rope().slice(p.from()..p.to()).to_string();
-        if text.is_empty() || text.contains('\n') {
+        if text.is_empty() {
             return None;
         }
         Searcher::new(SearchQuery::literal(text)).ok()
@@ -1401,11 +1431,11 @@ mod tests {
         // Exact case: "Città" is left out; the primary stays on the first word.
         assert_eq!(ranges(&t), [Range::new(0, 5), Range::new(14, 19)]);
         assert_eq!(t.doc.selection(PANE).primary(), Range::new(0, 5));
-        // Multi-line selections are not searched.
+        // Also of a selection on several lines.
         let mut t = T::new("a\nb a\nb");
         set_sel(&mut t, vec![Range::new(0, 3)], 0);
         t.run(Command::SelectAllOccurrences);
-        assert_eq!(ranges(&t), [Range::new(0, 3)]);
+        assert_eq!(ranges(&t), [Range::new(0, 3), Range::new(4, 7)]);
     }
 
     #[test]

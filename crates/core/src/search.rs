@@ -1,7 +1,8 @@
 //! Ricerca sul rope, riga per riga (niente `String` dell'intero file).
 //!
-//! Un'occorrenza non attraversa mai un `\n`: la regex è applicata a ogni riga
-//! senza il suo fine riga. Le occorrenze vuote (`^`, `a*`) sono ignorate.
+//! La regex è applicata a ogni riga senza il suo fine riga, quindi
+//! un'occorrenza non attraversa un `\n`, a meno che la query non lo contenga
+//! (`\n` in una regex): solo allora si cerca in una copia di tutto il testo. Le occorrenze vuote (`^`, `a*`) sono ignorate.
 //! Offset restituiti in char, come nel resto del core.
 
 use std::borrow::Cow;
@@ -37,6 +38,8 @@ impl SearchQuery {
 pub struct Searcher {
     query: SearchQuery,
     re: Regex,
+    /// The matches may be on several lines.
+    multiline: bool,
 }
 
 /// Un'occorrenza: offset in char `[from, to)`.
@@ -51,12 +54,25 @@ impl Searcher {
         };
         let re = RegexBuilder::new(&pattern)
             .case_insensitive(!query.case_sensitive)
+            // On a single line it changes nothing.
+            .multi_line(true)
             .build()?;
-        Ok(Self { query, re })
+        let multiline = query.text.contains('\n') || (query.regex && has_newline(&query.text));
+        Ok(Self {
+            query,
+            re,
+            multiline,
+        })
     }
 
     pub fn query(&self) -> &SearchQuery {
         &self.query
+    }
+
+    /// Whether its matches may be on several lines: the whole text is
+    /// copied to look for them.
+    pub fn is_multiline(&self) -> bool {
+        self.multiline
     }
 
     /// An empty query matches nothing.
@@ -84,22 +100,47 @@ impl Searcher {
         out
     }
 
+    /// The matches in a text of several lines, unless `is_cancelled`.
+    fn find_in_text(&self, rope: &Rope, is_cancelled: impl Fn() -> bool) -> Option<Vec<Match>> {
+        let text = rope.to_string();
+        let mut out = Vec::new();
+        let (mut last_byte, mut last_char) = (0, 0);
+        let mut at = 0;
+        while let Some((from, to)) = self.next_in(&text, at) {
+            if out.len() % CANCEL_CHECK_LINES == 0 && is_cancelled() {
+                return None;
+            }
+            last_char += text[last_byte..from].chars().count();
+            let start = last_char;
+            last_char += text[from..to].chars().count();
+            last_byte = to;
+            out.push((start, last_char));
+            at = to;
+        }
+        Some(out)
+    }
+
     /// Calls `f(byte_from, byte_to)` for each match in `line` (no `\n`).
     fn for_each_in_line(&self, line: &str, mut f: impl FnMut(usize, usize)) {
         let mut at = 0;
-        while let Some(m) = self.re.find_at(line, at) {
-            if m.is_empty() || (self.query.whole_word && !is_whole_word(line, m.start(), m.end())) {
-                // Retry one char later: a rejected match may hide a valid one
-                // that overlaps it.
-                match line[m.start()..].chars().next() {
-                    Some(c) => at = m.start() + c.len_utf8(),
-                    None => break,
-                }
-                continue;
-            }
-            f(m.start(), m.end());
-            at = m.end();
+        while let Some((from, to)) = self.next_in(line, at) {
+            f(from, to);
+            at = to;
         }
+    }
+
+    /// The first match in `text` from the byte `at`, in bytes.
+    fn next_in(&self, text: &str, mut at: usize) -> Option<(usize, usize)> {
+        while let Some(m) = self.re.find_at(text, at) {
+            if !m.is_empty() && !(self.query.whole_word && !is_whole_word(text, m.start(), m.end()))
+            {
+                return Some((m.start(), m.end()));
+            }
+            // Retry one char later: a rejected match may hide a valid one
+            // that overlaps it.
+            at = m.start() + text[m.start()..].chars().next()?.len_utf8();
+        }
+        None
     }
 
     /// Matches on `line` (a line index), with char offsets in the document.
@@ -120,10 +161,11 @@ impl Searcher {
         });
     }
 
-    /// Matches on the given lines (e.g. the visible ones).
+    /// Matches on the given lines (e.g. the visible ones); not for a query on
+    /// several lines ([`Self::is_multiline`]), which finds none.
     pub fn find_in_lines(&self, rope: &Rope, lines: LineRange<usize>) -> Vec<Match> {
         let mut out = Vec::new();
-        if self.is_empty() {
+        if self.is_empty() || self.multiline {
             return out;
         }
         for line in lines.start..lines.end.min(rope.len_lines()) {
@@ -138,6 +180,9 @@ impl Searcher {
         let mut out = Vec::new();
         if self.is_empty() {
             return Some(out);
+        }
+        if self.multiline {
+            return self.find_in_text(rope, is_cancelled);
         }
         for line in 0..rope.len_lines() {
             if line % CANCEL_CHECK_LINES == 0 && is_cancelled() {
@@ -155,6 +200,16 @@ impl Searcher {
             return None;
         }
         let pos = pos.min(rope.len_chars());
+        if self.multiline {
+            let all = self.find_in_text(rope, || false)?;
+            let after = all.partition_point(|m| m.0 < pos);
+            let found = if forward {
+                all.get(after).or(all.first())
+            } else {
+                all[..after].last().or(all.last())
+            };
+            return found.copied();
+        }
         let n = rope.len_lines();
         let start_line = rope.char_to_line(pos);
         let mut buf = Vec::new();
@@ -190,7 +245,7 @@ impl Searcher {
         }
         let mut out = String::new();
         if let Some(caps) = self.re.captures_at(line, from) {
-            caps.expand(replacement, &mut out);
+            caps.expand(&unescape(replacement), &mut out);
         }
         out
     }
@@ -204,6 +259,14 @@ impl Searcher {
         replacement: &str,
     ) -> Vec<(usize, usize, String)> {
         let mut edits = Vec::with_capacity(matches.len());
+        if self.multiline {
+            let text = rope.to_string();
+            for &(from, to) in matches {
+                let byte = rope.char_to_byte(from);
+                edits.push((from, to, self.replacement_for(&text, byte, replacement)));
+            }
+            return edits;
+        }
         let mut cached: Option<(usize, Cow<str>)> = None;
         for &(from, to) in matches {
             let line = rope.char_to_line(from);
@@ -228,11 +291,49 @@ impl Searcher {
         if from >= to || to > rope.len_chars() {
             return false;
         }
+        if self.multiline {
+            let all = self.find_in_text(rope, || false).unwrap_or_default();
+            return all.binary_search(&(from, to)).is_ok();
+        }
         let line = rope.char_to_line(from);
         let mut buf = Vec::new();
         self.line_matches(rope, line, &mut buf);
         buf.contains(&(from, to))
     }
+}
+
+/// Whether the regex names the end of a line (`\n`, not `\\n`).
+fn has_newline(pattern: &str) -> bool {
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.next() == Some('n') {
+            return true;
+        }
+    }
+    false
+}
+
+/// `\n`, `\t` and `\\` in what replaces a regex.
+fn unescape(text: &str) -> Cow<'_, str> {
+    if !text.contains('\\') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (c, chars.clone().next()) {
+            ('\\', Some(next @ ('n' | 't' | '\\'))) => {
+                chars.next();
+                out.push(match next {
+                    'n' => '\n',
+                    't' => '\t',
+                    c => c,
+                });
+            }
+            _ => out.push(c),
+        }
+    }
+    Cow::Owned(out)
 }
 
 /// Line `line` without its trailing `\n`; borrowed when it sits in one chunk.
@@ -389,5 +490,35 @@ mod tests {
             assert_eq!(rope.slice(from..to).to_string(), "😀 lorem");
         }
         assert_eq!(s.find_all(&rope, || true), None);
+    }
+
+    #[test]
+    fn matches_on_several_lines() {
+        let rope = Rope::from_str("à {\n}\nb {\n}\nfine\n");
+        let regex = |text: &str| SearchQuery {
+            text: text.into(),
+            regex: true,
+            ..SearchQuery::default()
+        };
+        let s = Searcher::new(regex(r"(\w) \{\n\}")).unwrap();
+        assert!(s.is_multiline());
+        let all = s.find_all(&rope, || false).unwrap();
+        assert_eq!(all, [(0, 5), (6, 11)]);
+        assert_eq!(s.find_all(&rope, || true), None);
+        assert_eq!(s.find_next(&rope, 1, true), Some((6, 11)));
+        assert_eq!(s.find_next(&rope, 7, true), Some((0, 5)));
+        assert_eq!(s.find_next(&rope, 6, false), Some((0, 5)));
+        assert_eq!(s.find_next(&rope, 0, false), Some((6, 11)));
+        assert!(s.is_match(&rope, 6, 11) && !s.is_match(&rope, 6, 10));
+        assert_eq!(
+            s.replace_all_edits(&rope, r"$1;\n\\n")[1],
+            (6, 11, "b;\n\\n".into())
+        );
+        // `^` and `$` are those of the lines, as in the other searches.
+        let s = Searcher::new(regex(r"^\}\n^b")).unwrap();
+        assert_eq!(s.find_all(&rope, || false).unwrap(), [(4, 7)]);
+        assert!(!Searcher::new(regex(r"a\\n")).unwrap().is_multiline());
+        let s = Searcher::new(SearchQuery::literal("}\nfine")).unwrap();
+        assert_eq!(s.find_next(&rope, 0, true), Some((10, 16)));
     }
 }

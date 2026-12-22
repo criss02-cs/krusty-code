@@ -70,6 +70,9 @@ impl Document {
         if c == '>' && self.editing.tags != Tags::None && self.editing.auto_close {
             return self.close_tags(v, now);
         }
+        if c == '/' && self.editing.tags != Tags::None && self.editing.auto_close {
+            return self.end_tags(v, now);
+        }
         let is_quote = self.editing.quotes.contains(c);
         let close = closing(c).or(is_quote.then_some(c));
         if close.is_none() && opening(c).is_none() {
@@ -155,6 +158,27 @@ impl Document {
                     edit.back = close.chars().count();
                     edit.text.push_str(&close);
                 }
+            }
+            Some(edit)
+        });
+    }
+
+    /// A typed `/`: after a `<`, also the rest of the closing tag.
+    fn end_tags(&mut self, v: &mut View, now: Instant) {
+        if v.selection.ranges().iter().any(|r| !r.is_empty()) {
+            self.history.break_group();
+        }
+        let tags = self.editing.tags;
+        self.edit_at(v, EditKind::Insert, now, |rope, _, r| {
+            let mut edit = Insertion::plain(r, "/".to_owned());
+            let start = r.head.checked_sub(1);
+            let start = start.filter(|&p| r.is_empty() && rope.get_char(p) == Some('<'));
+            // Before a name or a `>` the rest is already there.
+            let free = rope
+                .get_char(r.head)
+                .is_none_or(|c| !is_jsx_name(c) && c != '>');
+            if let Some(name) = start.filter(|_| free).and_then(|p| unclosed(rope, p, tags)) {
+                edit.text = format!("/{name}>");
             }
             Some(edit)
         });
@@ -432,6 +456,47 @@ fn jsx_scan(text: &str) -> Option<Inside> {
         (_, 0) => Inside::Tag,
         _ => Inside::Braces,
     })
+}
+
+/// The name of the innermost tag still open at `pos`.
+fn unclosed(rope: &Rope, pos: usize, tags: Tags) -> Option<String> {
+    let mut closed: Vec<String> = Vec::new();
+    let mut chars = rope.chars_at(pos);
+    let mut comment = false;
+    for back in 1..=pos.min(MAX_BRACKET_SCAN) {
+        let c = chars.prev()?;
+        let at = pos - back;
+        if comment {
+            comment = !(c == '<' && rope.chars_at(at).take(4).eq("<!--".chars()));
+            continue;
+        }
+        if c != '>' {
+            continue;
+        }
+        let mut before = rope.chars_at(at);
+        before.reverse();
+        if tags == Tags::Html && before.clone().take(2).eq("--".chars()) {
+            comment = true;
+            continue;
+        }
+        let name: String = before
+            .by_ref()
+            .take(MAX_TAG)
+            .take_while(|c| is_jsx_name(*c))
+            .collect();
+        let start = at.saturating_sub(name.chars().count() + 2);
+        if rope.chars_at(start).take(2).eq("</".chars()) {
+            closed.push(name.chars().rev().collect());
+        } else if let Some(name) = open_tag(rope, at, tags) {
+            match closed.last() {
+                None => return Some(name),
+                // Another one was left open (`<p>`, `<li>`).
+                Some(last) if *last != name => {}
+                Some(_) => drop(closed.pop()),
+            }
+        }
+    }
+    None
 }
 
 /// [`open_tag`] in HTML.

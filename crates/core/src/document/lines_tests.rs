@@ -245,6 +245,32 @@ fn tags_are_closed_and_indented() {
     jsx("= <T,|", ">", "= <T,>|");
     jsx("a <b && c|", ">", "a <b && c>|");
     jsx("a <|", ">", "a <>|</>");
+    // `</` closes the innermost one still open.
+    html("<div><p>uno</p><|", "/", "<div><p>uno</p></div>|");
+    html(
+        "<ul><li>uno<li>due</ul><|",
+        "/",
+        "<ul><li>uno<li>due</ul></|",
+    );
+    html(
+        "<ul><li>uno<br><|\n</ul>",
+        "/",
+        "<ul><li>uno<br></li>|\n</ul>",
+    );
+    html("<div><!-- <b> --><|", "/", "<div><!-- <b> --></div>|");
+    html("<b><|b>", "/", "<b></|b>");
+    html("<|", "/", "</|");
+    jsx(
+        "<Foo.Bar a={() => 1}><|",
+        "/",
+        "<Foo.Bar a={() => 1}></Foo.Bar>|",
+    );
+    jsx("<><A /><|", "/", "<><A /></>|");
+    jsx(
+        "const a = x as Array<string>; b <|",
+        "/",
+        "const a = x as Array<string>; b </|",
+    );
     jsx("<A f={() =|}", ">", "<A f={() =>|}");
     jsx("<A f={x =>|}", "\n", "<A f={x =>\n|}");
     jsx("<br|", ">", "<br>|");

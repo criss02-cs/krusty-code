@@ -7,7 +7,9 @@ use std::path::Path;
 use ropey::Rope;
 
 use crate::editorconfig;
+use crate::encoding::Encoding;
 use crate::grapheme::TAB_WIDTH;
+use crate::line_ending::LineEnding;
 
 /// Lines looked at: enough to decide, cheap on huge files.
 const MAX_LINES: usize = 10_000;
@@ -52,6 +54,10 @@ pub struct Settings {
     /// From `.editorconfig`, for the server's formatting.
     pub trim_trailing_whitespace: Option<bool>,
     pub insert_final_newline: Option<bool>,
+    /// From `.editorconfig`: how the file is written from the next save.
+    pub line_ending: Option<LineEnding>,
+    /// From `.editorconfig`, for the files that do not say theirs.
+    pub charset: Option<Encoding>,
 }
 
 impl Default for Settings {
@@ -61,6 +67,8 @@ impl Default for Settings {
             tab_width: TAB_WIDTH as u32,
             trim_trailing_whitespace: None,
             insert_final_newline: None,
+            line_ending: None,
+            charset: None,
         }
     }
 }
@@ -159,6 +167,20 @@ impl Settings {
             tab_width,
             trim_trailing_whitespace: flag("trim_trailing_whitespace"),
             insert_final_newline: flag("insert_final_newline"),
+            line_ending: match props.get("end_of_line").map(String::as_str) {
+                Some("lf") => Some(LineEnding::Lf),
+                Some("crlf") => Some(LineEnding::CrLf),
+                // `cr`: no line would end.
+                _ => None,
+            },
+            charset: match props.get("charset").map(String::as_str) {
+                // A BOM is text: it is neither added nor removed.
+                Some("utf-8" | "utf-8-bom") => Some(Encoding::Utf8),
+                Some("utf-16le") => Some(Encoding::Utf16Le),
+                Some("utf-16be") => Some(Encoding::Utf16Be),
+                Some("latin1") => Some(Encoding::Windows1252),
+                _ => None,
+            },
         }
     }
 }
