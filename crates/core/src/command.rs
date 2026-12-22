@@ -76,6 +76,10 @@ pub enum Command {
     IndentLines,
     OutdentLines,
     ToggleComment,
+    /// Comments the lines, also those that already are.
+    AddComment,
+    /// Uncomments the lines that are commented.
+    RemoveComment,
     MoveLines {
         down: bool,
     },

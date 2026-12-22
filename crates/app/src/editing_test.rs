@@ -183,3 +183,23 @@ fn jsx_tags_are_closed_among_code() {
     ui.type_text(" // <b>");
     assert_eq!(text(&ui).lines().last(), Some("y = '<b>' // <b>"));
 }
+
+#[test]
+fn lines_are_commented_with_ctrl_k() {
+    let (_dir, _path, mut ui) = open("commenti", "a = 1\nb = 2\n");
+    let chord = |ui: &mut Ui, c: &str| {
+        ui.chord("k", MOD);
+        ui.chord(c, MOD);
+    };
+    ui.chord("a", MOD);
+    chord(&mut ui, "c");
+    assert_eq!(text(&ui), "# a = 1\n# b = 2\n");
+    chord(&mut ui, "u");
+    assert_eq!(text(&ui), "a = 1\nb = 2\n");
+    // Nothing left to remove.
+    chord(&mut ui, "u");
+    assert_eq!(text(&ui), "a = 1\nb = 2\n");
+    // Alone they do not comment.
+    ui.chord("u", MOD);
+    assert_eq!(text(&ui), "a = 1\nb = 2\n");
+}

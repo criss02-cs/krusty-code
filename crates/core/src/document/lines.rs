@@ -201,9 +201,10 @@ impl Document {
         self.commit(v, &txn, selection, now);
     }
 
-    /// Comments the lines, or uncomments them if they all are. Nothing in a
+    /// Comments the lines (`add`) or uncomments those that are; `None`:
+    /// uncomments them if they all are, otherwise comments. Nothing in a
     /// language without comments.
-    pub(super) fn toggle_comment(&mut self, v: &mut View, now: Instant) {
+    pub(super) fn comment(&mut self, v: &mut View, add: Option<bool>, now: Instant) {
         let Some((open, close)) = self.editing.comment else {
             return;
         };
@@ -220,7 +221,7 @@ impl Document {
             };
             let all: Vec<_> = (first..=last).map(content).collect();
             let some_text = all.iter().any(|(_, _, body)| !body.is_empty());
-            let lines: Vec<_> = all
+            let mut lines: Vec<_> = all
                 .into_iter()
                 .filter(|(_, _, body)| !some_text || !body.is_empty())
                 .collect();
@@ -228,7 +229,13 @@ impl Document {
                 body.strip_prefix(open)
                     .is_some_and(|rest| rest.ends_with(close))
             };
-            let remove = lines.iter().all(|(_, _, body)| commented(body));
+            let remove = match add {
+                Some(add) => !add,
+                None => lines.iter().all(|(_, _, body)| commented(body)),
+            };
+            if remove {
+                lines.retain(|(_, _, body)| commented(body));
+            }
             let column = lines.iter().map(|(_, i, _)| *i).min().unwrap_or(0);
             for (start, indent, body) in lines {
                 let text = start + indent;

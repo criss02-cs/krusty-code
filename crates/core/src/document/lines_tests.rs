@@ -324,6 +324,19 @@ fn comments_toggle() {
 }
 
 #[test]
+fn comments_are_added_and_removed() {
+    use Command::{AddComment as Add, RemoveComment as Remove};
+    check("  a|", Add, "  // a|");
+    // Already commented: once more, as in VS Code.
+    check("// a|", Add, "// // a|");
+    check("// // a|", Remove, "// a|");
+    // Only the commented ones; the others stay.
+    check("<// a\nb\n\n  //c>", Remove, "<a\nb\n\n  c>");
+    check("a|", Remove, "a|");
+    check("|", Remove, "|");
+}
+
+#[test]
 fn lines_move() {
     let mv = |down| Command::MoveLines { down };
     check("a|\nb\nc", mv(true), "b\na|\nc");

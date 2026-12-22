@@ -71,6 +71,8 @@ pub enum Cmd {
     IndentLines,
     OutdentLines,
     ToggleComment,
+    AddComment,
+    RemoveComment,
     MoveLinesUp,
     MoveLinesDown,
     DuplicateLinesUp,
@@ -577,6 +579,18 @@ pub static COMMANDS: &[Info] = &[
         "edit.toggle_comment",
         "Commenta o decommenta le righe",
         &["mod+/", "mod+shift+7"],
+    ),
+    editor(
+        Cmd::AddComment,
+        "edit.add_comment",
+        "Commenta le righe",
+        &["mod+k mod+c"],
+    ),
+    editor(
+        Cmd::RemoveComment,
+        "edit.remove_comment",
+        "Decommenta le righe",
+        &["mod+k mod+u"],
     ),
     editor(
         Cmd::MoveLinesUp,

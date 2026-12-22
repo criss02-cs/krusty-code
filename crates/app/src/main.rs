@@ -1193,11 +1193,15 @@ impl App {
             Cmd::SelectAll => self.edit(Action::Edit(Command::SelectAll)),
             Cmd::IndentLines => self.edit(Action::Edit(Command::IndentLines)),
             Cmd::OutdentLines => self.edit(Action::Edit(Command::OutdentLines)),
-            Cmd::ToggleComment => {
+            Cmd::ToggleComment | Cmd::AddComment | Cmd::RemoveComment => {
                 if self.doc().editing().comment.is_none() {
                     self.notice = Some("Nessun commento noto per questo linguaggio".to_owned());
                 }
-                self.edit(Action::Edit(Command::ToggleComment))
+                self.edit(Action::Edit(match cmd {
+                    Cmd::AddComment => Command::AddComment,
+                    Cmd::RemoveComment => Command::RemoveComment,
+                    _ => Command::ToggleComment,
+                }))
             }
             Cmd::MoveLinesUp | Cmd::MoveLinesDown => self.edit(Action::Edit(Command::MoveLines {
                 down: cmd == Cmd::MoveLinesDown,
@@ -1405,7 +1409,10 @@ impl App {
     /// In a page with scripts and styles, the comments, quotes and tags of
     /// `command` are those of the language where the primary cursor is.
     fn edit_in_language(&mut self, command: &Command) {
-        let comment = matches!(command, Command::ToggleComment);
+        let comment = matches!(
+            command,
+            Command::ToggleComment | Command::AddComment | Command::RemoveComment
+        );
         if !comment && !matches!(command, Command::InsertText(_) | Command::InsertNewline) {
             return;
         }
