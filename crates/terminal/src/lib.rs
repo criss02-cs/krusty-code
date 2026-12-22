@@ -48,7 +48,8 @@ const BACKLOG: usize = 16;
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
-    /// `None`: the shell of the system, as a login shell.
+    /// `None`: the shell of the system, as a login shell; on Windows see
+    /// [`default_shell`].
     pub shell: Option<String>,
     pub args: Vec<String>,
     pub cwd: Option<PathBuf>,
@@ -531,8 +532,29 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> io::Result<()> {
     thread::Builder::new().name(name.into()).spawn(f).map(drop)
 }
 
+/// On Windows PowerShell: the new one if installed, otherwise the one of the
+/// system. `None`: what the system says (`SHELL`, `ComSpec`).
+pub fn default_shell() -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let in_path = std::env::split_paths(&path).map(|dir| dir.join("pwsh.exe"));
+    let known = |var, rest| std::env::var_os(var).map(|dir| PathBuf::from(dir).join(rest));
+    in_path
+        .chain(known("ProgramFiles", "PowerShell/7/pwsh.exe"))
+        .chain(known(
+            "SystemRoot",
+            "System32/WindowsPowerShell/v1.0/powershell.exe",
+        ))
+        // The one of the Store is a link that only starting it follows.
+        .find(|p| p.is_absolute() && p.symlink_metadata().is_ok())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
 fn command(options: &Options) -> CommandBuilder {
-    let mut command = match &options.shell {
+    let shell = options.shell.clone().or_else(default_shell);
+    let mut command = match &shell {
         Some(shell) => {
             let mut command = CommandBuilder::new(shell);
             command.args(&options.args);
@@ -804,6 +826,35 @@ mod tests {
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+
+    #[test]
+    fn powershell_is_the_default() {
+        let shell = default_shell().unwrap().to_ascii_lowercase();
+        assert!(shell.ends_with("pwsh.exe") || shell.ends_with("powershell.exe"));
+        let size = Size {
+            cols: 80,
+            rows: 20,
+            cell: (8, 16),
+        };
+        let t = Terminal::spawn(Options::default(), size, |_| {}).unwrap();
+        t.input("'ver' + $PSVersionTable.PSVersion.Major + 'x'\r");
+        let start = Instant::now();
+        while !t.frame().text().lines().any(|l| {
+            let version = l
+                .trim()
+                .strip_prefix("ver")
+                .and_then(|l| l.strip_suffix('x'));
+            version.is_some_and(|v| v.parse::<u32>().is_ok())
+        }) {
+            assert!(start.elapsed().as_secs() < 40, "{}", t.frame().text());
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Its start (and the profile) may run something for a moment.
+        while t.running() {
+            assert!(start.elapsed().as_secs() < 40);
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
 
     #[test]
     fn links_search_and_running_programs() {

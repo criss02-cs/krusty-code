@@ -80,7 +80,8 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # ignored = "dim"
 
 [terminal]
-# La shell (di default quella di sistema) e i suoi argomenti.
+# La shell e i suoi argomenti. Di default PowerShell su Windows ("cmd" per il prompt
+# dei comandi), altrove quella di sistema.
 # shell = "/bin/zsh"
 # args = ["-l"]
 # Righe conservate sopra lo schermo.

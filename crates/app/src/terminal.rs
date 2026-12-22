@@ -668,7 +668,8 @@ impl App {
         }
         let shell = match &self.settings.config.terminal.shell {
             Some(shell) => Some(shell.clone()),
-            None => std::env::var(if cfg!(windows) { "ComSpec" } else { "SHELL" }).ok(),
+            None => editor_terminal::default_shell()
+                .or_else(|| std::env::var(if cfg!(windows) { "ComSpec" } else { "SHELL" }).ok()),
         };
         shell
             .as_deref()

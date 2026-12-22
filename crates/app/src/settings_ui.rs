@@ -145,7 +145,10 @@ impl Key {
             Self::FixOnSave => "Le correzioni di cui il server è sicuro",
             Self::ImportsOnSave => "In ordine e senza quelli non usati, se il server lo sa fare",
             Self::Ignored => "Quelli di .gitignore, nell'albero dei file",
-            Self::Shell => "Programma del terminale; vuoto: quella di sistema",
+            Self::Shell if cfg!(windows) => {
+                "Per i terminali nuovi: cmd, powershell, pwsh o il percorso di un programma"
+            }
+            Self::Shell => "Per i terminali nuovi; vuoto: quella di sistema",
             Self::Scrollback => "Righe del terminale che si possono rileggere",
             Self::ConfirmClose => "Se nel terminale c'è un programma in esecuzione",
             Self::LogLevel => "Quanto scrive l'editor nel suo log",
@@ -160,6 +163,7 @@ impl Key {
             Self::FontSize => "13.5",
             Self::LineHeight => "automatica",
             Self::TabSize => "4",
+            Self::Shell if cfg!(windows) => "PowerShell",
             Self::Shell => "di sistema",
             Self::Scrollback => "10000",
             _ => return None,

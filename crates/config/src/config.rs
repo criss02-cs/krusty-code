@@ -155,7 +155,7 @@ pub enum Ignored {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Terminal {
-    /// None: the shell of the system.
+    /// None: the shell of the system (PowerShell on Windows).
     pub shell: Option<String>,
     pub args: Vec<String>,
     #[serde(deserialize_with = "scrollback")]
