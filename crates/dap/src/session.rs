@@ -58,6 +58,9 @@ pub struct Launch {
     pub env: BTreeMap<String, String>,
     /// To a program already running, instead of starting one.
     pub attach: bool,
+    /// For who shows the session: the page to open once the site answers
+    /// (see [`crate::dotnet::page`]).
+    pub browser: Option<String>,
     /// Other arguments, as in the `launch.json` of VS Code.
     pub options: Map<String, Value>,
 }
@@ -75,6 +78,7 @@ impl Launch {
             cwd,
             env: BTreeMap::new(),
             attach: false,
+            browser: None,
             options: Map::new(),
         }
     }

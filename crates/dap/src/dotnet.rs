@@ -55,6 +55,9 @@ fn is_program(project: &str) -> bool {
 pub struct Profile {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// The page to open once the site answers (`launchUrl`, empty for the
+    /// first one); `None`: do not open the browser.
+    pub browser: Option<String>,
 }
 
 /// The first profile that starts the project itself, as `dotnet run` does.
@@ -88,9 +91,30 @@ fn parse(settings: &Value) -> Profile {
         Some((name.clone(), value.to_owned()))
     }));
     Profile {
+        browser: (chosen["launchBrowser"] == true)
+            .then(|| chosen["launchUrl"].as_str().unwrap_or_default().to_owned()),
         args: split(chosen["commandLineArgs"].as_str().unwrap_or_default()),
         env,
     }
+}
+
+/// The page to open, if `line` is the one where ASP.NET says its address.
+pub fn page(line: &str, launch_url: &str) -> Option<String> {
+    let is_web = |url: &str| url.starts_with("http://") || url.starts_with("https://");
+    let (_, address) = line.split_once("Now listening on: ")?;
+    let address = address.trim().trim_end_matches('/');
+    if !is_web(address) {
+        return None;
+    }
+    if is_web(launch_url) {
+        return Some(launch_url.to_owned());
+    }
+    // Every address of this computer: not one a browser can go to.
+    let mut address = address.to_owned();
+    for any in ["//0.0.0.0", "//[::]", "//*", "//+"] {
+        address = address.replacen(any, "//localhost", 1);
+    }
+    Some(format!("{address}/{}", launch_url.trim_start_matches('/')))
 }
 
 /// The words of a command line; quotes keep the spaces.
@@ -171,6 +195,33 @@ mod tests {
                 ("ASPNETCORE_URLS", "http://localhost:5123"),
             ]
         );
+        assert_eq!(profile.browser, None);
         assert_eq!(parse(&json!({})), Profile::default());
+        let browser = |mut profile: Value| {
+            profile["commandName"] = "Project".into();
+            parse(&json!({ "profiles": { "a": profile } })).browser
+        };
+        let page = json!({ "launchBrowser": true, "launchUrl": "swagger" });
+        assert_eq!(browser(page).as_deref(), Some("swagger"));
+        assert_eq!(
+            browser(json!({ "launchBrowser": true })).as_deref(),
+            Some("")
+        );
+        assert_eq!(browser(json!({ "launchUrl": "swagger" })), None);
+    }
+
+    #[test]
+    fn the_page_is_at_the_address_of_the_site() {
+        let line = "      Now listening on: http://localhost:5123";
+        let at = |line, url| page(line, url).unwrap_or_default();
+        assert_eq!(at(line, ""), "http://localhost:5123/");
+        assert_eq!(at(line, "/swagger"), "http://localhost:5123/swagger");
+        assert_eq!(at(line, "https://altro.test/a"), "https://altro.test/a");
+        assert_eq!(
+            at("Now listening on: https://[::]:80", "x"),
+            "https://localhost:80/x"
+        );
+        assert_eq!(page("Now listening on: file:///c:/a.exe", ""), None);
+        assert_eq!(page("Application started.", ""), None);
     }
 }

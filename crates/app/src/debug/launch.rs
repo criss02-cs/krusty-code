@@ -180,6 +180,7 @@ impl App {
             }
         };
         let (name, kind) = (launch.name.clone(), launch.adapter.kind);
+        let browser = launch.browser.clone();
         let builds = launch.build.is_some();
         let breakpoints = &self.debug.breakpoints;
         let options = Options {
@@ -210,7 +211,9 @@ impl App {
         } else {
             State::Starting
         };
-        self.debug.running = Some(Running::new(session, id, name, state, kind));
+        let mut running = Running::new(session, id, name, state, kind);
+        running.browser = browser;
+        self.debug.running = Some(running);
         self.debug.console.clear();
         // Of the attempt before this one.
         self.notice.take_if(|n| n.starts_with(NOTICE));
@@ -261,6 +264,7 @@ impl App {
                 let profile = dotnet::profile(project);
                 launch.args = profile.args;
                 launch.env = profile.env;
+                launch.browser = profile.browser;
                 Ok(launch)
             }
             Choice::File => {

@@ -499,7 +499,7 @@ fn id_of(pane: PaneId) -> iced::widget::Id {
 }
 
 /// Opens an address with the program of the system.
-fn open_external(url: &str) -> std::io::Result<()> {
+pub(crate) fn open_external(url: &str) -> std::io::Result<()> {
     use std::process::Command;
     let mut command = if cfg!(target_os = "macos") {
         let mut c = Command::new("open");

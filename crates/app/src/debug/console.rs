@@ -44,6 +44,14 @@ impl Console {
         &self.lines
     }
 
+    /// The last lines that are complete, at least those with a piece of
+    /// `text`, just added.
+    pub fn completed(&self, text: &str) -> impl Iterator<Item = &str> {
+        let end = self.lines.len() - usize::from(self.unfinished && !self.lines.is_empty());
+        let start = end.saturating_sub(text.matches('\n').count());
+        self.lines[start..end].iter().map(|l| l.text.as_str())
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }
@@ -109,7 +117,9 @@ mod tests {
     fn pieces_become_lines() {
         let mut console = Console::default();
         console.push(Source::Stdout, "uno\r\ndu");
+        assert!(console.completed("uno\r\ndu").eq(["uno"]));
         console.push(Source::Stdout, "e\n\n");
+        assert!(console.completed("e\n\n").eq(["due", ""]));
         console.push(Source::Stdout, "a met\u{e0}");
         console.push(Source::Stderr, "\x1b[1;31merrore\x1b[0m\tqui\n");
         assert_eq!(

@@ -17,6 +17,7 @@ use editor_core::grapheme::line_text;
 use editor_core::movement::word_at;
 use editor_core::{AppliedTxn, Command, DocId, Document, Rope};
 use editor_dap::adapters::Kind;
+use editor_dap::dotnet;
 use editor_dap::types::{Evaluated, Frame, Scope, Variable};
 use editor_dap::{Event, Session, Step, Stop};
 use iced::Task;
@@ -51,6 +52,9 @@ pub struct Debug {
     turn: u64,
     console: Console,
     input: String,
+    /// In the tests no browser opens.
+    #[cfg(test)]
+    opened: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +76,8 @@ struct Running {
     /// The line of that frame, if it is in a file.
     at: Option<(DocId, usize)>,
     kind: Kind,
+    /// The page to open when the site says its address.
+    browser: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +130,7 @@ impl Running {
             frame: 0,
             at: None,
             kind,
+            browser: None,
         }
     }
 
@@ -400,7 +407,18 @@ impl App {
             return Task::none();
         };
         match event {
-            Event::Output(output, text) => debug.console.push(output.into(), &text),
+            Event::Output(output, text) => {
+                debug.console.push(output.into(), &text);
+                let page = running.browser.as_deref().and_then(|url| {
+                    let mut lines = debug.console.completed(&text);
+                    lines.find_map(|line| dotnet::page(line, url))
+                });
+                if let Some(page) = page {
+                    // Once: a site may listen at more than one address.
+                    running.browser = None;
+                    self.open_page(&page);
+                }
+            }
             Event::Starting => running.state = State::Starting,
             Event::Running => {
                 running.state = State::Running;
@@ -422,6 +440,18 @@ impl App {
             Event::Ended(end) => return self.debug_ended(end),
         }
         Task::none()
+    }
+
+    #[cfg(not(test))]
+    fn open_page(&mut self, page: &str) {
+        if let Err(e) = crate::preview::open_external(page) {
+            self.notice = Some(format!("{NOTICE}browser non aperto: {e}"));
+        }
+    }
+
+    #[cfg(test)]
+    fn open_page(&mut self, page: &str) {
+        self.debug.opened.push(page.to_owned());
     }
 
     fn debug_ended(&mut self, end: Result<Option<i64>, String>) -> Task<Message> {
@@ -1163,6 +1193,7 @@ fn main() {
         drop(port);
         let settings = format!(
             r#"{{ "profiles": {{ "http": {{ "commandName": "Project",
+                "launchBrowser": true, "launchUrl": "swagger",
                 "applicationUrl": "http://{address}",
                 "environmentVariables": {{ "ASPNETCORE_ENVIRONMENT": "Development" }} }} }} }}"#
         );
@@ -1180,6 +1211,7 @@ fn main() {
         wait_long(&mut ui, |app| {
             app.debug.console.text().contains("Now listening") || app.debug.running.is_none()
         });
+        assert_eq!(ui.app.debug.opened, [format!("http://{address}/swagger")]);
         let request = std::thread::spawn(move || {
             let mut stream = std::net::TcpStream::connect(address).unwrap();
             let get = format!("GET / HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
