@@ -445,6 +445,7 @@ impl App {
                 .filter(|_| !blank)
                 .map(|id| self.breadcrumb(pane, id)),
             bar,
+            self.conflict_bar(pane),
             // The rounded corners stay free.
             container(row![
                 stack![
@@ -510,6 +511,7 @@ impl App {
             .occurrences(self.occurrences_in(pane))
             .breakpoints(self.breakpoint_marks(id))
             .stopped(self.execution_line(id))
+            .conflicts(self.conflicts_of(id))
             .tokens(self.semantic.of(id))
             .inline_messages(self.settings.config.editor.inline_diagnostics)
             .changes(self.git.changes(id, doc))

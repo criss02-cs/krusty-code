@@ -1,30 +1,38 @@
-//! Cambio di branch: l'elenco nell'omnibar (un click sul branch nella
+//! Branch: eliminare, rinominare e cambiare. Per il cambio, l'elenco nell'omnibar (un click sul branch nella
 //! barra del titolo, o "Git: cambia branch"), poi `git switch` in un thread.
 //! I file cambiati sul disco arrivano dal watcher: le tab si ricaricano, e
 //! un documento con modifiche non salvate va in conflitto come sempre.
 
-use editor_git::{Branches, Switch};
+use editor_git::{Branches, Head, Switch};
 use iced::Task;
 
-use super::{Msg, Op, background};
+use super::{Choice, Msg, Op, background};
 use crate::modal::Modal;
 use crate::omnibar::{Item, Target};
 use crate::{App, Message};
 
+/// What the list of the branches is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Switch,
+    Delete,
+}
+
 impl App {
     /// Reads the branches; the list opens when they arrive.
-    pub(crate) fn open_branches(&mut self) -> Task<Message> {
+    pub(crate) fn open_branches(&mut self, purpose: Purpose) -> Task<Message> {
         let Some(root) = self.ws.root().map(ToOwned::to_owned) else {
             return self.no_folder();
         };
         background(
             move || Branches::read(&root),
-            |result| Msg::Branches(result.map(Box::new)),
+            move |result| Msg::Branches(purpose, result.map(Box::new)),
         )
     }
 
     pub(super) fn branches_read(
         &mut self,
+        purpose: Purpose,
         result: Option<Box<Result<Option<Branches>, String>>>,
     ) -> Task<Message> {
         let branches = match result.map(|r| *r) {
@@ -42,6 +50,9 @@ impl App {
             }
             None => return Task::none(),
         };
+        if purpose == Purpose::Delete {
+            return self.open_branches_to_delete(branches);
+        }
         let current = branches.current.clone();
         let mut items = Vec::new();
         // The current one first: choosing it does nothing.
@@ -69,6 +80,72 @@ impl App {
             });
         }
         self.open_branch_list(items)
+    }
+
+    /// Not the one in use: git would refuse.
+    fn open_branches_to_delete(&mut self, branches: Branches) -> Task<Message> {
+        let mut local = branches.local;
+        local.retain(|name| Some(name) != branches.current.as_ref());
+        if local.is_empty() {
+            self.notice = Some("Non ci sono altri branch locali da eliminare".to_owned());
+            return Task::none();
+        }
+        let items = local.into_iter().map(|name| Item {
+            title: name.clone(),
+            detail: String::new(),
+            target: Target::Git(Box::new(Choice::DeleteBranch(name))),
+        });
+        self.open_locations("Branch locale da eliminare…".to_owned(), items.collect())
+    }
+
+    /// The name of the branch in use, to be changed.
+    pub(crate) fn start_branch_rename(&mut self) -> Task<Message> {
+        let head = self.git.snapshot.as_ref().and_then(|s| s.head.as_ref());
+        let Some(Head::Branch(name)) = head else {
+            self.notice = Some("Nessun branch in uso da rinominare".to_owned());
+            return Task::none();
+        };
+        let name = name.clone();
+        self.open_branch_name(name)
+    }
+
+    pub(super) fn rename_branch(&mut self, from: String, to: String) -> Task<Message> {
+        self.git_task(
+            Op::Branch,
+            move |root, path| {
+                editor_git::rename_branch(root, &from, &to, path)?;
+                Ok(format!("Branch «{from}» rinominato in «{to}»"))
+            },
+            |result| Msg::Done(Op::Branch, result),
+        )
+    }
+
+    /// Without `force`, a refusal of git becomes a question.
+    pub(crate) fn delete_branch(&mut self, name: String, force: bool) -> Task<Message> {
+        let branch = name.clone();
+        self.git_task(
+            Op::Branch,
+            move |root, path| {
+                let id = editor_git::delete_branch(root, &name, force, path)?;
+                Ok(format!("Branch «{name}» eliminato (era a {id})"))
+            },
+            move |result| Msg::BranchDeleted(branch.clone(), force, result),
+        )
+    }
+
+    pub(super) fn branch_deleted(
+        &mut self,
+        name: String,
+        force: bool,
+        result: Option<Result<String, String>>,
+    ) {
+        match result {
+            Some(Err(details)) if !force => {
+                self.git.busy = None;
+                self.show_modal(Modal::ForceDeleteBranch { name, details });
+            }
+            result => self.git_done(Op::Branch, result),
+        }
     }
 
     /// Another branch: first a question, if there are documents not saved.

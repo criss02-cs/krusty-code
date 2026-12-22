@@ -110,6 +110,10 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # Angular sotto il suo .ts e quelli di Blazor sotto il .razor.
 # nest = true
 
+[git]
+# Ogni quanti minuti controllare da solo il remoto (fetch); 0: solo quando lo si chiede.
+# fetch_every = 0
+
 [terminal]
 # La shell e i suoi argomenti. Di default PowerShell su Windows ("cmd" per il prompt
 # dei comandi), altrove quella di sistema.

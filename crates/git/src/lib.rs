@@ -25,13 +25,13 @@ use gix::status::tree_index::TrackRenames;
 use gix::status::{Item, UntrackedFiles};
 
 pub use blame::{Blame, Origin};
-pub use branch::{Branches, Switch, switch};
+pub use branch::{Branches, Switch, delete_branch, rename_branch, switch};
 pub use commit::{CommitFile, CommitFiles};
 pub use diff::{Hunk, Kind, Revert, hunks, revert};
 pub use index::{part, stage, stage_all, stage_hunks, unstage, unstage_all};
 pub use log::{Commit, Graph, Log, MAX_AWAY, RefKind};
-pub use remote::{Committed, commit, discard, fetch, pull, push};
-pub use stash::{Stash, stash, stashes, unstash};
+pub use remote::{Committed, commit, discard, fetch, fetch_quietly, pull, push};
+pub use stash::{Stash, drop_stash, stash, stash_files, stashes, unstash};
 
 /// Larger files have no reference text (and so no marks).
 const MAX_BASE: usize = 16 * 1024 * 1024;
@@ -80,6 +80,8 @@ pub struct Snapshot {
     unstaged: Vec<(PathBuf, Status)>,
     /// The commits to push and to pull (None: no remote branch to follow).
     pub away: Option<(usize, usize)>,
+    /// There is one to fetch from.
+    pub has_remote: bool,
     /// How many times changes were put aside (`git stash`).
     pub stashes: usize,
     /// The last commit, with its message (None: no commits yet).
@@ -105,6 +107,7 @@ impl Snapshot {
         let mut out = Self {
             head: head(&repo),
             away: log::away(&repo),
+            has_remote: !repo.remote_names().is_empty(),
             stashes: stash_count(&repo),
             last: last(&repo),
             ..Self::default()

@@ -93,6 +93,36 @@ pub fn switch(folder: &Path, to: &Switch, path: Option<&OsStr>) -> Result<(), St
     crate::remote::ok("git switch", crate::remote::run(folder, &args, path)?).map(drop)
 }
 
+/// Deletes a local branch and gives the id of its last commit, to be able to
+/// go back to it. Without `force` git refuses if its commits would be lost.
+pub fn delete_branch(
+    folder: &Path,
+    name: &str,
+    force: bool,
+    path: Option<&OsStr>,
+) -> Result<String, String> {
+    let _turn = crate::remote::turn();
+    let run = |args: &[&str]| crate::remote::run(folder, args, path);
+    let full = format!("refs/heads/{name}");
+    let id = run(&["rev-parse", "--short", "--verify", &full])?;
+    let id = crate::remote::ok("git rev-parse", id)?;
+    let how = if force { "-D" } else { "-d" };
+    crate::remote::ok("git branch", run(&["branch", how, "--", name])?)?;
+    Ok(id.trim().to_owned())
+}
+
+/// Only here: on the remote it keeps its name.
+pub fn rename_branch(
+    folder: &Path,
+    from: &str,
+    to: &str,
+    path: Option<&OsStr>,
+) -> Result<(), String> {
+    let _turn = crate::remote::turn();
+    let args = ["branch", "-m", "--", from, to];
+    crate::remote::ok("git branch", crate::remote::run(folder, &args, path)?).map(drop)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -156,6 +186,24 @@ mod tests {
         let err = switch(&dir, &Switch::To("inesistente".into()), None).unwrap_err();
         assert!(!err.is_empty());
         assert!(switch(&dir, &Switch::New("-x".into()), None).is_err());
+
+        // On `lontano`: a branch with a commit of its own is not lost by chance.
+        switch(&dir, &Switch::To("nuovo".into()), None).unwrap();
+        fs::write(dir.join("a.txt"), "due\n").unwrap();
+        git(&dir, &["commit", "-q", "-am", "secondo"]);
+        rename_branch(&dir, "nuovo", "rinominato", None).unwrap();
+        assert_eq!(current(&dir).as_deref(), Some("rinominato"));
+        assert!(rename_branch(&dir, "rinominato", "main", None).is_err());
+        assert!(delete_branch(&dir, "rinominato", true, None).is_err());
+        switch(&dir, &Switch::To("main".into()), None).unwrap();
+        assert!(delete_branch(&dir, "rinominato", false, None).is_err());
+        let id = delete_branch(&dir, "rinominato", true, None).unwrap();
+        git(&dir, &["cat-file", "-e", &id]);
+        delete_branch(&dir, "altro", false, None).unwrap();
+        let b = Branches::read(&dir).unwrap().unwrap();
+        let mut local = b.local.clone();
+        local.sort();
+        assert_eq!(local, ["lontano", "main"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

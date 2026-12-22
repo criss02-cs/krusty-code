@@ -44,6 +44,16 @@ pub enum Modal {
         to: editor_git::Switch,
         details: String,
     },
+    /// Git refused to delete this branch, in its words: it may have commits
+    /// of its own.
+    ForceDeleteBranch {
+        name: String,
+        details: String,
+    },
+    /// "Delete these changes put aside?"
+    ConfirmDropStash {
+        stash: editor_git::Stash,
+    },
     /// The file changed on disk and here: "Reload" (undoable) or "Keep mine".
     DiskConflict {
         id: editor_core::DocId,
@@ -108,6 +118,8 @@ impl Modal {
             | Self::ConfirmDiscard { .. }
             | Self::SwitchUnsaved { .. }
             | Self::SwitchBlocked { .. }
+            | Self::ForceDeleteBranch { .. }
+            | Self::ConfirmDropStash { .. }
             | Self::DiskConflict { .. }
             | Self::Restore { .. }
             | Self::ConfirmReplace { .. }
@@ -317,6 +329,34 @@ impl Modal {
                     space::horizontal(),
                     action("Annulla", Choice::Dismiss, Kind::Secondary),
                     action("Metti da parte e cambia", Choice::Save, Kind::Primary),
+                ]
+                .spacing(2.0 * GRID)
+                .into(),
+            ),
+            Self::ForceDeleteBranch { name, details } => (
+                "Branch non eliminato",
+                format!(
+                    "{details}\n\nEliminando comunque «{name}», i commit che ha solo lui non \
+                     si vedranno più."
+                ),
+                row![
+                    space::horizontal(),
+                    action("Annulla", Choice::Dismiss, Kind::Secondary),
+                    action("Elimina comunque", Choice::Save, Kind::Danger),
+                ]
+                .spacing(2.0 * GRID)
+                .into(),
+            ),
+            Self::ConfirmDropStash { stash } => (
+                "Elimina le modifiche da parte",
+                format!(
+                    "Eliminare «{}», del {}, senza riprenderle? Non si può annullare.",
+                    stash.message, stash.date
+                ),
+                row![
+                    space::horizontal(),
+                    action("Annulla", Choice::Dismiss, Kind::Secondary),
+                    action("Elimina", Choice::Save, Kind::Danger),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),

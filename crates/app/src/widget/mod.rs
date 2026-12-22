@@ -39,6 +39,8 @@ use iced::{
 use crate::commands::Cmd;
 use crate::diagnostics::{Diagnostic, Severity};
 use crate::frame_times::FrameTimes;
+use editor_core::conflict::Conflict;
+
 use crate::keymap::{self, Action, Keymap};
 use crate::lightbulb::Bulb;
 use crate::occurrences::Shown;
@@ -180,6 +182,8 @@ pub struct EditorView<'a, Message> {
     breakpoints: Option<Vec<(usize, bool)>>,
     /// The line the program is stopped at; false: it is a caller's.
     stopped: Option<(usize, bool)>,
+    /// The two versions git left in the text, in order.
+    conflicts: &'a [Conflict],
     /// Lines changed since the last commit, in order.
     changes: Vec<Change>,
     font: Option<&'a Font>,
@@ -245,6 +249,11 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn breakpoints(mut self, breakpoints: Option<Vec<(usize, bool)>>) -> Self {
         self.breakpoints = breakpoints;
+        self
+    }
+
+    pub fn conflicts(mut self, conflicts: &'a [Conflict]) -> Self {
+        self.conflicts = conflicts;
         self
     }
 
@@ -339,6 +348,7 @@ pub fn editor_view<'a, Message>(
         bulb: None,
         breakpoints: None,
         stopped: None,
+        conflicts: &[],
         changes: Vec::new(),
         font: None,
         keymap: None,
@@ -1741,6 +1751,34 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 ..bounds
             };
             renderer.fill_quad(quad(bounds), color(tint).scale_alpha(0.2));
+        }
+
+        if !self.conflicts.is_empty() {
+            for line in visible.iter() {
+                let at = self.conflicts.partition_point(|c| c.lines.end <= line);
+                let Some(c) = self.conflicts.get(at).filter(|c| c.lines.contains(&line)) else {
+                    continue;
+                };
+                let (first, second) = (self.theme.diagnostics.info, self.theme.git.added);
+                // The markers are the titles of the two versions.
+                let (tint, alpha) = if line == c.lines.start {
+                    (first, 0.3)
+                } else if c.first.contains(&line) {
+                    (first, 0.12)
+                } else if line + 1 == c.lines.end {
+                    (second, 0.3)
+                } else if c.second.contains(&line) {
+                    (second, 0.12)
+                } else {
+                    continue;
+                };
+                let bounds = Rectangle {
+                    y: line_y(line),
+                    height: style.line_height,
+                    ..bounds
+                };
+                renderer.fill_quad(quad(bounds), color(tint).scale_alpha(alpha));
+            }
         }
 
         // The labels of the inlay hints: a patch says they are not text.

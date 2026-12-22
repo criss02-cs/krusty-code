@@ -1117,7 +1117,9 @@ impl App {
                 self.clear_breakpoints();
                 Task::none()
             }
-            Cmd::SwitchBranch => self.open_branches(),
+            Cmd::SwitchBranch => self.open_branches(git::Purpose::Switch),
+            Cmd::DeleteBranch => self.open_branches(git::Purpose::Delete),
+            Cmd::RenameBranch => self.start_branch_rename(),
             Cmd::GitCommit => self.git_command(git::Op::Commit),
             Cmd::GitPush => self.git_command(git::Op::Push),
             Cmd::GitPull => self.git_command(git::Op::Pull),
@@ -1125,6 +1127,10 @@ impl App {
             Cmd::GitStash => self.git_command(git::Op::Stash),
             Cmd::GitAmend => self.amend_command(),
             Cmd::GitUnstash => self.open_stashes(),
+            Cmd::ConflictNext => self.step_conflict(true),
+            Cmd::ConflictKeepFirst => self.keep_side(editor_core::conflict::Keep::First),
+            Cmd::ConflictKeepSecond => self.keep_side(editor_core::conflict::Keep::Second),
+            Cmd::ConflictKeepBoth => self.keep_side(editor_core::conflict::Keep::Both),
             Cmd::GitStageLines => self.stage_lines(),
             Cmd::GitLineCommit => self.open_line_commit(),
             Cmd::MarkdownPreview => self.toggle_preview(),
@@ -1856,6 +1862,18 @@ impl App {
         if let Modal::SwitchBlocked { to, .. } = modal {
             return match choice {
                 Choice::Save => self.switch_now(to, true),
+                _ => Task::none(),
+            };
+        }
+        if let Modal::ForceDeleteBranch { name, .. } = modal {
+            return match choice {
+                Choice::Save => self.delete_branch(name, true),
+                _ => Task::none(),
+            };
+        }
+        if let Modal::ConfirmDropStash { stash } = modal {
+            return match choice {
+                Choice::Save => self.drop_stash(stash),
                 _ => Task::none(),
             };
         }

@@ -38,6 +38,7 @@ pub enum Key {
     FormatOnSave,
     Ignored,
     Nest,
+    FetchEvery,
     Shell,
     Scrollback,
     ConfirmClose,
@@ -46,7 +47,7 @@ pub enum Key {
 }
 
 impl Key {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 25] = [
         Self::FontFamily,
         Self::FontSize,
         Self::LineHeight,
@@ -66,6 +67,7 @@ impl Key {
         Self::ImportsOnSave,
         Self::Ignored,
         Self::Nest,
+        Self::FetchEvery,
         Self::Shell,
         Self::Scrollback,
         Self::ConfirmClose,
@@ -95,6 +97,7 @@ impl Key {
             Self::ImportsOnSave => ("editor", "organize_imports_on_save"),
             Self::Ignored => ("files", "ignored"),
             Self::Nest => ("files", "nest"),
+            Self::FetchEvery => ("git", "fetch_every"),
             Self::Shell => ("terminal", "shell"),
             Self::Scrollback => ("terminal", "scrollback"),
             Self::ConfirmClose => ("terminal", "confirm_close"),
@@ -124,6 +127,7 @@ impl Key {
             Self::ImportsOnSave => "Import al salvataggio",
             Self::Ignored => "File ignorati",
             Self::Nest => "File raggruppati",
+            Self::FetchEvery => "Controllo del remoto",
             Self::Shell => "Shell",
             Self::Scrollback => "Cronologia",
             Self::ConfirmClose => "Conferma di chiusura",
@@ -155,6 +159,7 @@ impl Key {
             Self::ImportsOnSave => "In ordine e senza quelli non usati, se il server lo sa fare",
             Self::Ignored => "Quelli di .gitignore, nell'albero dei file",
             Self::Nest => "package-lock.json sotto package.json, i file di un componente insieme",
+            Self::FetchEvery => "Ogni quanti minuti fare un fetch da solo",
             Self::Shell if cfg!(windows) => {
                 "Per i terminali nuovi: cmd, powershell, pwsh o il percorso di un programma"
             }
@@ -260,6 +265,13 @@ impl Key {
                     config.files.ignored == Ignored::Hide,
                 ),
             ],
+            Self::FetchEvery => [("Mai", 0), ("5", 5), ("15", 15), ("60", 60)]
+                .into_iter()
+                .map(|(words, every)| {
+                    let current = config.git.fetch_every == every;
+                    (words, Some(i64::from(every).into()), current)
+                })
+                .collect(),
             Self::LogLevel => [
                 ("Niente", "off", LogLevel::Off),
                 ("Errori", "error", LogLevel::Error),
@@ -276,7 +288,7 @@ impl Key {
 }
 
 /// The sections, in order.
-const SECTIONS: [(&str, &[Key]); 5] = [
+const SECTIONS: [(&str, &[Key]); 6] = [
     (
         "Aspetto",
         &[
@@ -305,6 +317,7 @@ const SECTIONS: [(&str, &[Key]); 5] = [
         ],
     ),
     ("File", &[Key::Ignored, Key::Nest]),
+    ("Git", &[Key::FetchEvery]),
     (
         "Terminale",
         &[Key::Shell, Key::Scrollback, Key::ConfirmClose],

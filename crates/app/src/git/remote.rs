@@ -6,11 +6,11 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use editor_core::DocId;
-use editor_git::Stash;
+use editor_git::{CommitFiles, Stash, Status};
 use iced::widget::{Id, column, container, row};
 use iced::{Alignment, Element, Length, Task};
 
-use super::{Git, Msg, background};
+use super::{Choice, Git, Msg, background};
 use crate::file_tree::{self, Mode};
 use crate::modal::Modal;
 use crate::omnibar::{Item, Target};
@@ -29,7 +29,10 @@ pub enum Op {
     Fetch,
     Stash,
     Unstash,
+    DropStash,
     Switch,
+    /// Renamed or deleted.
+    Branch,
 }
 
 impl Op {
@@ -39,7 +42,8 @@ impl Op {
             Op::Push => "Push in corso…",
             Op::Pull => "Pull in corso…",
             Op::Fetch => "Controllo…",
-            Op::Stash | Op::Unstash => "Stash in corso…",
+            Op::Stash | Op::Unstash | Op::DropStash => "Stash in corso…",
+            Op::Branch => "Branch…",
             Op::Switch => "Cambio…",
         }
     }
@@ -52,6 +56,8 @@ impl Op {
             Op::Fetch => "Remoto non raggiunto",
             Op::Stash => "Modifiche non messe da parte",
             Op::Unstash => "Modifiche non riprese",
+            Op::DropStash => "Modifiche non eliminate",
+            Op::Branch => "Branch non modificato",
             Op::Switch => "Impossibile cambiare branch",
         }
     }
@@ -151,7 +157,7 @@ impl Git {
             let words = ui::small(format!("Da parte: {stashes}"));
             let press = idle.then_some(Msg::Stashes);
             let pill = ui::pill(words, PillTone::Normal, press, theme);
-            let words = "Riprendi le modifiche messe da parte";
+            let words = "Le modifiche messe da parte: guardarle, riprenderle";
             ui::tip(pill, words, iced::widget::tooltip::Position::Bottom, theme)
         });
         let published = self.amend.is_some()
@@ -260,7 +266,7 @@ impl App {
                 Op::Stash => editor_git::stash(root, if amend { "" } else { &message }, path)
                     .map(|()| "Modifiche messe da parte".to_owned()),
                 // Not without saying which.
-                Op::Unstash | Op::Switch => Ok(String::new()),
+                Op::Unstash | Op::DropStash | Op::Switch | Op::Branch => Ok(String::new()),
             },
             move |result| Msg::Done(op, result),
         )
@@ -326,12 +332,86 @@ impl App {
         let items = stashes.into_iter().map(|stash| Item {
             title: stash.message.clone(),
             detail: stash.date.clone(),
-            target: Target::Stash(stash),
+            target: Target::Git(Box::new(Choice::ShowStash(stash))),
         });
-        self.open_locations("Modifiche da riprendere…".to_owned(), items.collect())
+        self.open_locations("Modifiche messe da parte…".to_owned(), items.collect())
     }
 
-    pub(crate) fn unstash(&mut self, stash: Stash) -> Task<Message> {
+    pub(super) fn show_stash(&mut self, stash: Stash) -> Task<Message> {
+        let Some(root) = self.ws.root().map(ToOwned::to_owned) else {
+            return Task::none();
+        };
+        let read = stash.clone();
+        background(
+            move || editor_git::stash_files(&root, &read),
+            move |files| Msg::StashFiles(stash.clone(), files),
+        )
+    }
+
+    /// What can be done with it, and its files: each opens its comparison.
+    pub(super) fn stash_read(
+        &mut self,
+        stash: Stash,
+        files: Option<Result<CommitFiles, String>>,
+    ) -> Task<Message> {
+        let files = match files {
+            Some(Ok(files)) => files,
+            Some(Err(details)) => {
+                self.show_modal(Modal::Error {
+                    title: "Impossibile leggere le modifiche messe da parte".to_owned(),
+                    details,
+                });
+                return Task::none();
+            }
+            None => return Task::none(),
+        };
+        let item = |title: &str, detail: &str, choice| Item {
+            title: title.to_owned(),
+            detail: detail.to_owned(),
+            target: Target::Git(Box::new(choice)),
+        };
+        let mut items = vec![
+            item(
+                "Riprendi le modifiche",
+                "tornano nei file",
+                Choice::Unstash(stash.clone()),
+            ),
+            item(
+                "Elimina senza riprenderle",
+                "",
+                Choice::DropStash(stash.clone()),
+            ),
+        ];
+        let root = self.ws.root().unwrap_or(Path::new(""));
+        if let Some(commit) = stash.commit() {
+            for (index, file) in files.files.into_iter().enumerate() {
+                let shown = file.path.strip_prefix(root).unwrap_or(&file.path);
+                let shown = shown.to_string_lossy().replace('\\', "/");
+                let what = match file.status {
+                    Status::New | Status::Untracked => "nuovo",
+                    Status::Deleted => "eliminato",
+                    Status::Modified | Status::Conflict => "modificato",
+                };
+                let parent = files.parent;
+                let choice = Choice::StashFile((commit, index), parent, file);
+                items.push(item(&shown, what, choice));
+            }
+        }
+        self.open_locations(format!("{}: guarda o riprendi…", stash.message), items)
+    }
+
+    pub(crate) fn drop_stash(&mut self, stash: Stash) -> Task<Message> {
+        self.git_task(
+            Op::DropStash,
+            move |root, path| {
+                editor_git::drop_stash(root, &stash, path)
+                    .map(|()| "Modifiche da parte eliminate".to_owned())
+            },
+            |result| Msg::Done(Op::DropStash, result),
+        )
+    }
+
+    pub(super) fn unstash(&mut self, stash: Stash) -> Task<Message> {
         self.git_task(
             Op::Unstash,
             move |root, path| {
@@ -390,7 +470,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::process::Command;
 
     use editor_core::Workspace;
@@ -399,7 +479,7 @@ mod tests {
     use crate::commands::Cmd;
     use crate::ui_test::{TempDir, Ui};
 
-    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    pub fn git(dir: &std::path::Path, args: &[&str]) -> String {
         let out = Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -411,7 +491,7 @@ mod tests {
     }
 
     /// A repository with its own configuration, not the user's.
-    fn repo(dir: &std::path::Path) {
+    pub fn repo(dir: &std::path::Path) {
         git(dir, &["init", "-q", "-b", "main"]);
         for (key, value) in [
             ("user.name", "t"),
@@ -533,10 +613,25 @@ mod tests {
         ui.click_on("Da parte: 1");
         ui.wait("elenco", |app| app.omnibar.is_some());
         ui.shot("stashes");
-        ui.key(
-            iced::keyboard::key::Named::Enter,
-            iced::keyboard::Modifiers::empty(),
-        );
+        let enter = |ui: &mut Ui| {
+            ui.key(
+                iced::keyboard::key::Named::Enter,
+                iced::keyboard::Modifiers::empty(),
+            );
+        };
+        // Its files, each with its comparison.
+        enter(&mut ui);
+        ui.wait("contenuto", |app| app.omnibar.is_some());
+        ui.shot("stash");
+        ui.type_text("a.txt");
+        enter(&mut ui);
+        ui.wait("confronto", |app| app.git.compared_hunks().len() == 1);
+        ui.shot("stash-file");
+        ui.click_on("Da parte: 1");
+        ui.wait("elenco", |app| app.omnibar.is_some());
+        enter(&mut ui);
+        ui.wait("contenuto", |app| app.omnibar.is_some());
+        enter(&mut ui);
         ui.wait("riprese", |app| {
             app.notice.as_deref() == Some("Modifiche riprese")
         });
@@ -545,5 +640,22 @@ mod tests {
         ui.wait("niente", |app| {
             app.notice.as_deref() == Some("Non ci sono modifiche messe da parte")
         });
+
+        // Put aside again, and forgotten.
+        ui.send(run(Cmd::GitStash));
+        ui.wait("da parte", |app| app.git.busy.is_none());
+        ui.send(run(Cmd::GitUnstash));
+        ui.wait("elenco", |app| app.omnibar.is_some());
+        enter(&mut ui);
+        ui.wait("contenuto", |app| app.omnibar.is_some());
+        ui.type_text("elimina");
+        enter(&mut ui);
+        assert!(matches!(ui.app.modal, Some(Modal::ConfirmDropStash { .. })));
+        enter(&mut ui);
+        ui.wait("eliminate", |app| {
+            app.notice.as_deref() == Some("Modifiche da parte eliminate")
+        });
+        assert_eq!(git(&root, &["stash", "list"]), "");
+        assert_eq!(git(&root, &["status", "--porcelain"]), "");
     }
 }

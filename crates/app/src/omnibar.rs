@@ -98,8 +98,8 @@ pub enum Target {
     Theme(String),
     /// None: the current one.
     Branch(Option<editor_git::Switch>),
-    /// Changes put aside, to take back.
-    Stash(editor_git::Stash),
+    /// Changes put aside, branches to rename or delete.
+    Git(Box<crate::git::Choice>),
     /// Something to debug.
     Debug(crate::debug::Choice),
 }
@@ -162,8 +162,16 @@ struct Fixed {
     items: Vec<Item>,
     /// For the themes: the one in use before (Esc goes back to it).
     previous_theme: Option<String>,
-    /// For the branches: a name that is not in the list makes a new one.
-    new_branch: bool,
+    typed: Typed,
+}
+
+/// What a name that is not in the list does.
+enum Typed {
+    Nothing,
+    /// It makes a new branch.
+    NewBranch,
+    /// It is the new name of this branch.
+    Rename(String),
 }
 
 pub struct Omnibar {
@@ -416,17 +424,34 @@ impl Omnibar {
         });
         let mut rows = best_first(rows.collect());
         let name = self.query.trim();
-        if fixed.new_branch && !name.is_empty() && !fixed.items.iter().any(|i| i.title == name) {
-            rows.push(Row {
-                heading: None,
-                mark: Mark::None,
-                title: format!("Crea il branch «{name}»"),
-                hits: Vec::new(),
-                detail: "dal commit attuale".to_owned(),
-                keys: String::new(),
-                target: Target::Branch(Some(editor_git::Switch::New(name.to_owned()))),
-            });
+        if name.is_empty() || fixed.items.iter().any(|i| i.title == name) {
+            return rows;
         }
+        let (title, detail, target) = match &fixed.typed {
+            Typed::NewBranch => (
+                format!("Crea il branch «{name}»"),
+                "dal commit attuale",
+                Target::Branch(Some(editor_git::Switch::New(name.to_owned()))),
+            ),
+            Typed::Rename(from) if from != name => (
+                format!("Rinomina «{from}» in «{name}»"),
+                "sul remoto resta com'è",
+                Target::Git(Box::new(crate::git::Choice::RenameBranch {
+                    from: from.clone(),
+                    to: name.to_owned(),
+                })),
+            ),
+            Typed::Rename(_) | Typed::Nothing => return rows,
+        };
+        rows.push(Row {
+            heading: None,
+            mark: Mark::None,
+            title,
+            hits: Vec::new(),
+            detail: detail.to_owned(),
+            keys: String::new(),
+            target,
+        });
         rows
     }
 
@@ -596,7 +621,9 @@ impl Omnibar {
     }
 
     fn is_branches(&self) -> bool {
-        self.fixed.as_ref().is_some_and(|f| f.new_branch)
+        self.fixed
+            .as_ref()
+            .is_some_and(|f| !matches!(f.typed, Typed::Nothing))
     }
 
     #[cfg(test)]
@@ -695,7 +722,7 @@ impl App {
             placeholder: "Tema…".to_owned(),
             items: items.collect(),
             previous_theme: Some(current),
-            new_branch: false,
+            typed: Typed::Nothing,
         };
         self.open_list(fixed, selected.unwrap_or(0))
     }
@@ -706,7 +733,7 @@ impl App {
             placeholder: title,
             items,
             previous_theme: None,
-            new_branch: false,
+            typed: Typed::Nothing,
         };
         self.open_list(fixed, 0)
     }
@@ -717,11 +744,26 @@ impl App {
             placeholder: "Branch… (un nome nuovo lo crea)".to_owned(),
             items,
             previous_theme: None,
-            new_branch: true,
+            typed: Typed::NewBranch,
         };
         // The current one is first: the next is where one goes.
         let selected = usize::from(fixed.items.len() > 1);
         self.open_list(fixed, selected)
+    }
+
+    /// A new name for `branch`, starting from the one it has.
+    pub(crate) fn open_branch_name(&mut self, branch: String) -> Task<Message> {
+        let fixed = Fixed {
+            placeholder: format!("Nuovo nome per «{branch}»…"),
+            items: Vec::new(),
+            previous_theme: None,
+            typed: Typed::Rename(branch.clone()),
+        };
+        let task = self.open_list(fixed, 0);
+        if let Some(bar) = &mut self.omnibar {
+            bar.query = branch;
+        }
+        task
     }
 
     fn open_list(&mut self, fixed: Fixed, selected: usize) -> Task<Message> {
@@ -953,9 +995,9 @@ impl App {
             let switch = to.map_or_else(Task::none, |to| self.switch_branch(to));
             return Task::batch([close, focus, switch]);
         }
-        if let Target::Stash(stash) = target {
+        if let Target::Git(choice) = target {
             let focus = self.give_focus_back();
-            return Task::batch([close, focus, self.unstash(stash)]);
+            return Task::batch([close, focus, self.git_choice(*choice)]);
         }
         if let Target::Debug(choice) = target {
             let focus = self.give_focus_back();
@@ -976,7 +1018,7 @@ impl App {
             Target::Cmd(_)
             | Target::Theme(_)
             | Target::Branch(_)
-            | Target::Stash(_)
+            | Target::Git(_)
             | Target::Debug(_) => Task::none(),
         };
         // The new pane was born with the tab of the old one.

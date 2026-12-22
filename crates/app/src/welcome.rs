@@ -81,6 +81,7 @@ impl App {
             self.welcome.over = None;
             return iced::widget::operation::focus(crate::widget::EDITOR_ID);
         }
+        self.git.compare = None;
         self.welcome.over = Some((pane, self.ws.active_id()));
         Task::none()
     }
@@ -107,6 +108,10 @@ impl App {
     /// Over the editor of `pane`: the page, the hints of an empty pane, or
     /// nothing. Always a child of the pane's stack.
     pub(crate) fn welcome_view(&self, pane: PaneId) -> Element<'_, Message> {
+        // A file of a commit can be compared with nothing open.
+        if self.comparing(pane).is_some() {
+            return space().into();
+        }
         let content = if self.welcome_shown(pane) {
             self.welcome_page()
         } else if self.is_blank(pane) {

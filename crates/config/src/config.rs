@@ -26,6 +26,7 @@ pub struct Config {
     pub files: Files,
     pub terminal: Terminal,
     pub log: Log,
+    pub git: Git,
     /// Command id → shortcuts, replacing the command's defaults.
     pub keys: BTreeMap<String, Bindings>,
 }
@@ -42,6 +43,7 @@ impl Default for Config {
             files: Files::default(),
             terminal: Terminal::default(),
             log: Log::default(),
+            git: Git::default(),
             keys: BTreeMap::new(),
         }
     }
@@ -182,6 +184,13 @@ impl Default for Files {
             nest: true,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Git {
+    /// Minutes between a `git fetch` and the next; 0: only when asked.
+    pub fetch_every: u32,
 }
 
 /// How the file tree shows files ignored by `.gitignore`.

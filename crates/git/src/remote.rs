@@ -89,6 +89,19 @@ pub fn fetch(folder: &Path, path: Option<&OsStr>) -> Result<(), String> {
     ok("git fetch", run(folder, &["fetch"], path)?).map(drop)
 }
 
+/// The same when nobody asked for it: never a window that wants a password.
+pub fn fetch_quietly(folder: &Path, path: Option<&OsStr>) -> Result<(), String> {
+    let args = [
+        "-c",
+        "credential.interactive=false",
+        "-c",
+        "core.askPass=",
+        "fetch",
+        "--quiet",
+    ];
+    ok("git fetch", run(folder, &args, path)?).map(drop)
+}
+
 /// `file` as git wants it: relative to `folder`, with `/`.
 pub(crate) fn relative(folder: &Path, file: &Path) -> Result<String, String> {
     let rel = file.strip_prefix(folder).unwrap_or(file);

@@ -3,13 +3,16 @@
 //! calcolate in un thread; il popup di una modifica con "Ripristina"; il
 //! confronto affiancato con l'ultimo commit, aperto dall'elenco dei file.
 
+mod auto_fetch;
 mod blame;
 mod branch;
+mod conflicts;
 mod log;
 mod menu;
 mod past;
 mod remote;
 
+pub use branch::Purpose;
 pub use remote::Op;
 
 use std::collections::HashMap;
@@ -40,6 +43,21 @@ const MAX_LINES: usize = 300;
 const MAX_FILES: usize = 1000;
 /// Height of the list of the files, at most, above the commits.
 const FILES_HEIGHT: f32 = 280.0;
+
+/// A row chosen in a list of the omnibar.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Choice {
+    ShowStash(editor_git::Stash),
+    Unstash(editor_git::Stash),
+    DropStash(editor_git::Stash),
+    /// A file of a stash, with the commit it was put aside on.
+    StashFile(past::Key, Option<Oid>, editor_git::CommitFile),
+    DeleteBranch(String),
+    RenameBranch {
+        from: String,
+        to: String,
+    },
+}
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -78,7 +96,12 @@ pub enum Msg {
     /// From the comparison of a commit to the file of today.
     OpenFile(PathBuf),
     /// The branches, for the list (None: the reading failed).
-    Branches(Option<Box<Result<Option<editor_git::Branches>, String>>>),
+    Branches(
+        Purpose,
+        Option<Box<Result<Option<editor_git::Branches>, String>>>,
+    ),
+    /// Whether it was forced, and what git said.
+    BranchDeleted(String, bool, Option<Result<String, String>>),
     /// `git switch` ended: the name of the branch, or what git said.
     Switched(editor_git::Switch, bool, Option<Result<String, String>>),
     /// The commit message was edited.
@@ -92,6 +115,11 @@ pub enum Msg {
     /// Asks for the changes put aside, and shows them.
     Stashes,
     StashList(Option<Result<Vec<editor_git::Stash>, String>>),
+    Conflict(conflicts::ConflictMsg),
+    /// Time for another (the generation of its timer).
+    AutoFetch(u64),
+    AutoFetched(u64, Option<Result<(), String>>),
+    StashFiles(editor_git::Stash, Option<Result<CommitFiles, String>>),
     /// The blame of a document at a commit (None: not readable).
     Blame(DocId, Oid, Option<editor_git::Blame>),
     /// The files of the commit of a line, with file and line there.
@@ -204,6 +232,9 @@ pub struct Git {
     blaming: bool,
     /// The menu of a changed file (right click).
     menu: Option<menu::FileMenu>,
+    auto_fetch: auto_fetch::AutoFetch,
+    /// The visible documents in conflict.
+    conflicts: HashMap<DocId, conflicts::DocConflicts>,
 }
 
 impl Default for Git {
@@ -226,6 +257,8 @@ impl Default for Git {
             blames: HashMap::new(),
             blaming: false,
             menu: None,
+            auto_fetch: auto_fetch::AutoFetch::default(),
+            conflicts: HashMap::new(),
         }
     }
 }
@@ -572,11 +605,13 @@ impl App {
         {
             self.git.popup = None;
         }
+        self.sync_conflicts();
         let mut tasks = vec![
             self.sync_git_status(),
             self.sync_git_log(),
             self.sync_compare(),
             self.sync_blame(),
+            self.sync_auto_fetch(),
         ];
         let compare = self.git.compare.as_ref();
         let compared = compare.filter(|c| c.past.is_none()).map(|c| c.doc);
@@ -722,7 +757,8 @@ impl App {
             Msg::OpenPast(oid, index) => return self.open_past(oid, index),
             Msg::Past(oid, index, diff) => self.past_read((oid, index), diff),
             Msg::OpenFile(path) => return self.open_from_past(path),
-            Msg::Branches(result) => return self.branches_read(result),
+            Msg::Branches(purpose, result) => return self.branches_read(purpose, result),
+            Msg::BranchDeleted(name, force, result) => self.branch_deleted(name, force, result),
             Msg::Switched(to, aside, result) => self.switched(to, aside, result),
             Msg::Message(message) => self.git.message = message,
             Msg::FocusMessage => return iced::widget::operation::focus(remote::MESSAGE_ID),
@@ -734,6 +770,10 @@ impl App {
             }
             Msg::Stashes => return self.open_stashes(),
             Msg::StashList(result) => return self.stashes_read(result),
+            Msg::Conflict(msg) => return self.conflict_message(msg),
+            Msg::AutoFetch(generation) => return self.auto_fetch(generation),
+            Msg::AutoFetched(generation, result) => return self.auto_fetched(generation, result),
+            Msg::StashFiles(stash, files) => return self.stash_read(stash, files),
             Msg::Blame(id, commit, blame) => self.blame_read(id, commit, blame),
             Msg::LineCommit(oid, path, line, files) => {
                 return self.line_commit_read(oid, &path, line, files);
@@ -759,11 +799,29 @@ impl App {
         Task::none()
     }
 
+    pub(crate) fn git_choice(&mut self, choice: Choice) -> Task<Message> {
+        match choice {
+            Choice::ShowStash(stash) => self.show_stash(stash),
+            Choice::Unstash(stash) => self.unstash(stash),
+            Choice::DropStash(stash) => {
+                self.show_modal(crate::modal::Modal::ConfirmDropStash { stash });
+                Task::none()
+            }
+            Choice::StashFile(key, parent, file) => self.show_past(key, parent, file, None),
+            Choice::DeleteBranch(name) => self.delete_branch(name, false),
+            Choice::RenameBranch { from, to } => self.rename_branch(from, to),
+        }
+    }
+
     /// A file of the list: compared with the last commit, from its first
     /// change. A new file has nothing to be compared with.
     fn open_change(&mut self, path: &Path) -> Task<Message> {
         if path.is_dir() {
             return Task::none();
+        }
+        let known = self.git.snapshot.as_ref();
+        if known.and_then(|s| s.status(path)) == Some(Status::Conflict) {
+            return self.open_conflict(path.to_path_buf());
         }
         let from = self.place();
         let before = self.ws.active_id();
@@ -1234,6 +1292,31 @@ mod tests {
         ui.key(Named::Escape, Modifiers::empty());
         assert_eq!(ui.app.git.branch().as_deref(), Some("main"));
         assert!(ui.app.doc().is_modified());
+
+        // The one in use gets another name.
+        ui.send(run(crate::commands::Cmd::RenameBranch));
+        // The field has the keyboard.
+        ui.frame();
+        ui.type_text("2");
+        ui.shot("git-rename-branch");
+        ui.key(Named::Enter, Modifiers::empty());
+        ui.wait("nome", notice("Branch «main» rinominato in «main2»"));
+        // `altro` has a commit of its own: git refuses, then it is forced.
+        ui.send(run(crate::commands::Cmd::DeleteBranch));
+        ui.wait("elenco", |app| app.omnibar.is_some());
+        ui.type_text("altro");
+        ui.key(Named::Enter, Modifiers::empty());
+        ui.wait("rifiuto", |app| {
+            matches!(app.modal, Some(Modal::ForceDeleteBranch { .. }))
+        });
+        ui.key(Named::Enter, Modifiers::empty());
+        ui.wait("eliminato", |app| {
+            app.notice
+                .as_deref()
+                .is_some_and(|n| n.contains("«altro» eliminato"))
+        });
+        let branches = editor_git::Branches::read(&dir.0).unwrap().unwrap();
+        assert!(!branches.local.contains(&"altro".to_owned()));
     }
 
     #[test]
