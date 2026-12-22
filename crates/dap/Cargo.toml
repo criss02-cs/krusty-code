@@ -1,0 +1,22 @@
+[package]
+name = "editor-dap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+editor-lsp = { version = "0.2.3", path = "../lsp" } # framing, log, ricerca dei programmi nel PATH
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "process", "io-util", "io-std", "net", "sync", "time", "macros"] }
+tracing = "0.1.45"
+
+# Adattatore finto per i test di processo (tests/process.rs).
+[[bin]]
+name = "fake-dap"
+path = "src/bin/fake-dap.rs"
+test = false
+doc = false
+
+[lints]
+workspace = true
