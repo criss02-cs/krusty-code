@@ -99,6 +99,10 @@ pub enum Modal {
         names: Vec<String>,
         closing: crate::terminal::Closing,
     },
+    /// A new version of the editor.
+    Update {
+        found: editor_update::Found,
+    },
     /// A report with only OK (e.g. the files a rename changed).
     Info {
         title: String,
@@ -131,6 +135,7 @@ impl Modal {
             | Self::ConfirmAbort { .. }
             | Self::DiskConflict { .. }
             | Self::Restore { .. }
+            | Self::Update { .. }
             | Self::ConfirmReplace { .. }
             | Self::TerminalsRunning { .. }
             | Self::ConfirmInstall { .. } => Choice::Save,
@@ -404,6 +409,37 @@ impl Modal {
                 .spacing(2.0 * GRID)
                 .into(),
             ),
+            Self::Update { found } => (
+                "Aggiornamento",
+                format!(
+                    "{}\n\n{}",
+                    if found.ready {
+                        format!(
+                            "Krusty Code {} è pronto. «Aggiorna» lo riavvia e riapre tutto \
+                             com'è adesso; altrimenti si installa alla prossima apertura.",
+                            found.version
+                        )
+                    } else {
+                        format!("C'è Krusty Code {}, da scaricare.", found.version)
+                    },
+                    crate::update::plain(&found.notes)
+                ),
+                row![
+                    space::horizontal(),
+                    action("Più tardi", Choice::Dismiss, Kind::Secondary),
+                    action(
+                        if found.ready {
+                            "Aggiorna"
+                        } else {
+                            "Apri la pagina"
+                        },
+                        Choice::Save,
+                        Kind::Primary
+                    ),
+                ]
+                .spacing(2.0 * GRID)
+                .into(),
+            ),
             Self::Error { title, details } | Self::Info { title, details } => (
                 title,
                 details.clone(),
@@ -414,12 +450,26 @@ impl Modal {
                 .into(),
             ),
         };
+        let details = text(details).size(ui::TEXT);
+        // The notes of a version may be long.
+        let details: Element<'_, Choice> = if let Self::Update { .. } = self {
+            let text = container(details).padding(iced::Padding::ZERO.right(4.0 * GRID));
+            container(
+                iced::widget::scrollable(text)
+                    .direction(ui::list_bar())
+                    .style(ui::scroll_style(theme.ui)),
+            )
+            .max_height(280)
+            .into()
+        } else {
+            details.into()
+        };
         let content = column![
             text(title)
                 .size(ui::TITLE)
                 .font(ui::SEMIBOLD)
                 .color(color(theme.ui.foreground)),
-            text(details).size(ui::TEXT),
+            details,
             buttons,
         ]
         .spacing(4.0 * GRID);

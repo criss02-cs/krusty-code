@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use editor_config::{Config, Ignored, LogLevel};
+use editor_config::{Config, Ignored, LogLevel, UpdateMode};
 use iced::widget::{Column, Id, column, container, opaque, operation, row, scrollable, space};
 use iced::{Alignment, Element, Length, Task};
 use toml_edit::{DocumentMut, Value};
@@ -44,10 +44,11 @@ pub enum Key {
     ConfirmClose,
     LogLevel,
     LspMessages,
+    Updates,
 }
 
 impl Key {
-    const ALL: [Self; 25] = [
+    const ALL: [Self; 26] = [
         Self::FontFamily,
         Self::FontSize,
         Self::LineHeight,
@@ -73,6 +74,7 @@ impl Key {
         Self::ConfirmClose,
         Self::LogLevel,
         Self::LspMessages,
+        Self::Updates,
     ];
 
     /// Its table and name in the file.
@@ -103,6 +105,7 @@ impl Key {
             Self::ConfirmClose => ("terminal", "confirm_close"),
             Self::LogLevel => ("log", "level"),
             Self::LspMessages => ("log", "lsp_messages"),
+            Self::Updates => ("updates", "mode"),
         }
     }
 
@@ -133,6 +136,7 @@ impl Key {
             Self::ConfirmClose => "Conferma di chiusura",
             Self::LogLevel => "Livello del log",
             Self::LspMessages => "Messaggi dei server",
+            Self::Updates => "Versioni nuove",
         }
     }
 
@@ -168,6 +172,7 @@ impl Key {
             Self::ConfirmClose => "Se nel terminale c'è un programma in esecuzione",
             Self::LogLevel => "Quanto scrive l'editor nel suo log",
             Self::LspMessages => "Tutti i messaggi nel log LSP, con il testo dei file",
+            Self::Updates => "Installate al prossimo avvio, o solo annunciate se non si può",
         }
     }
 
@@ -272,6 +277,14 @@ impl Key {
                     (words, Some(i64::from(every).into()), current)
                 })
                 .collect(),
+            Self::Updates => [
+                ("Installa", "auto", UpdateMode::Auto),
+                ("Avvisa", "notify", UpdateMode::Notify),
+                ("Niente", "off", UpdateMode::Off),
+            ]
+            .into_iter()
+            .map(|(words, value, mode)| (words, Some(value.into()), config.updates.mode == mode))
+            .collect(),
             Self::LogLevel => [
                 ("Niente", "off", LogLevel::Off),
                 ("Errori", "error", LogLevel::Error),
@@ -287,8 +300,11 @@ impl Key {
     }
 }
 
+/// Only in the global settings.
+const UPDATES: &str = "Aggiornamenti";
+
 /// The sections, in order.
-const SECTIONS: [(&str, &[Key]); 6] = [
+const SECTIONS: [(&str, &[Key]); 7] = [
     (
         "Aspetto",
         &[
@@ -323,6 +339,7 @@ const SECTIONS: [(&str, &[Key]); 6] = [
         &[Key::Shell, Key::Scrollback, Key::ConfirmClose],
     ),
     ("Log", &[Key::LogLevel, Key::LspMessages]),
+    (UPDATES, &[Key::Updates]),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -705,6 +722,9 @@ impl App {
         .align_y(Alignment::Center);
         list = list.push(theme_row);
         for (title, keys) in SECTIONS {
+            if title == UPDATES && view.scope == Scope::Project {
+                continue;
+            }
             list = list.push(section_title(title, theme));
             for &key in keys {
                 list = list.push(self.setting_row(view, key));

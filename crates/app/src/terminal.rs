@@ -539,6 +539,11 @@ impl App {
             .collect()
     }
 
+    /// Quitting would ask.
+    pub(crate) fn terminals_busy(&self) -> bool {
+        !self.running_terminals(&Closing::Quit).is_empty()
+    }
+
     /// Asks before `closing` if it would stop a program: true, it asked.
     pub(crate) fn asks_about_terminals(&mut self, closing: &Closing) -> bool {
         let names = self.running_terminals(closing);

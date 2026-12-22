@@ -13,6 +13,11 @@
 ;     pacchetto MSIX firmato);
 ;   - Krusty Code in "Apri con" per i file di codice e di testo (mai l'app predefinita).
 ; La disinstallazione toglie tutto, PATH compreso.
+;
+; Gli aggiornamenti (`crates/app/src/update.rs`) lo avviano con /SILENT e:
+;   /WAITPID=<id>    il processo da aspettare prima di toccare l'exe;
+;   /LOCK=<file>     tenuto aperto finché l'installer lavora;
+;   /REOPEN=<exe>    da avviare alla fine con `--updated`, anche se non è andata bene.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -61,6 +66,9 @@ Source: "..\..\target\release\{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
 ; Creata da packaging/release/licenses.sh: in una prova locale può mancare.
 Source: "..\..\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion skipifsourcedoesntexist
 
+[UninstallDelete]
+Type: files; Name: "{app}\self-update.txt"
+
 [Icons]
 Name: "{autoprograms}\Krusty Code"; Filename: "{app}\{#Exe}"
 Name: "{autodesktop}\Krusty Code"; Filename: "{app}\{#Exe}"; Tasks: desktopicon
@@ -107,6 +115,68 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#Exe}\SupportedTypes"; ValueT
 Filename: "{app}\{#Exe}"; Description: "{cm:LaunchProgram,Krusty Code}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+const
+  SYNCHRONIZE = $100000;
+  WAIT_OBJECT_0 = 0;
+
+function OpenProcess(Access: DWORD; Inherit: BOOL; Pid: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+var
+  Lock: TFileStream;
+  Reopen: String;
+
+{ The process of /WAITPID has ended; it writes its session before. }
+function IsOver(Pid: DWORD): Boolean;
+var
+  Process: THandle;
+begin
+  Process := OpenProcess(SYNCHRONIZE, False, Pid);
+  Result := Process = 0;
+  if not Result then
+  begin
+    Result := WaitForSingleObject(Process, 60000) = WAIT_OBJECT_0;
+    CloseHandle(Process);
+  end;
+end;
+
+function InitializeSetup: Boolean;
+var
+  Name: String;
+  Pid: Integer;
+begin
+  Result := True;
+  Name := ExpandConstant('{param:LOCK}');
+  if Name <> '' then
+    try
+      Lock := TFileStream.Create(Name, fmOpenReadWrite or fmShareExclusive);
+    except
+      { Another one is at work. }
+      Result := False;
+      exit;
+    end;
+  Pid := StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0);
+  if Pid <> 0 then
+    Result := IsOver(Pid);
+  { Otherwise the editor is still open. }
+  if Result then
+    Reopen := ExpandConstant('{param:REOPEN}');
+end;
+
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if Lock <> nil then
+    Lock.Free;
+  if Reopen <> '' then
+    Exec(Reopen, '--updated', '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
 function EnvRoot: Integer;
 begin
   if IsAdminInstallMode then
@@ -163,9 +233,20 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Mark: TArrayOfString;
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('path') then
+  if CurStep <> ssPostInstall then
+    exit;
+  if WizardIsTaskSelected('path') then
     AddToPath;
+  { Here the editor can update itself: for all the users it would need an administrator. }
+  if not IsAdminInstallMode then
+  begin
+    SetArrayLength(Mark, 1);
+    Mark[0] := ExpandConstant('{app}');
+    SaveStringsToUTF8File(ExpandConstant('{app}\self-update.txt'), Mark, False);
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

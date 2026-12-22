@@ -117,7 +117,7 @@ jobs:
           name: licenses
           path: licenses
       - name: Compila
-        run: cargo build --release -p editor
+        run: cargo build --release --locked -p editor
       - name: Pacchetti (zip e installer)
         shell: pwsh
         run: |

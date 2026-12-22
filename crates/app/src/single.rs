@@ -7,6 +7,8 @@
 //! con la sua cartella, una porta su 127.0.0.1 e un token: chi non può leggere
 //! il file non può chiederle niente. Il processo nuovo finisce solo se la
 //! finestra ha risposto di sì; in ogni altro caso ne apre una sua.
+//!
+//! Per la stessa strada un aggiornamento chiude le altre finestre ([`Other`]).
 
 use std::fs::{self, File};
 use std::hash::{BuildHasher, Hash, Hasher};
@@ -76,18 +78,26 @@ static REQUESTS: LazyLock<Requests> = LazyLock::new(|| {
     (tx, Mutex::new(Some(rx)))
 });
 
-/// A path from another process, which waits for the answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum What {
+    Open(PathBuf),
+    /// Whether [`What::Close`] would be fine: nothing lost, nothing to ask.
+    CanClose,
+    Close,
+}
+
+/// From another process, which waits for the answer.
 #[derive(Debug, Clone)]
 pub struct Request {
-    path: PathBuf,
+    what: What,
     at: Instant,
     answer: Arc<Mutex<Option<Sender<bool>>>>,
 }
 
 impl Request {
-    fn new(path: PathBuf, answer: Sender<bool>) -> Self {
+    fn new(what: What, answer: Sender<bool>) -> Self {
         Self {
-            path,
+            what,
             at: Instant::now(),
             answer: Arc::new(Mutex::new(Some(answer))),
         }
@@ -99,6 +109,14 @@ impl Request {
             let _ = answer.send(yes);
         }
     }
+}
+
+/// What an update asks of the other windows.
+#[cfg(test)]
+pub fn close_request(now: bool) -> (Request, std::sync::mpsc::Receiver<bool>) {
+    let (tx, rx) = channel();
+    let what = if now { What::Close } else { What::CanClose };
+    (Request::new(what, tx), rx)
 }
 
 /// Keeps the other starting processes out; `None` if it cannot (no harm: at
@@ -120,7 +138,10 @@ pub fn hand_over(dir: &Path, path: &Path) -> bool {
         let (file, window) = windows.swap_remove(i);
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, window.port));
         match TcpStream::connect_timeout(&address, CONNECT) {
-            Ok(stream) => return ask(stream, &window.token, &path).unwrap_or(false),
+            Ok(stream) => {
+                let what = What::Open(path);
+                return ask(stream, &window.token, &what).unwrap_or(false);
+            }
             // It did not end well (a crash, a `kill`): its file stayed.
             Err(_) => {
                 let _ = fs::remove_file(file);
@@ -128,6 +149,59 @@ pub fn hand_over(dir: &Path, path: &Path) -> bool {
         }
     }
     false
+}
+
+/// Another window that is open now.
+#[derive(Debug)]
+pub struct Other {
+    file: PathBuf,
+    window: Window,
+}
+
+/// Forgets those that did not end well.
+pub fn others(dir: &Path) -> Vec<Other> {
+    let mine = mine().as_ref().map(|(file, _)| file.clone());
+    windows(dir)
+        .into_iter()
+        .filter(|(file, _)| Some(file) != mine.as_ref())
+        .map(|(file, window)| Other { file, window })
+        .filter(|other| {
+            let open = other.connect().is_ok();
+            if !open {
+                let _ = fs::remove_file(&other.file);
+            }
+            open
+        })
+        .collect()
+}
+
+impl Other {
+    pub fn root(&self) -> Option<&Path> {
+        self.window.root.as_deref()
+    }
+
+    pub fn can_close(&self) -> bool {
+        self.ask(&What::CanClose)
+    }
+
+    /// True: it is closing, with its session safe.
+    pub fn close(&self) -> bool {
+        self.ask(&What::Close)
+    }
+
+    pub fn is_gone(&self) -> bool {
+        !self.file.exists() || self.connect().is_err()
+    }
+
+    fn ask(&self, what: &What) -> bool {
+        let stream = self.connect();
+        stream.is_ok_and(|s| ask(s, &self.window.token, what).unwrap_or(false))
+    }
+
+    fn connect(&self) -> io::Result<TcpStream> {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.window.port));
+        TcpStream::connect_timeout(&address, CONNECT)
+    }
 }
 
 fn windows(dir: &Path) -> Vec<(PathBuf, Window)> {
@@ -172,14 +246,21 @@ fn real(path: &Path) -> PathBuf {
     })
 }
 
-fn ask(mut stream: TcpStream, token: &str, path: &Path) -> io::Result<bool> {
-    let Some(path) = path.to_str() else {
-        return Ok(false);
+fn ask(mut stream: TcpStream, token: &str, what: &What) -> io::Result<bool> {
+    let request = match what {
+        What::Open(path) => {
+            let Some(path) = path.to_str() else {
+                return Ok(false);
+            };
+            json!({ "token": token, "path": path })
+        }
+        What::CanClose => json!({ "token": token, "close": "ask" }),
+        What::Close => json!({ "token": token, "close": "now" }),
     };
     // A little more than the window waits for its own answer.
     stream.set_read_timeout(Some(ANSWER + Duration::from_secs(1)))?;
     stream.set_write_timeout(Some(ANSWER))?;
-    writeln!(stream, "{}", json!({ "token": token, "path": path }))?;
+    writeln!(stream, "{request}")?;
     let mut answer = String::new();
     BufReader::new(stream.take(16)).read_line(&mut answer)?;
     Ok(answer.trim_end() == "ok")
@@ -293,11 +374,14 @@ fn reply(
         return Err(io::Error::other("token sbagliato"));
     }
     let path = request["path"].as_str().map(PathBuf::from);
-    let Some(path) = path.filter(|p| p.is_absolute()) else {
-        return Err(io::Error::other("percorso non valido"));
+    let what = match (path, request["close"].as_str()) {
+        (Some(path), _) if path.is_absolute() => What::Open(path),
+        (None, Some("ask")) => What::CanClose,
+        (None, Some("now")) => What::Close,
+        _ => return Err(io::Error::other("richiesta non valida")),
     };
     let (tx, rx) = channel();
-    let sent = requests.unbounded_send(Request::new(path, tx)).is_ok();
+    let sent = requests.unbounded_send(Request::new(what, tx)).is_ok();
     let yes = sent && rx.recv_timeout(ANSWER).unwrap_or(false);
     stream.write_all(if yes { b"ok\n" } else { b"no\n" })
 }
@@ -322,8 +406,9 @@ pub fn subscription() -> Subscription<Message> {
 }
 
 impl App {
-    /// A path from a process that just started. Not while the window waits
-    /// for an answer or is closing: that process opens its own.
+    /// Something from another process. Not while the window waits
+    /// for an answer or is closing: a process that just started
+    /// opens its own.
     pub(crate) fn handed_over(&mut self, request: &Request) -> Task<Message> {
         let busy = self.modal.is_some() || self.dialogs > 0 || self.quitting;
         // Too late: the other process has given up.
@@ -331,12 +416,24 @@ impl App {
             request.answer(false);
             return Task::none();
         }
-        tracing::info!("da un altro processo: {}", request.path.display());
+        let path = match &request.what {
+            What::Open(path) => path,
+            What::CanClose => {
+                request.answer(self.can_restart());
+                return Task::none();
+            }
+            What::Close => {
+                let yes = self.can_restart();
+                request.answer(yes);
+                return if yes { self.quit() } else { Task::none() };
+            }
+        };
+        tracing::info!("da un altro processo: {}", path.display());
         // A folder is the one already shown here.
-        let open = if request.path.is_dir() {
+        let open = if path.is_dir() {
             Task::none()
         } else {
-            self.open(request.path.clone())
+            self.open(path.clone())
         };
         request.answer(true);
         let front = window::latest().then(|id| match id {
@@ -415,13 +512,22 @@ mod tests {
         let (tx, mut rx) = unbounded();
         std::thread::spawn(move || serve(&listener, "giusto", &tx));
         let ui = std::thread::spawn(move || {
+            for (what, yes) in [(What::CanClose, true), (What::Close, false)] {
+                let request = block_on(rx.next()).unwrap();
+                assert_eq!(request.what, what);
+                request.answer(yes);
+            }
             for yes in [true, false] {
                 let request = block_on(rx.next()).unwrap();
-                assert!(request.path.ends_with("a.txt"));
+                assert!(matches!(&request.what, What::Open(p) if p.ends_with("a.txt")));
                 request.answer(yes);
             }
             rx
         });
+        // Before an update; the dead one does not count.
+        let listed = others(&registry);
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].can_close() && !listed[0].close() && !listed[0].is_gone());
         assert!(hand_over(&registry, &path));
         assert!(!registry.join("2.json").exists());
         assert!(!hand_over(&registry, &path), "the window said no");
@@ -439,7 +545,8 @@ mod tests {
         let mut ui = Ui::new(Workspace::new(&dir.0));
         let ask = |ui: &mut Ui, path: &Path| {
             let (tx, rx) = channel();
-            ui.send(Message::HandedOver(Request::new(path.into(), tx)));
+            let what = What::Open(path.into());
+            ui.send(Message::HandedOver(Request::new(what, tx)));
             rx.try_recv().unwrap()
         };
         assert!(ask(&mut ui, &path));

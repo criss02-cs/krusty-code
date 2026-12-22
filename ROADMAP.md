@@ -5,8 +5,7 @@ Where Krusty Code is heading. Known limitations are listed in more detail at the
 
 ## To do
 
-- Automatic updates
-- Reporting problems from within the editor
+- Automatic updates on macOS (today it only tells you that there is a new version)
 - Code signing (Windows and macOS)
 - Choosing the Node version (nvm) used by language servers
 - TypeScript debugging

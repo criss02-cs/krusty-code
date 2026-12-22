@@ -14,7 +14,7 @@ Krusty Code brings the editor, language servers, git, a terminal and a debugger 
 program. It is not based on Electron: the interface is drawn with
 [iced](https://github.com/iced-rs/iced) and the text with cosmic-text.
 
-The project is young (version 0.3) and under active development. The interface is currently in
+The project is young (version 0.4) and under active development. The interface is currently in
 Italian only.
 
 ## Features
@@ -58,6 +58,10 @@ separately.
 Packages are available on the [releases page](https://github.com/criss02-cs/krusty-code/releases).
 They are not signed yet, so Windows and macOS show a warning on first launch.
 
+The editor checks for a new version once a day. On Windows, when installed for the current user, it
+downloads it in the background and installs it the next time it starts; elsewhere it tells you and
+opens the download page. `mode` in the `[updates]` section of the settings turns this off.
+
 ### From source
 
 You need stable [Rust](https://rustup.rs) and a C compiler (on Windows, the one from Visual Studio).
@@ -96,7 +100,8 @@ project's `.krustycode/config.toml` take precedence.
 "Segnala un problema…" in the main menu opens an [issue](https://github.com/criss02-cs/krusty-code/issues)
 form in your browser, with the version, the system and the language of the open file filled in. After
 a crash, the editor can also copy a cleaned-up report for you to paste. Nothing is sent on its own:
-there is no telemetry, and you decide what to submit. For security problems, see
+there is no telemetry, and you decide what to submit. The check for
+updates asks GitHub for a file, with nothing but the version of the editor in the request. For security problems, see
 [SECURITY.md](SECURITY.md).
 
 ## Development

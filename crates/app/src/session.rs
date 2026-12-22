@@ -780,4 +780,32 @@ mod tests {
         assert!(matches!(ui.app.modal, Some(Modal::ConfirmClose { .. })));
         assert!(ui.app.notice.is_some());
     }
+
+    #[test]
+    fn an_update_closes_the_window_and_keeps_its_text() {
+        let dir = TempDir::new("session-update");
+        let file = dir.write("progetto/a.txt", "uno\n");
+        let root = file.parent().unwrap().to_path_buf();
+        let mut ui = start(&dir, &root, Some(&file));
+        ui.type_text("non salvato ");
+        let ask = |ui: &mut Ui, now| {
+            let (request, answer) = crate::single::close_request(now);
+            ui.send(Message::HandedOver(request));
+            answer.try_recv().unwrap()
+        };
+        // A question waits: not now.
+        ui.app.show_modal(Modal::Error {
+            title: "x".into(),
+            details: "y".into(),
+        });
+        assert!(!ask(&mut ui, false) && !ask(&mut ui, true));
+        assert!(!ui.app.quitting);
+        ui.key(Named::Enter, Modifiers::empty());
+        assert!(ask(&mut ui, false) && !ui.app.quitting);
+        assert!(ask(&mut ui, true) && ui.app.quitting);
+        stop(ui, &dir);
+        let ui = start(&dir, &root, None);
+        assert_eq!(text(&ui), "non salvato uno\n");
+        quit(ui, &dir);
+    }
 }

@@ -70,6 +70,7 @@ mod titlebar;
 mod ui;
 #[cfg(test)]
 mod ui_test;
+mod update;
 mod watch;
 mod welcome;
 mod widget;
@@ -192,6 +193,7 @@ struct App {
     /// The settings with controls, over the editor of a pane.
     settings_ui: Option<settings_ui::SettingsUi>,
     welcome: welcome::Welcome,
+    updates: update::Updates,
     git: git::Git,
     debug: debug::Debug,
     session: session::Session,
@@ -312,6 +314,7 @@ enum Message {
     Parsed(DocId, ParseResult),
     Lsp(lsp::Msg),
     Status(status_bar::Msg),
+    Update(update::Msg),
     Completion(completion::Msg),
     Rename(rename::Msg),
     CodeAction(code_action::Msg),
@@ -378,6 +381,7 @@ impl App {
             previews: preview::Previews::default(),
             settings_ui: None,
             welcome: welcome::Welcome::default(),
+            updates: update::Updates::default(),
             git: git::Git::default(),
             debug: debug::Debug::default(),
             session: session::Session::default(),
@@ -447,6 +451,7 @@ impl App {
             | Message::HandedOver(_)
             | Message::Started
             | Message::Report(_)
+            | Message::Update(_)
             | Message::SavePicked { .. }
             | Message::Modal(_)
             | Message::Definition(..)
@@ -706,6 +711,8 @@ impl App {
                 self.lsp_message(lsp::Msg::Restart(id))
             }
             Message::Status(status_bar::Msg::Run(cmd)) => self.run(cmd),
+            Message::Status(status_bar::Msg::Update) => self.update_message(update::Msg::Open),
+            Message::Update(msg) => self.update_message(msg),
             Message::Status(status_bar::Msg::DismissMessage) => {
                 self.notice = None;
                 Task::none()
@@ -1230,6 +1237,7 @@ impl App {
                 self.report_issue();
                 Task::none()
             }
+            Cmd::CheckUpdates => self.check_updates(),
             Cmd::FileOpen => {
                 let task = dialog::pick_file(self.ws.root());
                 self.dialog(task, Message::OpenPicked)
@@ -1848,6 +1856,12 @@ impl App {
                 _ => widget::EDITOR_ID,
             });
         }
+        if let Modal::Update { found } = &modal {
+            return match choice {
+                Choice::Save => self.update_confirmed(found),
+                _ => operation::focus(widget::EDITOR_ID),
+            };
+        }
         if let Modal::ConfirmReplace { .. } = modal {
             return match choice {
                 Choice::Save => self.replace_in_files(),
@@ -2063,6 +2077,7 @@ impl App {
             servers: self.lsp.statuses(self.ws.active_id()),
             counts: self.diagnostics.counts(),
             blame: self.blame_words(line),
+            update: self.updates.pill(),
             message: self.notice.as_deref(),
         }
     }
@@ -2232,6 +2247,10 @@ fn opened_folders() -> Vec<PathBuf> {
 
 /// `[-n | --new-window] [path]`: the path, and whether an open window may
 /// take it.
+/// The argument for a window without a folder (see `update.rs`): without
+/// arguments the last one is opened.
+const NO_FOLDER: &str = "--no-folder";
+
 fn parse_args(mut args: impl Iterator<Item = OsString>) -> (Option<PathBuf>, bool) {
     let first = args.next();
     if first
@@ -2262,16 +2281,29 @@ fn workspace_from_args(path: Option<PathBuf>) -> Result<Workspace, String> {
 fn main() -> ExitCode {
     logs::init();
     crash::install();
-    let (path, shared) = parse_args(std::env::args_os().skip(1));
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let instances = editor_config::instances_dir();
     let starting = instances.as_deref().and_then(single::starting);
+    update::after_install(&mut args);
+    let empty = args.first().is_some_and(|a| a == NO_FOLDER);
+    let (path, shared) = parse_args(args.iter().filter(|_| !empty).cloned());
     if let (Some(dir), Some(path), true) = (&instances, &path, shared)
         && single::hand_over(dir, path)
     {
         tracing::info!("aperto in un'altra finestra: {}", path.display());
         return ExitCode::SUCCESS;
     }
-    let ws = match workspace_from_args(path) {
+    if let Some(dir) = &instances
+        && update::at_start(&args, dir)
+    {
+        return ExitCode::SUCCESS;
+    }
+    let ws = if empty {
+        Ok(Workspace::without_root())
+    } else {
+        workspace_from_args(path)
+    };
+    let ws = match ws {
         Ok(ws) => ws,
         Err(e) => {
             eprintln!("krustycode: {e}");
@@ -2306,6 +2338,7 @@ fn main() -> ExitCode {
                 app.load_shell_path(),
                 side_buttons(),
                 dock_folders(),
+                app.start_updates(),
                 app.sync_docs(),
             ]);
             (app, task)

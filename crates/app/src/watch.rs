@@ -104,6 +104,7 @@ impl App {
             editor_config::log_dir(),
             editor_config::servers_dir(),
             editor_config::instances_dir(),
+            editor_config::updates_dir(),
         ];
         // Starting reads the whole root: seconds or minutes if it is huge.
         background::start("watcher", move || {

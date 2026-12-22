@@ -53,7 +53,11 @@ piccolo Zed/Lapce). Si lavora per milestone.
   dialogo, tastiera ed esclusioni nella ricerca del progetto, lampadina, riavvio dei server, link e
   ricerca nel terminale, selezione a colonna, undo che sopravvive al riavvio, trascinamento, selezione
   multipla e file raggruppati nell'albero.
-- Da fare: firma del codice e aggiornamenti automatici, versioni di Node (nvm), debug di TypeScript.
+- **Feedback, release firmate, aggiornamenti (fatto, 0.4.0):** "Segnala un problema…", changelog e
+  manifest firmato, aggiornamenti scaricati in background e installati all'avvio (vedi
+  Aggiornamenti e feedback).
+- Da fare: firma del codice, aggiornamenti automatici su macOS, versioni di Node (nvm), debug di
+  TypeScript.
 
 ## Comandi
 
@@ -75,12 +79,16 @@ $env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # log LSP con i
 - `tree-sitter-scss` viene da un commit del suo repository (`[patch.crates-io]`): la 1.0.0 su
   crates.io non compila con MSVC. Da togliere con la prossima versione.
 - **Release**: alzare `version` nel `Cargo.toml` del workspace e nelle dipendenze `editor-*` dei
-  `crates/*/Cargo.toml` (altrimenti cargo non risolve), commit, poi
+  `crates/*/Cargo.toml` (altrimenti cargo non risolve), aggiungere la sezione di `CHANGELOG.md` (in
+  inglese: è il testo della release e quello che mostra l'editor), commit, poi
   `git tag -a vX.Y.Z -m "Krusty Code X.Y.Z"` e `git push origin main --tags`. Il workflow
   `.github/workflows/release.yml` controlla che tag e versione coincidano, compila macOS
   arm64 e x86_64 (`cargo bundle`, `--target` sullo stesso runner: zip dell'`.app` e `.dmg`)
-  e Windows x64 (zip dell'exe e installer), poi pubblica la release con le note generate dai commit.
-  Lanciato a mano (Run workflow) lascia solo gli artifact. App non firmate: Gatekeeper e
+  e Windows x64 (zip dell'exe e installer), firma `latest.json` e pubblica la release, in bozza
+  finché non c'è tutto. Un tag con `-` è una pre-release, che l'editor non propone.
+  Lanciato a mano (Run workflow) fa lo stesso con una chiave usa e getta e lascia solo gli artifact.
+  Le licenze di terzi (`packaging/release/licenses.sh`, cargo-about) finiscono in tutti i pacchetti:
+  una licenza nuova tra le dipendenze va accettata in `about.toml`. App non firmate: Gatekeeper e
   SmartScreen avvisano. Linux non è compreso (mai provato).
 - **Installer di Windows** (`packaging/windows/krustycode.iss`, Inno Setup 6): `cargo build
   --release -p editor`, poi `iscc /DAppVersion=X.Y.Z packaging\windows\krustycode.iss` →
@@ -114,6 +122,7 @@ $env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # log LSP con i
 ```
 Cargo.toml                 workspace (resolver 3, edition 2024, lint condivisi)
 packaging/windows/krustycode.iss  installer di Windows (Inno Setup: PATH, menu, "Apri con")
+packaging/release/         latest.json (manifest.py), firma (sign.sh), licenze di terzi
 packaging/macos/document-types.plist  tipi di documento per l'Info.plist ("Apri con" del Finder)
 crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segmentation,
                            unicode-width
@@ -223,6 +232,11 @@ crates/session (editor-session) serde_json; nessuna dipendenza di UI
 crates/log   (editor-log)  tracing, tracing-subscriber; nessuna dipendenza di UI
   lib.rs          init, set_level, recent (ultime righe, per i resoconti)
   file.rs         RotatingFile: `a.log` → `a.1.log` → `a.2.log`, per dimensione
+crates/update (editor-update) minisign-verify, ureq (TLS del sistema), semver; nessuna dipendenza di UI
+  manifest.rs     latest.json: firma controllata prima di leggerlo, solo versioni più nuove
+  fetch.rs        richieste con limiti di tempo e dimensione, hash del pacchetto
+  store.rs        Store: la cartella comune alle finestre (scaricato, provato, da riaprire)
+  ../keys/        chiavi pubbliche (in uso e di riserva)
 crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore, trash
   build.rs        su Windows icona e nome del prodotto nell'exe (winresource, rc.exe)
   assets/         icon.png (512), krustycode.ico (PNG 16..256), window.rgba (64×64
@@ -313,6 +327,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   single.rs       istanza unica: un percorso passa a una finestra già aperta
   debug.rs        debug nell'app: breakpoint, avvio, passi, tab "Debug" (e debug/)
   lightbulb.rs    lampadina nel gutter: code action al cursore
+  update.rs       aggiornamenti: quando cercarli, pillola, riavvio, installazione all'avvio
+  feedback.rs     "Segnala un problema…": modulo di GitHub, resoconto di un crash ripulito
   welcome.rs      pagina di benvenuto e pannello vuoto (niente tab untitled)
 ```
 
@@ -1752,6 +1768,27 @@ iced non permette.
   parametro e della firma. Nascosto mentre la lista del completamento è visibile
   (finivano uno sopra l'altro).
 
+### Aggiornamenti e feedback (`crates/update`, `update.rs`, `feedback.rs`)
+- Tutto si appoggia a GitHub: nessun server, nessun token, nessuna telemetria. `latest.json` e la sua
+  firma stanno tra i file dell'ultima release; ci si fida **solo della firma** (minisign, chiavi in
+  `crates/update/keys` ed elencate in `KEYS`: un test controlla che coincidano), ricontrollata a ogni
+  uso anche per ciò che è sul disco. Il formato si può solo ampliare: lo leggono le versioni vecchie.
+- 10 s dopo l'avvio, poi al più ogni 24 ore per tutte le finestre insieme; mai in debug né nei test.
+  `[updates] mode`: `auto`, `notify`, `off`, solo nel file globale. Gli errori vanno nel log, tranne
+  con "Aiuto: controlla gli aggiornamenti", che dice sempre com'è andata.
+- **Installazione da soli** solo su Windows, installato per l'utente: lo dice `self-update.txt`,
+  scritto dall'installer accanto all'exe con la sua cartella dentro. Altrove la pillola apre la pagina.
+- Si installa **all'avvio** (`at_start`, prima della finestra e solo se non ce ne sono altre), o con
+  "Aggiorna": prima tutte le finestre dicono se possono chiudersi (`single::Other`: sessione scritta,
+  nessuna domanda, nessun programma nel terminale), poi si chiudono. **Un tentativo per versione**
+  (`State::attempted`, scritto prima di partire): un installer rotto non impedisce di aprire l'editor.
+- L'installer (`/SILENT /WAITPID /LOCK /REOPEN`) aspetta la fine del processo e tiene aperto
+  `installing.lock`: il processo finisce solo dopo averlo visto, e chi parte intanto aggiunge i suoi
+  argomenti a `reopen.json` ed esce. Alla fine, riuscito o no, avvia `krustycode --updated`, che riapre
+  tutte le finestre. Il suo log è `updates/install.log`.
+- Segnalazioni: nell'indirizzo solo versione, sistema e linguaggio. Dal resoconto di un crash
+  `clean` toglie log, cartella dell'utente e testo dei documenti; si copia, non si invia.
+
 ### Varie
 - **Istanza unica** (`single.rs`): ogni finestra è un processo, con un file in `instances_dir()`
   (cartella, porta su 127.0.0.1, token). `krustycode <percorso>` passa un file alla finestra della sua
@@ -1979,7 +2016,8 @@ Da fare quando serve (non sono stub nel codice):
 - Omnibar: al più 200 righe per elenco; riscansione dei file a ogni apertura (aperta, non vede i
   file creati nel frattempo); file fuori dalla radice non compaiono; rust-analyzer in
   `workspace/symbol` dà di norma solo i tipi, non le funzioni.
-- Installazione: niente firma del codice né aggiornamenti automatici; su Linux niente.
+- Installazione: niente firma del codice; su Linux niente. Aggiornamenti: su macOS, con lo zip e con
+  l'installazione per tutti gli utenti solo un avviso; niente ritorno alla versione di prima.
 - Finestra senza decorazioni: usata su macOS e Windows, mai su Linux. Su Windows
   ridimensionamento, snap, menu di sistema e ombra non sono stati verificati a fondo.
 - File watcher: un file

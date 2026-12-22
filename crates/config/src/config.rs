@@ -27,6 +27,8 @@ pub struct Config {
     pub terminal: Terminal,
     pub log: Log,
     pub git: Git,
+    /// Only of the global file: a project has no say in it.
+    pub updates: Updates,
     /// Command id → shortcuts, replacing the command's defaults.
     pub keys: BTreeMap<String, Bindings>,
 }
@@ -44,6 +46,7 @@ impl Default for Config {
             terminal: Terminal::default(),
             log: Log::default(),
             git: Git::default(),
+            updates: Updates::default(),
             keys: BTreeMap::new(),
         }
     }
@@ -191,6 +194,24 @@ impl Default for Files {
 pub struct Git {
     /// Minutes between a `git fetch` and the next; 0: only when asked.
     pub fetch_every: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Updates {
+    pub mode: UpdateMode,
+}
+
+/// What to do about new versions of the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateMode {
+    /// Downloads them, and installs them at the next start.
+    #[default]
+    Auto,
+    /// Only tells.
+    Notify,
+    Off,
 }
 
 /// How the file tree shows files ignored by `.gitignore`.

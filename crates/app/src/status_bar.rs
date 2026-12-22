@@ -29,6 +29,8 @@ pub struct Info<'a> {
     pub counts: (usize, usize),
     /// Who changed the line last: in short, and the whole.
     pub blame: Option<(String, String)>,
+    /// A new version of the editor (see `update.rs`).
+    pub update: Option<String>,
     /// See `App::notice`.
     pub message: Option<&'a str>,
 }
@@ -38,6 +40,7 @@ pub enum Msg {
     Install(editor_lsp::ServerId),
     Restart(editor_lsp::ServerId),
     DismissMessage,
+    Update,
     Run(Cmd),
 }
 
@@ -152,11 +155,14 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
     }
     .spacing(1.5 * GRID)
     .align_y(Alignment::Center);
+    let update = info
+        .update
+        .map(|words| ui::pill(ui::small(words), PillTone::Accent, Some(Msg::Update), theme));
     container(
         row![
             container(left).width(Length::Fill).clip(true),
             space().width(GRID),
-            right
+            row![update, right].spacing(1.5 * GRID)
         ]
         .align_y(Alignment::Center),
     )

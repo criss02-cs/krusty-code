@@ -114,6 +114,12 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # Ogni quanti minuti controllare da solo il remoto (fetch); 0: solo quando lo si chiede.
 # fetch_every = 0
 
+[updates]
+# Le versioni nuove di Krusty Code: "auto" le scarica e le installa al prossimo avvio (dove
+# non si può lo dice soltanto), "notify" lo dice soltanto, "off" non controlla. Vale solo nel
+# file globale.
+# mode = "auto"
+
 [terminal]
 # La shell e i suoi argomenti. Di default PowerShell su Windows ("cmd" per il prompt
 # dei comandi), altrove quella di sistema.
@@ -267,6 +273,7 @@ impl App {
         }
         let loaded = editor_config::load_for(self.ws.root());
         let mut errors = self.settings.set(loaded);
+        self.updates.mode = editor_config::load_for(None).config.updates.mode;
         let servers = self.settings.servers();
         let (server_settings, unknown) = self.settings.server_settings(&servers);
         let names: BTreeSet<&str> = servers.iter().map(|s| s.name.as_str()).collect();

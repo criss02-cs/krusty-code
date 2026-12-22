@@ -11,6 +11,7 @@ pub enum Cmd {
     FileSaveAs,
     FileToUtf8,
     ReportIssue,
+    CheckUpdates,
     FolderOpen,
     TabClose,
     TabCloseAll,
@@ -500,6 +501,12 @@ pub static COMMANDS: &[Info] = &[
         Cmd::ReportIssue,
         "help.report_issue",
         "Aiuto: segnala un problema…",
+        &[],
+    ),
+    app(
+        Cmd::CheckUpdates,
+        "help.check_updates",
+        "Aiuto: controlla gli aggiornamenti",
         &[],
     ),
     app(

@@ -22,6 +22,11 @@ pub fn servers_dir() -> Option<PathBuf> {
     file().map(|f| f.with_file_name("servers"))
 }
 
+/// Where the new versions of the editor are downloaded.
+pub fn updates_dir() -> Option<PathBuf> {
+    file().map(|f| f.with_file_name("updates"))
+}
+
 /// Where the logs are.
 pub fn log_dir() -> Option<PathBuf> {
     file().map(|f| f.with_file_name("log"))
