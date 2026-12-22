@@ -1519,7 +1519,10 @@ mod tests {
         ui.wait("indice", |app| {
             app.current_diff(Against::Index).is_some() && kinds(app).is_empty()
         });
-        assert_eq!(letters(&ui.app), [Some("M"), None, Some("A"), None]);
+        // Another reading: it may arrive later.
+        ui.wait("lettere dell'indice", |app| {
+            letters(app) == [Some("M"), None, Some("A"), None]
+        });
 
         git(&dir, &["commit", "-q", "-m", "y"]);
         git(&dir, &["switch", "-q", "-c", "altro"]);

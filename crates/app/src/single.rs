@@ -369,6 +369,10 @@ fn reply(
     stream.set_write_timeout(Some(Duration::from_secs(1)))?;
     let mut line = String::new();
     BufReader::new((&stream).take(MAX_REQUEST)).read_line(&mut line)?;
+    if line.is_empty() {
+        // Only to know that the window is there (`Other::connect`).
+        return Ok(());
+    }
     let request: Value = serde_json::from_str(&line)?;
     if request["token"] != token {
         return Err(io::Error::other("token sbagliato"));
