@@ -3,17 +3,24 @@
 //! evidenziato, tastiera (↑/↓, ←/→, Invio, F2, Esc), menu contestuale (nuovo
 //! file o cartella, rinomina, elimina nel cestino, copia percorso). Canc
 //! elimina senza chiedere e Ctrl+Z ripristina (`undo.rs`).
+//!
+//! Più righe si scelgono con Ctrl+click, Shift+click e Shift+↑/↓; si spostano
+//! trascinandole su una cartella. Prima di spostare o rinominare si chiede ai
+//! server cosa cambia nel codice (`workspace/willRenameFiles`: gli import).
 
 mod undo;
 
 use std::path::{Path, PathBuf};
 #[cfg(not(test))]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::Duration;
 
+use editor_lsp::lsp_types::WorkspaceEdit;
 use editor_project::tree::Tree;
+use iced::keyboard::Modifiers;
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{
-    Column, Id, column, container, mouse_area, opaque, operation, row, scrollable, space,
+    Column, Id, column, container, mouse_area, opaque, operation, row, scrollable, space, stack,
 };
 use iced::{Alignment, Element, Length, Padding, Point, Task, mouse};
 
@@ -21,7 +28,8 @@ use crate::git::Git;
 use crate::modal::Modal;
 use crate::theme::{AppTheme, color};
 use crate::ui::{self, GRID, Icon, Kind, RowState};
-use crate::{App, Message, widget};
+use crate::workspace_edit::Basis;
+use crate::{App, Message, keymap, widget};
 
 /// The field of a new name (new file, rename).
 pub const INPUT_ID: Id = Id::new("tree-input");
@@ -33,6 +41,8 @@ pub const KEYBOARD_ID: Id = Id::new("tree-keyboard");
 const MIN_WIDTH: f32 = 200.0;
 const MAX_WIDTH: f32 = 600.0;
 const INDENT: f32 = 12.0;
+/// How long a move waits for the servers to say what changes in the code.
+const MOVE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The last cursor position the subscription saw (x and y as `f32` bits):
 /// the context menu opens there. A message per mouse move would rebuild
@@ -61,6 +71,70 @@ pub fn cursor() -> Point {
         f32::from_bits((bits >> 32) as u32),
         f32::from_bits(bits as u32),
     )
+}
+
+/// The keys held down, as the subscription saw them: a click does not say.
+#[cfg(not(test))]
+static MODIFIERS: AtomicU32 = AtomicU32::new(0);
+#[cfg(test)]
+thread_local!(static MODIFIERS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+
+pub fn set_modifiers(m: Modifiers) {
+    #[cfg(not(test))]
+    MODIFIERS.store(m.bits(), Ordering::Relaxed);
+    #[cfg(test)]
+    MODIFIERS.set(m.bits());
+}
+
+fn modifiers() -> Modifiers {
+    #[cfg(not(test))]
+    let bits = MODIFIERS.load(Ordering::Relaxed);
+    #[cfg(test)]
+    let bits = MODIFIERS.get();
+    Modifiers::from_bits_truncate(bits)
+}
+
+/// Files being moved or renamed, from and to.
+#[derive(Debug, Clone)]
+pub struct Moving {
+    moves: Vec<(PathBuf, PathBuf)>,
+    /// By Ctrl+Z: not to be undone in turn.
+    undoing: bool,
+}
+
+/// What a server wants to change for a move; `None`: no answer.
+type Answer = (Basis, Option<Option<WorkspaceEdit>>);
+
+/// The button is down on a row: a click, or a drag once it leaves the row.
+#[derive(Debug)]
+struct Drag {
+    row: PathBuf,
+    paths: Vec<PathBuf>,
+    /// The row under the mouse; none on the title and on the empty part.
+    over: Option<PathBuf>,
+    moved: bool,
+    inside: bool,
+}
+
+impl Drag {
+    /// The folder where it would go.
+    fn target(&self, tree: &Tree) -> PathBuf {
+        match &self.over {
+            Some(p) if p.is_dir() => p.clone(),
+            Some(p) => p.parent().unwrap_or(tree.root()).to_path_buf(),
+            None => tree.root().to_path_buf(),
+        }
+    }
+}
+
+/// More rows chosen (Ctrl or Shift). It is for one selected row: when
+/// something else selects another, it counts no more.
+#[derive(Debug)]
+struct Marks {
+    /// Where a range starts.
+    anchor: PathBuf,
+    lead: PathBuf,
+    paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -127,7 +201,16 @@ pub fn clamp_width(width: f32) -> f32 {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Mode(Mode),
-    Click(PathBuf),
+    /// The left button on a row, and released anywhere on the tree.
+    Press(PathBuf),
+    Release,
+    /// While the button is down: the mouse is on a row, or left it.
+    Over(PathBuf),
+    Leave(PathBuf),
+    /// And it is on the tree, or not.
+    Inside(bool),
+    /// The servers' edits for a move.
+    Moving(Box<(Moving, Vec<Answer>)>),
     /// On a row, or on the empty part of the panel (the root).
     RightClick(Option<PathBuf>),
     Menu(MenuAction),
@@ -158,7 +241,9 @@ pub struct Sidebar {
     folded: bool,
     /// The list's scroll and height, to keep the selection in view.
     scroll: (f32, f32),
-    /// Deletions that Ctrl+Z undoes.
+    marks: Option<Marks>,
+    drag: Option<Drag>,
+    /// Deletions and moves that Ctrl+Z undoes.
     trash: undo::Trash,
 }
 
@@ -175,8 +260,78 @@ impl Sidebar {
             editing: None,
             folded: false,
             scroll: (0.0, 0.0),
+            marks: None,
+            drag: None,
             trash: undo::Trash::default(),
         }
+    }
+
+    pub fn cancel_drag(&mut self) {
+        self.drag = None;
+    }
+
+    /// The rows chosen, in no order.
+    fn chosen(&self) -> Vec<PathBuf> {
+        let selected = &self.tree.selected;
+        match &self.marks {
+            Some(marks) if selected.as_ref() == Some(&marks.lead) => marks.paths.clone(),
+            _ => selected.iter().cloned().collect(),
+        }
+    }
+
+    /// What an action on `path` is for: all those chosen, if it is one.
+    fn chosen_with(&self, path: PathBuf) -> Vec<PathBuf> {
+        let chosen = self.chosen();
+        if chosen.contains(&path) {
+            outermost(chosen)
+        } else {
+            vec![path]
+        }
+    }
+
+    /// Chooses `paths`, the last as the selected one.
+    fn mark(&mut self, paths: Vec<PathBuf>) {
+        self.tree.selected = paths.last().cloned();
+        self.marks = paths.last().cloned().map(|lead| Marks {
+            anchor: lead.clone(),
+            lead,
+            paths,
+        });
+    }
+
+    /// Ctrl+click: one more, or one less.
+    fn toggle_mark(&mut self, path: PathBuf) {
+        let mut paths = self.chosen();
+        paths.retain(|p| p != self.tree.root());
+        match paths.iter().position(|p| *p == path) {
+            Some(i) => {
+                paths.remove(i);
+            }
+            None => paths.push(path),
+        }
+        self.mark(paths);
+    }
+
+    /// Shift+click, Shift+↑/↓: the rows from the anchor to `path`.
+    fn extend_to(&mut self, path: PathBuf) {
+        let selected = self.tree.selected.as_ref();
+        let marks = self.marks.as_ref().filter(|m| selected == Some(&m.lead));
+        let anchor = marks.map(|m| &m.anchor).or(selected).unwrap_or(&path);
+        let rows = self.tree.rows();
+        let index = |p: &Path| rows.iter().position(|r| r.entry.path == p);
+        let Some(to) = index(&path) else {
+            return;
+        };
+        // An anchor no longer visible: from here on.
+        let (anchor, from) = index(anchor).map_or((path.clone(), to), |i| (anchor.clone(), i));
+        let between = &rows[from.min(to)..=from.max(to)];
+        let paths = between.iter().map(|r| r.entry.path.clone()).collect();
+        self.tree.selected = Some(path.clone());
+        self.marks = Some(Marks {
+            anchor,
+            lead: path,
+            paths,
+        });
     }
 
     /// Shows `path`, with the keyboard.
@@ -268,6 +423,9 @@ impl Sidebar {
         if new_in == Some(self.tree.root()) {
             rows = rows.push(input_row(0));
         }
+        let chosen = self.chosen();
+        let dragging = self.drag.as_ref().filter(|d| d.moved && d.inside);
+        let target = dragging.map(|d| d.target(&self.tree));
         let shown = if self.folded {
             Vec::new()
         } else {
@@ -284,9 +442,11 @@ impl Sidebar {
                 continue;
             }
             let is_active = active == Some(path.as_path());
-            let is_selected = self.tree.selected.as_deref() == Some(path.as_path());
+            let is_selected = chosen.contains(path);
             let state = match (is_active, is_selected) {
-                (_, true) if self.focused => RowState::Focused,
+                _ if target.as_ref() == Some(path) => RowState::Focused,
+                // The ring is only on the target while dragging.
+                (_, true) if self.focused && target.is_none() => RowState::Focused,
                 (true, _) => RowState::Active,
                 (false, true) => RowState::Selected,
                 (false, false) => RowState::Normal,
@@ -314,10 +474,18 @@ impl Sidebar {
             ]
             .spacing(GRID)
             .align_y(Alignment::Center);
-            rows = rows.push(
-                mouse_area(ui::list_row(content, state, theme).on_press(Msg::Click(path.clone())))
-                    .on_right_press(Msg::RightClick(Some(path.clone()))),
-            );
+            // The button only draws: the layer over it has the mouse, and
+            // tells when it goes down.
+            let shown = ui::list_row(content, state, theme).on_press(Msg::Release);
+            let mut mouse = mouse_area(space().width(Length::Fill).height(ui::ROW))
+                .on_press(Msg::Press(path.clone()))
+                .on_right_press(Msg::RightClick(Some(path.clone())));
+            if self.drag.is_some() {
+                mouse = mouse
+                    .on_enter(Msg::Over(path.clone()))
+                    .on_exit(Msg::Leave(path.clone()));
+            }
+            rows = rows.push(stack![shown, mouse]);
             if r.expanded && new_in == Some(path.as_path()) {
                 rows = rows.push(input_row(r.depth + 1));
             }
@@ -331,14 +499,28 @@ impl Sidebar {
                 height: v.bounds().height,
             })
             .height(Length::Fill);
-        let title = ui::list_row(title, RowState::Normal, theme).on_press(Msg::Fold);
-        mouse_area(
+        let state = if target.as_deref() == Some(self.tree.root()) {
+            RowState::Focused
+        } else {
+            RowState::Normal
+        };
+        let title = ui::list_row(title, state, theme).on_press(Msg::Fold);
+        let mut panel = mouse_area(
             container(column![title, list])
                 .padding([0.0, 1.5 * GRID])
                 .height(Length::Fill),
         )
         .on_right_press(Msg::RightClick(None))
-        .into()
+        .on_release(Msg::Release);
+        if self.drag.is_some() {
+            panel = panel
+                .on_enter(Msg::Inside(true))
+                .on_exit(Msg::Inside(false));
+        }
+        if dragging.is_some() {
+            panel = panel.interaction(mouse::Interaction::Grabbing);
+        }
+        panel.into()
     }
 
     /// Both views when no folder is open.
@@ -432,9 +614,10 @@ impl Sidebar {
             .push(entry("Nuovo file", MenuAction::NewFile))
             .push(entry("Nuova cartella", MenuAction::NewFolder));
         if !is_root {
+            let one = self.chosen().len() < 2;
             items = items
                 .push(separator())
-                .push(entry("Rinomina", MenuAction::Rename))
+                .push(one.then(|| entry("Rinomina", MenuAction::Rename)))
                 .push(entry("Elimina", MenuAction::Delete));
         }
         items = items
@@ -467,6 +650,56 @@ fn is_same_entry(from: &Path, to: &Path) -> bool {
     same && listed() == Some(false)
 }
 
+/// Error if `to` is taken by something else than `from`.
+fn is_free(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.exists() && !is_same_entry(from, to) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("{} esiste già", to.display()),
+        ));
+    }
+    Ok(())
+}
+
+/// Everything is where it was and every place is free: a move is not left
+/// halfway for something that could be known before.
+fn can_move(moves: &[(PathBuf, PathBuf)]) -> std::io::Result<()> {
+    for (i, (from, to)) in moves.iter().enumerate() {
+        std::fs::symlink_metadata(from)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", from.display())))?;
+        is_free(from, to)?;
+        if moves[..i].iter().any(|(_, other)| other == to) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("Più elementi diventerebbero {}", to.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Without what is inside another of them.
+fn outermost(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let all = paths.clone();
+    paths.retain(|p| !all.iter().any(|other| other != p && p.starts_with(other)));
+    paths
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// For a message.
+fn names(paths: &[PathBuf]) -> String {
+    match paths {
+        [path] => format!("«{}»", file_name(path)),
+        _ => format!("{} elementi", paths.len()),
+    }
+}
+
 impl App {
     pub(crate) fn tree_message(&mut self, msg: Msg) -> Task<Message> {
         let sidebar = &mut self.sidebar;
@@ -482,24 +715,54 @@ impl App {
                 }
                 Task::none()
             }
-            Msg::Click(path) => {
-                sidebar.focused = true;
-                sidebar.menu = None;
-                sidebar.editing = None;
-                sidebar.tree.selected = Some(path.clone());
-                if path.is_dir() {
-                    sidebar.tree.toggle(&path);
-                } else {
-                    // The tree keeps the keyboard.
-                    self.open_file(&path);
+            Msg::Press(path) => {
+                let mut paths = sidebar.chosen();
+                if !paths.contains(&path) {
+                    paths = vec![path.clone()];
                 }
-                operation::focus(KEYBOARD_ID)
+                sidebar.drag = Some(Drag {
+                    paths: outermost(paths),
+                    over: Some(path.clone()),
+                    row: path,
+                    moved: false,
+                    inside: true,
+                });
+                Task::none()
+            }
+            Msg::Release => self.tree_released(),
+            Msg::Over(path) => {
+                if let Some(drag) = &mut sidebar.drag {
+                    drag.over = Some(path);
+                }
+                Task::none()
+            }
+            Msg::Leave(path) => {
+                if let Some(drag) = &mut sidebar.drag {
+                    drag.moved = true;
+                    // The next row may have come first.
+                    drag.over.take_if(|over| *over == path);
+                }
+                Task::none()
+            }
+            Msg::Inside(inside) => {
+                if let Some(drag) = &mut sidebar.drag {
+                    drag.inside = inside;
+                }
+                Task::none()
+            }
+            Msg::Moving(answer) => {
+                let (moving, edits) = *answer;
+                self.finish_move(moving, edits)
             }
             Msg::RightClick(path) => {
                 let path = path.unwrap_or_else(|| sidebar.tree.root().to_path_buf());
                 sidebar.focused = true;
                 sidebar.editing = None;
-                sidebar.tree.selected = Some(path.clone());
+                // On one of those chosen the menu is for all of them.
+                if !sidebar.chosen().contains(&path) {
+                    sidebar.marks = None;
+                    sidebar.tree.selected = Some(path.clone());
+                }
                 sidebar.menu = Some(ContextMenu { path, at: cursor() });
                 operation::focus(KEYBOARD_ID)
             }
@@ -582,11 +845,12 @@ impl App {
                 Task::batch([operation::focus(INPUT_ID), operation::select_all(INPUT_ID)])
             }
             MenuAction::Delete => {
-                let name = path.file_name().map_or_else(
-                    || path.display().to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                self.show_modal(Modal::ConfirmDelete { path, name });
+                let paths = sidebar.chosen_with(path);
+                let name = match paths.as_slice() {
+                    [path] => file_name(path),
+                    paths => format!("{} elementi", paths.len()),
+                };
+                self.show_modal(Modal::ConfirmDelete { paths, name });
                 Task::none()
             }
             MenuAction::OpenPreview => {
@@ -595,11 +859,14 @@ impl App {
                 Task::batch([task, self.show_preview(pane, crate::preview::Show::Only)])
             }
             MenuAction::CopyPath | MenuAction::CopyRelativePath => {
-                let text = if action == MenuAction::CopyPath {
-                    path.display().to_string()
-                } else {
-                    self.ws.relative(&path)
-                };
+                let texts = sidebar.chosen_with(path).into_iter().map(|path| {
+                    if action == MenuAction::CopyPath {
+                        path.display().to_string()
+                    } else {
+                        self.ws.relative(&path)
+                    }
+                });
+                let text = texts.collect::<Vec<_>>().join("\n");
                 if let Some(clipboard) = &mut self.clipboard
                     && let Err(e) = clipboard.set_text(text)
                 {
@@ -640,7 +907,7 @@ impl App {
                 if to == *path {
                     return Task::none();
                 }
-                self.rename_file(path, &to).map(|()| Task::none())
+                Ok(self.move_files(vec![(path.clone(), to)], false))
             }
         };
         result.unwrap_or_else(|e| {
@@ -670,20 +937,17 @@ impl App {
     /// Renames on disk; open documents, the tree and the language servers
     /// follow.
     pub(crate) fn rename_file(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
-        if to.exists() && !is_same_entry(from, to) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                format!("{} esiste già", to.display()),
-            ));
-        }
+        is_free(from, to)?;
         std::fs::rename(from, to)?;
         let tree = &mut self.sidebar.tree;
         if to.is_dir() {
             tree.renamed(from, to);
-        } else if let Some(parent) = to.parent() {
-            tree.refresh(parent);
+        } else {
+            for dir in [from.parent(), to.parent()].into_iter().flatten() {
+                tree.refresh(dir);
+            }
         }
-        tree.selected = Some(to.to_path_buf());
+        tree.reveal(to);
         // Reopened under the new path by `sync_lsp` (didClose + didOpen).
         self.ws.rename_path(from, to);
         if let Some(manager) = self.lsp.manager() {
@@ -693,27 +957,34 @@ impl App {
     }
 
     /// The delete was confirmed.
-    pub(crate) fn delete_file(&mut self, path: &Path) -> Task<Message> {
-        self.trash_path(path, undo::Deleted::read(path))
+    pub(crate) fn delete_files(&mut self, paths: &[PathBuf]) -> Task<Message> {
+        self.trash_paths(paths, undo::Deleted::read_all(paths))
     }
 
-    /// Into the trash; with a copy Ctrl+Z (in the tree) brings it back.
-    fn trash_path(&mut self, path: &Path, copy: Option<undo::Deleted>) -> Task<Message> {
+    /// Into the trash; with the copies Ctrl+Z (in the tree) brings them back.
+    fn trash_paths(
+        &mut self,
+        paths: &[PathBuf],
+        copies: Option<Vec<undo::Deleted>>,
+    ) -> Task<Message> {
         let rows = self.sidebar.tree.rows();
-        let index = rows.iter().position(|r| r.entry.path == path);
-        if let Err(e) = undo::to_trash(path) {
-            self.show_modal(Modal::Error {
-                title: "Impossibile spostare nel cestino".to_owned(),
-                details: format!("{}\n{e}", path.display()),
-            });
+        let index = rows.iter().position(|r| paths.contains(&r.entry.path));
+        let mut gone: Vec<PathBuf> = Vec::new();
+        for path in paths {
+            if let Err(e) = undo::to_trash(path) {
+                self.show_modal(Modal::Error {
+                    title: "Impossibile spostare nel cestino".to_owned(),
+                    details: format!("{}\n{e}", path.display()),
+                });
+                break;
+            }
+            gone.push(path.clone());
+        }
+        if gone.is_empty() {
             return Task::none();
         }
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
         let tree = &mut self.sidebar.tree;
-        if let Some(parent) = path.parent() {
+        for parent in gone.iter().filter_map(|p| p.parent()) {
             tree.refresh(parent);
         }
         // The row that took its place, as in VS Code.
@@ -721,40 +992,198 @@ impl App {
         tree.selected = index
             .and_then(|i| rows.get(i.min(rows.len().saturating_sub(1))))
             .map(|r| r.entry.path.clone());
-        self.notice = Some(match copy {
-            Some(copy) => {
-                self.sidebar.trash.push(copy);
-                let undo = self
-                    .keymap
-                    .shortcut(crate::commands::Cmd::Undo)
-                    .map_or_else(String::new, |k| format!(" ({k} per ripristinarlo)"));
-                format!("«{name}» nel cestino{undo}")
+        self.sidebar.marks = None;
+        let what = names(&gone);
+        self.notice = Some(match copies {
+            Some(mut copies) => {
+                copies.retain(|c| gone.contains(&c.path));
+                self.sidebar.trash.push(undo::Step::Deleted(copies));
+                format!("{what} nel cestino{}", self.undo_hint())
             }
-            None => format!("«{name}» nel cestino"),
+            None => format!("{what} nel cestino"),
         });
         self.sidebar.scroll_to_selected()
     }
 
-    /// Ctrl+Z in the tree: the last deletion comes back.
-    fn undo_delete(&mut self) -> Task<Message> {
-        let Some(deleted) = self.sidebar.trash.pop() else {
-            return Task::none();
+    /// How to go back, for a message.
+    fn undo_hint(&self) -> String {
+        self.keymap
+            .shortcut(crate::commands::Cmd::Undo)
+            .map_or_else(String::new, |k| format!(" ({k} nell'albero per annullare)"))
+    }
+
+    /// Ctrl+Z in the tree: the last deletion comes back, what was moved or
+    /// renamed returns to its place.
+    fn undo_in_tree(&mut self) -> Task<Message> {
+        let deleted = match self.sidebar.trash.pop() {
+            Some(undo::Step::Deleted(deleted)) => deleted,
+            Some(undo::Step::Moved(moves)) => {
+                let back = moves.into_iter().rev().map(|(from, to)| (to, from));
+                return self.move_files(back.collect(), true);
+            }
+            None => return Task::none(),
         };
-        if let Err(e) = deleted.restore() {
-            self.show_modal(Modal::Error {
-                title: "Impossibile ripristinare".to_owned(),
-                details: e.to_string(),
+        let mut restored = Vec::new();
+        for deleted in deleted {
+            if let Err(e) = deleted.restore() {
+                self.show_modal(Modal::Error {
+                    title: "Impossibile ripristinare".to_owned(),
+                    details: e.to_string(),
+                });
+                break;
+            }
+            self.after_create(&deleted.path);
+            restored.push(deleted.path);
+        }
+        if !restored.is_empty() {
+            let what = names(&restored);
+            self.notice = Some(if restored.len() == 1 {
+                format!("{what} ripristinato")
+            } else {
+                format!("{what} ripristinati")
             });
+            self.sidebar.mark(restored);
+        }
+        self.sidebar.scroll_to_selected()
+    }
+
+    /// Renames or moves files and folders. The servers are asked first what
+    /// changes in the code (the imports): their edits are for the old paths.
+    fn move_files(&mut self, moves: Vec<(PathBuf, PathBuf)>, undoing: bool) -> Task<Message> {
+        if let Err(e) = can_move(&moves) {
+            self.move_failed(&e);
             return Task::none();
         }
-        self.after_create(&deleted.path);
-        self.sidebar.tree.selected = Some(deleted.path.clone());
-        let name = deleted.path.file_name().map_or_else(
-            || deleted.path.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-        self.notice = Some(format!("«{name}» ripristinato"));
+        let moving = Moving { moves, undoing };
+        let asked = self.lsp.manager().map_or_else(Vec::new, |m| {
+            m.will_rename_files(&moving.moves, MOVE_TIMEOUT)
+        });
+        if asked.is_empty() {
+            return self.finish_move(moving, Vec::new());
+        }
+        self.notice = Some("Aggiornamento degli import…".to_owned());
+        let asked: Vec<_> = asked
+            .into_iter()
+            .map(|(encoding, answer)| (self.edit_basis(encoding), answer))
+            .collect();
+        let answers = async move {
+            let mut edits = Vec::new();
+            for (basis, answer) in asked {
+                edits.push((basis, answer.await));
+            }
+            edits
+        };
+        Task::perform(answers, move |edits| {
+            Message::Tree(Msg::Moving(Box::new((moving.clone(), edits))))
+        })
+    }
+
+    /// The servers have answered, or have not in time (`None`).
+    fn finish_move(&mut self, moving: Moving, edits: Vec<Answer>) -> Task<Message> {
+        // The disk may have changed meanwhile: before touching the code.
+        if let Err(e) = can_move(&moving.moves) {
+            self.move_failed(&e);
+            return Task::none();
+        }
+        let (mut changed, mut problem) = (0, None);
+        for (basis, edit) in edits {
+            match edit {
+                Some(Some(edit)) => match self.apply_workspace_edit(&basis, edit) {
+                    Ok(summary) => changed += summary.files.len(),
+                    Err(e) => problem = Some(e),
+                },
+                Some(None) => {}
+                None => problem = Some("il server non ha risposto".to_owned()),
+            }
+        }
+        let mut done = Vec::new();
+        for (from, to) in moving.moves {
+            if let Err(e) = self.rename_file(&from, &to) {
+                self.move_failed(&e);
+                break;
+            }
+            done.push((from, to));
+        }
+        if done.is_empty() {
+            return Task::none();
+        }
+        let renamed = done.iter().all(|(from, to)| from.parent() == to.parent());
+        let to: Vec<PathBuf> = done.iter().map(|(_, to)| to.clone()).collect();
+        let what = names(&to);
+        let hint = if moving.undoing {
+            String::new()
+        } else {
+            self.sidebar.trash.push(undo::Step::Moved(done));
+            self.undo_hint()
+        };
+        let verb = match (renamed, to.len()) {
+            (true, 1) => "rinominato",
+            (true, _) => "rinominati",
+            (false, 1) => "spostato",
+            (false, _) => "spostati",
+        };
+        self.notice = Some(match (problem, changed) {
+            (Some(e), _) => format!("{what} {verb}, ma gli import non sono aggiornati: {e}"),
+            (None, 0) => format!("{what} {verb}{hint}"),
+            (None, n) => format!("{what} {verb}; import aggiornati in {n} file, da salvare"),
+        });
+        self.sidebar.mark(to);
         self.sidebar.scroll_to_selected()
+    }
+
+    fn move_failed(&mut self, e: &std::io::Error) {
+        self.show_modal(Modal::Error {
+            title: "Operazione non riuscita".to_owned(),
+            details: e.to_string(),
+        });
+    }
+
+    /// The button went up on the tree: the end of a click or of a drag.
+    fn tree_released(&mut self) -> Task<Message> {
+        let sidebar = &mut self.sidebar;
+        let Some(drag) = sidebar.drag.take() else {
+            return Task::none();
+        };
+        if !drag.moved {
+            return self.tree_clicked(drag.row);
+        }
+        let dir = drag.target(&sidebar.tree);
+        let moves: Vec<(PathBuf, PathBuf)> = drag
+            .paths
+            .into_iter()
+            // Already there, or a folder into itself.
+            .filter(|p| p.parent() != Some(dir.as_path()) && !dir.starts_with(p))
+            .filter_map(|p| Some((p.clone(), dir.join(p.file_name()?))))
+            .collect();
+        if moves.is_empty() {
+            return Task::none();
+        }
+        sidebar.focused = true;
+        let task = self.move_files(moves, false);
+        Task::batch([operation::focus(KEYBOARD_ID), task])
+    }
+
+    fn tree_clicked(&mut self, path: PathBuf) -> Task<Message> {
+        let sidebar = &mut self.sidebar;
+        sidebar.focused = true;
+        sidebar.menu = None;
+        sidebar.editing = None;
+        let m = modifiers();
+        if m.shift() {
+            sidebar.extend_to(path);
+        } else if keymap::primary(m) {
+            sidebar.toggle_mark(path);
+        } else {
+            sidebar.marks = None;
+            sidebar.tree.selected = Some(path.clone());
+            if path.is_dir() {
+                sidebar.tree.toggle(&path);
+            } else {
+                // The tree keeps the keyboard.
+                self.open_file(&path);
+            }
+        }
+        operation::focus(KEYBOARD_ID)
     }
 
     /// Opens `path` in a tab without moving the keyboard to the editor.
@@ -780,7 +1209,15 @@ impl App {
         }
         Some(match key {
             TreeKey::Step { down } => {
+                sidebar.marks = None;
                 sidebar.tree.step(down);
+                sidebar.scroll_to_selected()
+            }
+            TreeKey::Extend { down } => {
+                let before = sidebar.tree.selected.clone();
+                sidebar.tree.step(down);
+                let to = std::mem::replace(&mut sidebar.tree.selected, before)?;
+                sidebar.extend_to(to);
                 sidebar.scroll_to_selected()
             }
             TreeKey::Side { right } => {
@@ -810,13 +1247,18 @@ impl App {
                 if selected == sidebar.tree.root() {
                     return Some(Task::none());
                 }
-                match undo::Deleted::read(&selected) {
-                    Some(copy) => self.trash_path(&selected, Some(copy)),
+                let paths = outermost(sidebar.chosen());
+                match undo::Deleted::read_all(&paths) {
+                    Some(copies) => self.trash_paths(&paths, Some(copies)),
                     // Too large to undo: as from the menu, it asks.
                     None => self.tree_action(MenuAction::Delete, selected),
                 }
             }
-            TreeKey::Undo => self.undo_delete(),
+            TreeKey::Undo => self.undo_in_tree(),
+            TreeKey::Escape if sidebar.chosen().len() > 1 => {
+                sidebar.marks = None;
+                Task::none()
+            }
             TreeKey::Escape => {
                 sidebar.focused = false;
                 operation::focus(widget::EDITOR_ID)
@@ -846,6 +1288,7 @@ impl App {
 #[derive(Debug, Clone, Copy)]
 pub enum TreeKey {
     Step { down: bool },
+    Extend { down: bool },
     Side { right: bool },
     Enter,
     Rename,
@@ -873,6 +1316,100 @@ mod tests {
     use iced::keyboard::key::Named;
 
     use crate::ui_test::{MOD, TempDir, Ui};
+
+    fn drag(ui: &mut Ui, what: &str, to: &str) {
+        let from = ui.find(what).center();
+        ui.move_to(from.x, from.y);
+        ui.press();
+        let to = ui.find(to).center();
+        ui.move_to(to.x, to.y);
+        ui.shot("tree-drag");
+        ui.release();
+    }
+
+    fn click_with(ui: &mut Ui, what: &str, m: Modifiers) {
+        super::set_modifiers(m);
+        ui.click_on(what);
+        super::set_modifiers(Modifiers::empty());
+    }
+
+    #[test]
+    fn several_files_are_moved_deleted_and_restored() {
+        let dir = TempDir::new("tree-many");
+        for name in ["uno.txt", "due.txt", "tre.txt", "cartella/quattro.txt"] {
+            dir.write(name, name);
+        }
+        let there = |name: &str| dir.0.join(name).exists();
+        let mut ui = Ui::new(Workspace::new(&dir.0));
+        ui.click_on("uno.txt");
+        click_with(&mut ui, "tre.txt", MOD);
+        // The open document follows its file.
+        drag(&mut ui, "tre.txt", "cartella");
+        assert!(there("cartella/uno.txt") && there("cartella/tre.txt"));
+        assert!(!there("uno.txt") && !there("tre.txt") && there("due.txt"));
+        let path = ui
+            .app
+            .doc()
+            .buffer()
+            .path()
+            .map(std::path::Path::to_path_buf);
+        assert_eq!(path, Some(dir.0.join("cartella/uno.txt")));
+        assert_eq!(ui.app.sidebar.chosen().len(), 2);
+        ui.chord("z", MOD);
+        assert!(there("uno.txt") && there("tre.txt") && !there("cartella/uno.txt"));
+        // A folder into itself, or a file where it is: nothing.
+        drag(&mut ui, "cartella", "quattro.txt");
+        drag(&mut ui, "due.txt", "uno.txt");
+        assert!(there("cartella/quattro.txt") && there("due.txt"));
+        assert!(ui.app.modal.is_none());
+        // Nothing is replaced, and nothing is left halfway.
+        dir.write("cartella/uno.txt", "altro");
+        ui.click_on("due.txt");
+        click_with(&mut ui, "uno.txt", Modifiers::SHIFT);
+        assert_eq!(ui.app.sidebar.chosen().len(), 3);
+        drag(&mut ui, "due.txt", "cartella");
+        assert!(ui.app.modal.take().is_some());
+        assert!(there("due.txt") && there("tre.txt") && there("uno.txt"));
+        // Shift and the arrows, then Canc.
+        ui.click_on("due.txt");
+        ui.key(Named::ArrowDown, Modifiers::SHIFT);
+        ui.key(Named::Delete, Modifiers::empty());
+        assert!(!there("due.txt") && !there("tre.txt") && there("uno.txt"));
+        ui.chord("z", MOD);
+        assert!(there("due.txt") && there("tre.txt"));
+    }
+
+    #[test]
+    fn a_move_updates_the_code() {
+        use crate::code_action::tests::{use_fake_server, wait};
+        let dir = TempDir::new("tree-imports");
+        dir.write("cartella/x.txt", "");
+        let other = dir.write("altro.toml", "percorso = 1\n");
+        dir.write("mosso.toml", "a = 1\n");
+        let mut ws = Workspace::new(&dir.0);
+        ws.open(&other).unwrap();
+        let mut ui = Ui::new(ws);
+        let mut events = use_fake_server(&mut ui);
+        let doc = ui.app.ws.active_id();
+        wait(&mut ui, &mut events, "il server", |app| {
+            app.lsp
+                .manager()
+                .unwrap()
+                .server_of(doc)
+                .is_some_and(|s| s.client().is_some())
+        });
+        drag(&mut ui, "mosso.toml", "cartella");
+        let moved = dir.0.join("cartella/mosso.toml");
+        ui.wait("lo spostamento", |_| moved.exists());
+        ui.frame();
+        assert_eq!(ui.app.doc().rope().to_string(), "cartella/mosso.toml = 1\n");
+        // Back: the server is asked again (this one has nothing to change).
+        ui.chord("z", MOD);
+        ui.wait("il ritorno", |_| dir.0.join("mosso.toml").exists());
+        // What the server does not ask for goes at once.
+        drag(&mut ui, "x.txt", "altro.toml");
+        assert!(dir.0.join("x.txt").exists());
+    }
 
     #[test]
     fn delete_and_undo_in_the_tree() {

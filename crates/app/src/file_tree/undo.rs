@@ -1,4 +1,4 @@
-//! Annullare un'eliminazione dall'albero: prima di mandare un file o una
+//! Annullare ciò che si fa nell'albero. Eliminare: prima di mandare un file o una
 //! cartella nel cestino se ne tiene una copia in memoria, e Ctrl+Z la
 //! riscrive. Il cestino non dice dove ha messo un file (su macOS) e non lo
 //! restituisce allo stesso modo ovunque: la copia funziona dappertutto, e il
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 /// Above this the deletion is not kept: the tree asks first.
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
-/// The deletions that can be undone, the last at the end.
+/// The steps that can be undone, the last at the end.
 const MAX_KEPT: usize = 20;
 
 /// What was at a path.
@@ -26,19 +26,33 @@ pub struct Deleted {
     entry: Entry,
 }
 
+/// What Ctrl+Z in the tree goes back on.
+#[derive(Debug)]
+pub enum Step {
+    Deleted(Vec<Deleted>),
+    /// Moved or renamed: from and to.
+    Moved(Vec<(PathBuf, PathBuf)>),
+}
+
 impl Deleted {
-    /// A copy of `path`; None if it is too large, has links or cannot be read.
-    pub fn read(path: &Path) -> Option<Self> {
+    /// A copy of `paths`; None if they are too large, have links or cannot
+    /// be read.
+    pub fn read_all(paths: &[PathBuf]) -> Option<Vec<Self>> {
+        let mut total = 0;
+        paths.iter().map(|p| Self::read(p, &mut total)).collect()
+    }
+
+    fn read(path: &Path, total: &mut u64) -> Option<Self> {
         let meta = std::fs::symlink_metadata(path).ok()?;
         let entry = if meta.is_file() {
-            if meta.len() > MAX_BYTES {
+            *total += meta.len();
+            if *total > MAX_BYTES {
                 return None;
             }
             Entry::File(std::fs::read(path).ok()?)
         } else if meta.is_dir() {
             let mut entries = Vec::new();
-            let mut total = 0;
-            read_dir(path, Path::new(""), &mut entries, &mut total)?;
+            read_dir(path, Path::new(""), &mut entries, total)?;
             Entry::Dir(entries)
         } else {
             return None;
@@ -106,21 +120,21 @@ fn read_dir(
     Some(())
 }
 
-/// The deletions that Ctrl+Z in the tree undoes, the last first.
+/// The steps that Ctrl+Z in the tree undoes, the last first.
 #[derive(Debug, Default)]
 pub struct Trash {
-    kept: Vec<Deleted>,
+    kept: Vec<Step>,
 }
 
 impl Trash {
-    pub fn push(&mut self, deleted: Deleted) {
+    pub fn push(&mut self, step: Step) {
         if self.kept.len() == MAX_KEPT {
             self.kept.remove(0);
         }
-        self.kept.push(deleted);
+        self.kept.push(step);
     }
 
-    pub fn pop(&mut self) -> Option<Deleted> {
+    pub fn pop(&mut self) -> Option<Step> {
         self.kept.pop()
     }
 }
@@ -150,7 +164,7 @@ mod tests {
         dir.write("a/b/c.txt", "ciao");
         dir.write("a/d.txt", "");
         std::fs::create_dir_all(dir.0.join("a/vuota")).unwrap();
-        let deleted = Deleted::read(&dir.0.join("a")).unwrap();
+        let deleted = Deleted::read(&dir.0.join("a"), &mut 0).unwrap();
         to_trash(&dir.0.join("a")).unwrap();
         assert!(!dir.0.join("a").exists());
         deleted.restore().unwrap();

@@ -190,7 +190,7 @@ impl App {
     /// does not have) to the trash, from where Ctrl+Z in the tree restores it.
     pub(crate) fn discard_confirmed(&mut self, path: PathBuf, untracked: bool) -> Task<Message> {
         if untracked {
-            return self.delete_file(&path);
+            return self.delete_files(&[path]);
         }
         self.git_file_op(path, FileOp::Discard)
     }
@@ -294,7 +294,7 @@ impl App {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         match result {
             // Out of the index; on disk it stays a file nobody tracks.
-            Some(Ok(false)) if op == FileOp::Discard => return self.delete_file(&path),
+            Some(Ok(false)) if op == FileOp::Discard => return self.delete_files(&[path]),
             // The list says the rest.
             Some(Ok(_)) => match op {
                 FileOp::Discard => self.notice = Some(format!("«{name}» come nell'ultimo commit")),

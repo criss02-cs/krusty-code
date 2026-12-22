@@ -59,6 +59,10 @@ pub enum Global {
     Tab {
         back: bool,
     },
+    /// Shift+↑/↓ (the file tree).
+    Extend {
+        down: bool,
+    },
     /// ↑/↓ without modifiers (lists of the picker and of the completion).
     Arrow {
         down: bool,
@@ -293,6 +297,11 @@ pub fn fixed(key: &Key, m: Modifiers) -> Option<Global> {
         }
         Key::Named(arrow @ (Named::ArrowUp | Named::ArrowDown)) if m.is_empty() => {
             Some(Global::Arrow {
+                down: *arrow == Named::ArrowDown,
+            })
+        }
+        Key::Named(arrow @ (Named::ArrowUp | Named::ArrowDown)) if m == Modifiers::SHIFT => {
+            Some(Global::Extend {
                 down: *arrow == Named::ArrowDown,
             })
         }
@@ -613,7 +622,7 @@ mod tests {
         );
         assert_eq!(
             fixed(&named(Named::ArrowDown), Modifiers::SHIFT),
-            Some(Global::Other)
+            Some(Global::Extend { down: true })
         );
         assert_eq!(fixed(&named(Named::Shift), NONE), None);
         assert_eq!(fixed(&ch("a"), NONE), Some(Global::Other));

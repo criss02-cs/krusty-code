@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use globset::{GlobBuilder, GlobMatcher};
 use lsp_types::{
-    DidChangeWatchedFilesRegistrationOptions, FileChangeType, GlobPattern, OneOf,
-    RegistrationParams, UnregistrationParams, WatchKind,
+    DidChangeWatchedFilesRegistrationOptions, FileChangeType, FileOperationPatternKind,
+    FileOperationRegistrationOptions, GlobPattern, OneOf, RegistrationParams, UnregistrationParams,
+    WatchKind,
 };
 
 use crate::uri;
@@ -29,6 +30,19 @@ pub struct Watchers {
 /// `/` separators: the patterns are written that way.
 fn slashes(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
+}
+
+/// Whether a server is interested in what happens to `path` as a file.
+pub(crate) fn wants(options: &FileOperationRegistrationOptions, path: &Path, is_dir: bool) -> bool {
+    options.filters.iter().any(|f| {
+        let kind = match &f.pattern.matches {
+            Some(FileOperationPatternKind::File) => !is_dir,
+            Some(FileOperationPatternKind::Folder) => is_dir,
+            None => true,
+        };
+        kind && f.scheme.as_deref().is_none_or(|s| s == "file")
+            && glob(&f.pattern.glob).is_some_and(|g| g.is_match(slashes(path)))
+    })
 }
 
 fn glob(pattern: &str) -> Option<GlobMatcher> {

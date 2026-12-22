@@ -342,6 +342,8 @@ impl App {
                 }
             }
             Msg::Released => {
+                // The tree has had its own message, if it was there.
+                self.sidebar.cancel_drag();
                 let Some(drag) = self.panes.drag.take() else {
                     return Task::none();
                 };

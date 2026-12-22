@@ -26,9 +26,10 @@ use lsp_types::request::Request;
 use lsp_types::{
     DidChangeConfigurationParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
-    FileChangeType, FileEvent, InitializeParams, InitializeResult, ServerCapabilities,
-    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri,
-    VersionedTextDocumentIdentifier, WorkspaceFolder,
+    FileChangeType, FileEvent, FileOperationRegistrationOptions, InitializeParams,
+    InitializeResult, ServerCapabilities, TextDocumentIdentifier, TextDocumentItem,
+    TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier,
+    WorkspaceFileOperationsServerCapabilities, WorkspaceFolder,
 };
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
@@ -713,31 +714,71 @@ impl Manager {
         }
     }
 
+    /// The files among `renames` that `server` wants to know about.
+    fn renames_for(
+        server: &Server,
+        renames: &[(PathBuf, PathBuf)],
+        options: fn(
+            &WorkspaceFileOperationsServerCapabilities,
+        ) -> Option<&FileOperationRegistrationOptions>,
+    ) -> Vec<lsp_types::FileRename> {
+        let Some(options) = server
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.workspace.as_ref())
+            .and_then(|w| w.file_operations.as_ref())
+            .and_then(options)
+        else {
+            return Vec::new();
+        };
+        renames
+            .iter()
+            .filter(|(old, _)| uri::normalize(old).starts_with(&server.root))
+            // One of the two is on the disk: before the rename, or after it.
+            .filter(|(old, new)| crate::watch::wants(options, old, old.is_dir() || new.is_dir()))
+            .filter_map(|(old, new)| {
+                Some(lsp_types::FileRename {
+                    old_uri: uri::from_path(old)?.to_string(),
+                    new_uri: uri::from_path(new)?.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// `workspace/willRenameFiles`, before a rename: what each server wants
+    /// to change in the code (the imports), with its encoding. `None`: no
+    /// answer within `wait`. Not to the servers beside another, which would
+    /// make the same changes again.
+    pub fn will_rename_files(
+        &self,
+        renames: &[(PathBuf, PathBuf)],
+        wait: Duration,
+    ) -> Vec<(
+        Encoding,
+        impl Future<Output = Option<Option<lsp_types::WorkspaceEdit>>> + Send + 'static + use<>,
+    )> {
+        let mut asked = Vec::new();
+        for server in self.servers.iter().filter(|s| s.config.beside.is_none()) {
+            let files = Self::renames_for(server, renames, |f| f.will_rename.as_ref());
+            let Some(client) = server.client().filter(|_| !files.is_empty()) else {
+                continue;
+            };
+            let (_, answer) = client.request::<lsp_types::request::WillRenameFiles>(
+                lsp_types::RenameFilesParams { files },
+            );
+            let answer = self.timeout(wait, answer);
+            asked.push((server.encoding, async move { answer.await?.ok() }));
+        }
+        asked
+    }
+
     /// Files or folders renamed by the user: `workspace/didRenameFiles` to
     /// the running servers that want it and whose root contains them. (The
     /// open documents are reopened under their new paths by `open`.)
     pub fn did_rename_files(&self, renames: &[(PathBuf, PathBuf)]) {
         for server in &self.servers {
-            let wants = server
-                .capabilities
-                .as_ref()
-                .and_then(|c| c.workspace.as_ref())
-                .and_then(|w| w.file_operations.as_ref())
-                .is_some_and(|f| f.did_rename.is_some());
-            let Some(client) = server.client().filter(|_| wants) else {
-                continue;
-            };
-            let files: Vec<lsp_types::FileRename> = renames
-                .iter()
-                .filter(|(old, _)| uri::normalize(old).starts_with(&server.root))
-                .filter_map(|(old, new)| {
-                    Some(lsp_types::FileRename {
-                        old_uri: uri::from_path(old)?.to_string(),
-                        new_uri: uri::from_path(new)?.to_string(),
-                    })
-                })
-                .collect();
-            if !files.is_empty() {
+            let files = Self::renames_for(server, renames, |f| f.did_rename.as_ref());
+            if let Some(client) = server.client().filter(|_| !files.is_empty()) {
                 client.notify::<lsp_types::notification::DidRenameFiles>(
                     lsp_types::RenameFilesParams { files },
                 );
@@ -1096,7 +1137,7 @@ fn initialize_params(
                 "executeCommand": { "dynamicRegistration": false },
                 // Text edits only: no file creation, renaming or deletion.
                 "workspaceEdit": { "documentChanges": true },
-                "fileOperations": { "didRename": true },
+                "fileOperations": { "didRename": true, "willRename": true },
                 "didChangeWatchedFiles": {
                     "dynamicRegistration": true,
                     "relativePatternSupport": true

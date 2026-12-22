@@ -407,7 +407,10 @@ impl App {
             | Message::SettingsUi(_)
             | Message::Welcome(_)
             | Message::CloseWindow => true,
-            Message::Tree(msg) => !matches!(msg, file_tree::Msg::Scrolled { .. }),
+            Message::Tree(msg) => !matches!(
+                msg,
+                file_tree::Msg::Scrolled { .. } | file_tree::Msg::Moving(_)
+            ),
             Message::ProjectSearch(msg) => !matches!(
                 msg,
                 project_search::Msg::Results(..)
@@ -902,12 +905,14 @@ impl App {
         }
         if key == Global::Escape {
             self.panes.cancel_drag();
+            self.sidebar.cancel_drag();
         }
         // Keys that do something else close the completion.
         if !matches!(
             key,
             Global::Other
                 | Global::Arrow { .. }
+                | Global::Extend { .. }
                 | Global::Side { .. }
                 | Global::Delete
                 | Global::Enter { .. }
@@ -949,6 +954,7 @@ impl App {
         if self.omnibar.is_none() && status == event::Status::Ignored {
             let tree_key = match key {
                 Global::Arrow { down } => Some(file_tree::TreeKey::Step { down }),
+                Global::Extend { down } => Some(file_tree::TreeKey::Extend { down }),
                 Global::Side { right } => Some(file_tree::TreeKey::Side { right }),
                 Global::Enter { shift: false } => Some(file_tree::TreeKey::Enter),
                 Global::Escape => Some(file_tree::TreeKey::Escape),
@@ -1018,6 +1024,7 @@ impl App {
             | Global::EnterAside
             | Global::Tab { .. }
             | Global::Arrow { .. }
+            | Global::Extend { .. }
             | Global::Side { .. }
             | Global::Delete
             | Global::Other => Task::none(),
@@ -1790,9 +1797,9 @@ impl App {
                 _ => Task::none(),
             };
         }
-        if let Modal::ConfirmDelete { path, .. } = &modal {
+        if let Modal::ConfirmDelete { paths, .. } = &modal {
             return match choice {
-                Choice::Save => self.delete_file(path),
+                Choice::Save => self.delete_files(paths),
                 _ => Task::none(),
             };
         }
@@ -2010,6 +2017,10 @@ fn global_event(event: Event, status: event::Status, window: window::Id) -> Opti
         }
         Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
             file_tree::set_cursor(position);
+            None
+        }
+        Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
+            file_tree::set_modifiers(m);
             None
         }
         // The side buttons of the mouse: back and forward in the history.

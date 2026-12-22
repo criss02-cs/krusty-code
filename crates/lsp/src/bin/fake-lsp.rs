@@ -241,7 +241,10 @@ impl Server {
                             "full": true
                         },
                         "codeActionProvider": { "resolveProvider": true },
-                        "executeCommandProvider": { "commands": ["fake.prepend"] }
+                        "executeCommandProvider": { "commands": ["fake.prepend"] },
+                        "workspace": { "fileOperations": { "willRename": {
+                            "filters": [{ "pattern": { "glob": "**/*.toml", "matches": "file" } }]
+                        } } }
                     }
                 })
             }
@@ -344,6 +347,7 @@ impl Server {
                 }
             }
             "textDocument/rename" => self.rename(params),
+            "workspace/willRenameFiles" => self.will_rename(params),
             "textDocument/inlayHint" => {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
                 match self.docs.get(uri) {
@@ -462,6 +466,27 @@ impl Server {
             }));
         }
         Value::Array(out)
+    }
+
+    /// `percorso` in the open documents becomes the new path of the file.
+    fn will_rename(&self, params: &Value) -> Value {
+        let new = params["files"][0]["newUri"].as_str().unwrap_or_default();
+        let new = new.parse::<Uri>().ok().and_then(|u| uri::to_path(&u));
+        let new = new.map(|p| uri::normalize(&p)).unwrap_or_default();
+        let root = self.root.as_deref().map(uri::normalize).unwrap_or_default();
+        let new = new.strip_prefix(&root).unwrap_or(&new);
+        let new = new.to_string_lossy().replace('\\', "/");
+        let mut changes = serde_json::Map::new();
+        for (uri, doc) in &self.docs {
+            let edits: Vec<Value> = occurrences(&doc.text, "percorso", self.opts.utf8)
+                .into_iter()
+                .map(|range| json!({ "range": range, "newText": new }))
+                .collect();
+            if !edits.is_empty() {
+                changes.insert(uri.clone(), Value::Array(edits));
+            }
+        }
+        json!({ "changes": changes })
     }
 
     fn rename(&self, params: &Value) -> Value {

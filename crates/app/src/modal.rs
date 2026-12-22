@@ -24,7 +24,7 @@ pub enum Modal {
     },
     /// "Move `name` to the trash?" (from the file tree).
     ConfirmDelete {
-        path: std::path::PathBuf,
+        paths: Vec<std::path::PathBuf>,
         name: String,
     },
     /// "Discard the changes to `name`?" (the GIT view); a file git does not
