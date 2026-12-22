@@ -4,7 +4,7 @@ members = ["crates/core", "crates/syntax", "crates/lsp", "crates/config", "crate
 
 [workspace.package]
 edition = "2024"
-version = "0.2.2"
+version = "0.2.3"
 license = "MIT OR Apache-2.0"
 
 [workspace.lints.rust]
