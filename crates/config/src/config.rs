@@ -163,6 +163,8 @@ pub struct Terminal {
     /// Ids of the commands whose shortcuts work in the terminal too,
     /// instead of going to the shell.
     pub app_keys: Vec<String>,
+    /// Asks before closing a terminal where a program is running.
+    pub confirm_close: bool,
 }
 
 const APP_KEYS: &[&str] = &[
@@ -180,6 +182,7 @@ impl Default for Terminal {
             args: Vec::new(),
             scrollback: 10_000,
             app_keys: APP_KEYS.iter().map(ToString::to_string).collect(),
+            confirm_close: true,
         }
     }
 }

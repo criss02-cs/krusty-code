@@ -390,6 +390,17 @@ impl App {
         }
     }
 
+    /// With the program of the system.
+    pub(crate) fn open_address(&mut self, url: &str) {
+        let lower = url.to_ascii_lowercase();
+        let known = ["http://", "https://", "mailto:"];
+        if !known.iter().any(|p| lower.starts_with(p)) {
+            self.notice = Some(format!("Link non previsto: {url}"));
+        } else if let Err(e) = open_external(url) {
+            self.notice = Some(format!("Impossibile aprire il link: {e}"));
+        }
+    }
+
     /// Addresses go to the browser; files (relative to the document) open
     /// in the editor.
     fn open_link(&mut self, url: &str) -> Task<Message> {
@@ -398,9 +409,7 @@ impl App {
             .iter()
             .any(|p| lower.starts_with(p))
         {
-            if let Err(e) = open_external(url) {
-                self.notice = Some(format!("Impossibile aprire il link: {e}"));
-            }
+            self.open_address(url);
             return Task::none();
         }
         // Anchors in the same document: nothing to open.

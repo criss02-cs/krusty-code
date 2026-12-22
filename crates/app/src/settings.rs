@@ -87,6 +87,8 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # scrollback = 10000
 # Comandi le cui scorciatoie valgono anche nel terminale: le altre vanno alla shell.
 # app_keys = ["terminal.toggle", "omnibar.open", "file.quick_open", "palette.open", "settings.open"]
+# Chiede prima di chiudere un terminale con un programma in esecuzione.
+# confirm_close = true
 
 [log]
 # Quanto si scrive nel log ("Apri log" nella palette): "off", "error", "warn",

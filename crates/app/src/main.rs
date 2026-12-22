@@ -556,6 +556,7 @@ impl App {
                 // The editor has the focus again (a click): the field goes.
                 self.rename = None;
                 self.sidebar.focused = false;
+                self.terminals.leave_find();
                 self.edit(edit.action)
             }
             Message::Search(msg) => self.search_message(msg),
@@ -664,26 +665,13 @@ impl App {
                 Some(path) => self.open(path),
                 None => Task::none(),
             },
-            Message::FolderPicked(path) => {
-                if let Some(path) = path {
-                    let same = |root: &Path| root.canonicalize().ok() == path.canonicalize().ok();
-                    let same = self.ws.root().is_some_and(same);
-                    self.ws.set_root(path);
-                    self.sidebar.tree = self.ws.root().map_or_else(Tree::empty, Tree::new);
-                    self.remember_folder();
-                    self.start_watcher();
-                    self.git.folder_changed();
-                    // Another project, maybe another `.krustycode/config.toml`.
-                    self.load_settings();
-                    // It lists the old root's files.
-                    self.omnibar = None;
-                    if !same {
-                        self.session_folder_changed();
-                        let terminals = self.terminals_folder_changed();
-                        return Task::batch([terminals, operation::focus(widget::EDITOR_ID)]);
-                    }
+            Message::FolderPicked(None) => operation::focus(widget::EDITOR_ID),
+            Message::FolderPicked(Some(path)) => {
+                let closing = terminal::Closing::Folder(path.clone());
+                if !self.is_root(&path) && self.asks_about_terminals(&closing) {
+                    return operation::focus(file_tree::KEYBOARD_ID);
                 }
-                operation::focus(widget::EDITOR_ID)
+                self.change_folder(path)
             }
             Message::SavePicked { id, path, closing } => self.save_picked(id, path, closing),
             Message::Modal(choice) => self.modal_choice(choice),
@@ -936,6 +924,18 @@ impl App {
         if let Some(task) = self.omnibar_key(key) {
             return task;
         }
+        // So has the one that searches in the terminal.
+        if self.terminals.finding() {
+            let msg = match key {
+                Global::Escape => Some(terminal::Msg::FindClose),
+                Global::Enter { shift } => Some(terminal::Msg::Find { up: !shift }),
+                Global::Arrow { down } => Some(terminal::Msg::Find { up: !down }),
+                _ => None,
+            };
+            if let Some(msg) = msg {
+                return self.terminal_message(msg);
+            }
+        }
         // The settings have it; a command closes them (see `run`).
         if self.settings_ui.is_some() {
             match key {
@@ -1062,6 +1062,7 @@ impl App {
         }
         match cmd {
             Cmd::ToggleTerminal => self.toggle_terminal(),
+            Cmd::TerminalFind => self.open_terminal_find(),
             Cmd::Problems => self.toggle_problems(),
             Cmd::SwitchBranch => self.open_branches(),
             Cmd::GitCommit => self.git_command(git::Op::Commit),
@@ -1597,6 +1598,30 @@ impl App {
         Task::none()
     }
 
+    fn is_root(&self, path: &Path) -> bool {
+        let same = |root: &Path| root.canonicalize().ok() == path.canonicalize().ok();
+        self.ws.root().is_some_and(same)
+    }
+
+    fn change_folder(&mut self, path: PathBuf) -> Task<Message> {
+        let same = self.is_root(&path);
+        self.ws.set_root(path);
+        self.sidebar.tree = self.ws.root().map_or_else(Tree::empty, Tree::new);
+        self.remember_folder();
+        self.start_watcher();
+        self.git.folder_changed();
+        // Another project, maybe another `.krustycode/config.toml`.
+        self.load_settings();
+        // It lists the old root's files.
+        self.omnibar = None;
+        let focus = operation::focus(widget::EDITOR_ID);
+        if same {
+            return focus;
+        }
+        self.session_folder_changed();
+        Task::batch([self.terminals_folder_changed(), focus])
+    }
+
     fn convert_to_utf8(&mut self) -> Task<Message> {
         let id = self.ws.active_id();
         if let Some(doc) = self.ws.get_mut(id) {
@@ -1614,6 +1639,13 @@ impl App {
     /// With the session safe on disk nothing is asked: the next start brings
     /// the unsaved changes back.
     fn request_quit(&mut self) -> Task<Message> {
+        if self.closing.is_none() && self.asks_about_terminals(&terminal::Closing::Quit) {
+            return operation::focus(file_tree::KEYBOARD_ID);
+        }
+        self.quit_now()
+    }
+
+    fn quit_now(&mut self) -> Task<Message> {
         if self.closing.is_none() && self.flush_session() {
             return self.quit();
         }
@@ -1719,6 +1751,15 @@ impl App {
                 Choice::Save => self.install_confirmed(command),
                 _ => Task::none(),
             };
+        }
+        if let Modal::TerminalsRunning { closing, .. } = modal {
+            if choice == Choice::Save {
+                return self.terminals_confirmed(closing);
+            }
+            return operation::focus(match closing {
+                terminal::Closing::Tab(_) => widget::terminal::TERMINAL_ID,
+                _ => widget::EDITOR_ID,
+            });
         }
         if let Modal::ConfirmReplace { .. } = modal {
             return match choice {

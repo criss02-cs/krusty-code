@@ -803,7 +803,13 @@ impl App {
     }
 
     /// A result was chosen: the file, the match selected and centered.
-    fn open_match(&mut self, path: &Path, line: usize, from: usize, to: usize) -> Task<Message> {
+    pub(crate) fn open_match(
+        &mut self,
+        path: &Path,
+        line: usize,
+        from: usize,
+        to: usize,
+    ) -> Task<Message> {
         let place = self.place();
         let id = match self.ws.open(path) {
             Ok(id) => id,

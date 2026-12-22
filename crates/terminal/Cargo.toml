@@ -8,5 +8,9 @@ license.workspace = true
 alacritty_terminal = { version = "0.26", default-features = false }
 portable-pty = "0.9"
 
+[target.'cfg(windows)'.dependencies]
+# The programs started from a shell: the pty does not tell them there.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+
 [lints]
 workspace = true

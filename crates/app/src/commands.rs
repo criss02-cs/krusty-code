@@ -99,6 +99,7 @@ pub enum Cmd {
     NewTerminal,
     TerminalCopy,
     TerminalPaste,
+    TerminalFind,
 }
 
 /// Where a command's keys are handled.
@@ -179,6 +180,12 @@ const TERMINAL_PASTE: &[&str] = if cfg!(target_os = "macos") {
     &["ctrl+shift+v", "cmd+v"]
 } else {
     &["ctrl+shift+v"]
+};
+
+const TERMINAL_FIND: &[&str] = if cfg!(target_os = "macos") {
+    &["ctrl+shift+f", "cmd+f"]
+} else {
+    &["ctrl+shift+f"]
 };
 
 /// Elsewhere Alt+F4 closes the window.
@@ -486,6 +493,12 @@ pub static COMMANDS: &[Info] = &[
         "terminal.paste",
         "Terminale: incolla",
         TERMINAL_PASTE,
+    ),
+    terminal(
+        Cmd::TerminalFind,
+        "terminal.find",
+        "Terminale: cerca",
+        TERMINAL_FIND,
     ),
     app(Cmd::Find, "find", "Cerca", &["mod+f"]),
     app(Cmd::FindReplace, "find.replace", "Sostituisci", &["mod+h"]),

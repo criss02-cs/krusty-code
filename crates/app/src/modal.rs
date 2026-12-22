@@ -78,6 +78,11 @@ pub enum Modal {
         unsaved: usize,
         report: Option<std::path::PathBuf>,
     },
+    /// Closing would stop the programs of these terminals.
+    TerminalsRunning {
+        names: Vec<String>,
+        closing: crate::terminal::Closing,
+    },
     /// A report with only OK (e.g. the files a rename changed).
     Info {
         title: String,
@@ -106,6 +111,7 @@ impl Modal {
             | Self::DiskConflict { .. }
             | Self::Restore { .. }
             | Self::ConfirmReplace { .. }
+            | Self::TerminalsRunning { .. }
             | Self::ConfirmInstall { .. } => Choice::Save,
             // Reloading can be undone, overwriting cannot.
             Self::SaveConflict { .. } => Choice::Discard,
@@ -218,6 +224,26 @@ impl Modal {
                     action("Mettila da parte", Choice::Discard, Kind::Secondary),
                     space::horizontal(),
                     action("Riapri", Choice::Save, Kind::Primary),
+                ]
+                .spacing(2.0 * GRID)
+                .into(),
+            ),
+            Self::TerminalsRunning { names, .. } => (
+                "Programma in esecuzione",
+                match names.as_slice() {
+                    [name] => {
+                        format!("Nel terminale «{name}» c'è un programma in esecuzione. Fermarlo?")
+                    }
+                    _ => format!(
+                        "In {} terminali c'è un programma in esecuzione: {}. Fermarli?",
+                        names.len(),
+                        names.join(", ")
+                    ),
+                },
+                row![
+                    space::horizontal(),
+                    action("Annulla", Choice::Dismiss, Kind::Secondary),
+                    action("Ferma e chiudi", Choice::Save, Kind::Danger),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),

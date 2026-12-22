@@ -3,11 +3,13 @@
 //! messaggi; un `Redraw` aggiorna solo l'istantanea disegnata, senza passare
 //! dalla sincronizzazione dei documenti.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use editor_terminal::{Frame, Mouse, Notice, Options, Palette, Rgb, Size, Terminal};
+use editor_terminal::{Frame, Link, Mouse, Notice, Options, Palette, Rgb, Size, Target, Terminal};
 use iced::futures::channel::mpsc::unbounded;
-use iced::widget::{column, container, hover, mouse_area, opaque, operation, row, space, stack};
+use iced::widget::{
+    Id, column, container, hover, mouse_area, opaque, operation, row, space, stack,
+};
 use iced::{Alignment, Element, Length, Task, mouse};
 
 use crate::commands::{Cmd, by_id};
@@ -35,6 +37,30 @@ pub enum Msg {
     StartResize,
     Resize(f32),
     EndResize,
+    /// The field that searches in the history.
+    FindInput(String),
+    Find {
+        up: bool,
+    },
+    FindClose,
+}
+
+/// What closes terminals, waiting for the user if a program is running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closing {
+    Tab(u64),
+    /// Another folder.
+    Folder(PathBuf),
+    Quit,
+}
+
+pub const FIND_ID: Id = Id::new("terminal-find");
+
+struct Find {
+    text: String,
+    missing: bool,
+    /// The field has the keyboard, for what we know.
+    focused: bool,
 }
 
 struct Tab {
@@ -48,6 +74,8 @@ struct Tab {
     busy: bool,
     /// The pressed button selects text: the program does not want it.
     selecting: bool,
+    /// Under the mouse, with Ctrl.
+    link: Option<Link>,
 }
 
 impl Tab {
@@ -78,6 +106,7 @@ pub struct Terminals {
     next_id: u64,
     palette: Palette,
     app_keys: Vec<Cmd>,
+    find: Option<Find>,
 }
 
 impl Default for Terminals {
@@ -96,8 +125,14 @@ impl Default for Terminals {
             next_id: 0,
             palette: palette(&AppTheme::dark()),
             app_keys: Vec::new(),
+            find: None,
         }
     }
+}
+
+fn tab_link(t: &Terminals) -> &[editor_terminal::Span] {
+    let link = t.tabs.get(t.active).and_then(|tab| tab.link.as_ref());
+    link.map_or(&[], |l| &l.spans)
 }
 
 fn palette(theme: &AppTheme) -> Palette {
@@ -179,12 +214,25 @@ impl Terminals {
         })
     }
 
+    /// The field of the search has the keyboard.
+    pub fn finding(&self) -> bool {
+        self.find.as_ref().is_some_and(|f| f.focused)
+    }
+
+    /// The keyboard has gone elsewhere.
+    pub fn leave_find(&mut self) {
+        if let Some(find) = &mut self.find {
+            find.focused = false;
+        }
+    }
+
     fn current(&mut self) -> Option<&mut Tab> {
         self.tabs.get_mut(self.active)
     }
 
     fn hide(&mut self) -> Task<Message> {
         self.visible = false;
+        self.find = None;
         self.focused = false;
         operation::focus(widget::EDITOR_ID)
     }
@@ -297,6 +345,7 @@ impl App {
             title: None,
             busy: false,
             selecting: false,
+            link: None,
         });
         t.active = t.tabs.len() - 1;
         Task::run(rx, move |notice| Message::Term(Msg::Notice(id, notice)))
@@ -315,7 +364,19 @@ impl App {
                 }
                 return operation::focus(TERMINAL_ID);
             }
-            Msg::Close(id) => return t.close(id),
+            Msg::Close(id) => return self.close_terminals(Closing::Tab(id)),
+            Msg::FindInput(text) => {
+                if let Some(find) = &mut t.find {
+                    find.text = text;
+                    find.focused = true;
+                }
+                self.find_in_terminal(true, false);
+            }
+            Msg::Find { up } => self.find_in_terminal(up, true),
+            Msg::FindClose => {
+                t.find = None;
+                return operation::focus(TERMINAL_ID);
+            }
             Msg::New => return self.new_terminal(),
             Msg::Hide => return t.hide(),
             Msg::StartResize => t.resizing = Some((file_tree::cursor().y, t.height)),
@@ -338,7 +399,11 @@ impl App {
         match notice {
             // A hidden one is not asked for its frame: no more redraws come
             // from it until it is shown again.
-            Notice::Redraw if on_screen => tab.refresh(),
+            Notice::Redraw if on_screen => {
+                // It may be elsewhere now.
+                tab.link = None;
+                tab.refresh();
+            }
             Notice::Redraw => tab.busy = tab.terminal.busy(),
             Notice::Title(title) => tab.title = title,
             Notice::Copy(text) => self.copy_text(text),
@@ -373,19 +438,41 @@ impl App {
                     tab.terminal.focus(focused);
                 }
                 if focused {
+                    t.leave_find();
                     self.sidebar.focused = false;
                     self.chord = None;
                 }
                 return Task::none();
             }
             TermEvent::Run(cmd) => return self.run(cmd),
+            TermEvent::Hover(cell) => {
+                let link = cell.and_then(|cell| self.terminal_link(cell));
+                if let Some(tab) = self.terminals.current() {
+                    tab.link = link;
+                }
+                return Task::none();
+            }
+            TermEvent::Press {
+                button: 0,
+                cell,
+                open: true,
+                ..
+            } => {
+                if let Some(link) = self.terminal_link(cell) {
+                    return self.open_terminal_link(link.target);
+                }
+            }
             _ => {}
         }
+        let t = &mut self.terminals;
         let Some(tab) = t.current() else {
             return Task::none();
         };
         match event {
-            TermEvent::Resize(_) | TermEvent::Focus(_) | TermEvent::Run(_) => {}
+            TermEvent::Resize(_)
+            | TermEvent::Focus(_)
+            | TermEvent::Run(_)
+            | TermEvent::Hover(_) => {}
             TermEvent::Key(key, mods) => {
                 tab.terminal.key(key, mods);
             }
@@ -396,6 +483,7 @@ impl App {
                 right,
                 clicks,
                 mods,
+                open: _,
             } => {
                 // Shift selects even where the program uses the mouse.
                 let used = !mods.shift && tab.terminal.mouse(Mouse::Press(button), cell, mods);
@@ -430,6 +518,112 @@ impl App {
         // The history, the selection: nothing comes from the shell.
         tab.refresh();
         Task::none()
+    }
+
+    /// The titles of the terminals with a program running.
+    fn running_terminals(&self, closing: &Closing) -> Vec<String> {
+        if !self.settings.config.terminal.confirm_close {
+            return Vec::new();
+        }
+        let tabs = self.terminals.tabs.iter();
+        tabs.filter(|t| !matches!(closing, Closing::Tab(id) if *id != t.id))
+            .filter(|t| t.terminal.running())
+            .map(|t| self.terminal_title(t.id))
+            .collect()
+    }
+
+    /// Asks before `closing` if it would stop a program: true, it asked.
+    pub(crate) fn asks_about_terminals(&mut self, closing: &Closing) -> bool {
+        let names = self.running_terminals(closing);
+        if names.is_empty() {
+            return false;
+        }
+        self.show_modal(Modal::TerminalsRunning {
+            names,
+            closing: closing.clone(),
+        });
+        true
+    }
+
+    fn close_terminals(&mut self, closing: Closing) -> Task<Message> {
+        if self.asks_about_terminals(&closing) {
+            // Enter and Esc are for the question.
+            return operation::focus(file_tree::KEYBOARD_ID);
+        }
+        self.terminals_confirmed(closing)
+    }
+
+    pub(crate) fn terminals_confirmed(&mut self, closing: Closing) -> Task<Message> {
+        match closing {
+            Closing::Tab(id) => {
+                let close = self.terminals.close(id);
+                if self.terminals.visible && !self.terminals.problems {
+                    return Task::batch([close, operation::focus(TERMINAL_ID)]);
+                }
+                close
+            }
+            Closing::Folder(path) => self.change_folder(path),
+            Closing::Quit => self.quit_now(),
+        }
+    }
+
+    /// The link in a cell: a file only if it exists.
+    fn terminal_link(&mut self, cell: (usize, usize)) -> Option<Link> {
+        let mut link = self.terminals.current()?.terminal.link(cell)?;
+        if let Target::File { path, .. } = &mut link.target {
+            // The shell may be elsewhere, but does not say where.
+            let full = match self.ws.root() {
+                Some(root) => root.join(&path),
+                None => PathBuf::from(&path),
+            };
+            if !full.is_absolute() || !full.is_file() {
+                return None;
+            }
+            *path = full.to_string_lossy().into_owned();
+        }
+        Some(link)
+    }
+
+    fn open_terminal_link(&mut self, target: Target) -> Task<Message> {
+        match target {
+            Target::Url(url) => {
+                self.open_address(&url);
+                Task::none()
+            }
+            Target::File { path, line, column } => {
+                let column = column.unwrap_or(1) - 1;
+                self.open_match(Path::new(&path), line.unwrap_or(1) - 1, column, column)
+            }
+        }
+    }
+
+    /// Ctrl+Shift+F in the terminal: a field that searches in the history.
+    pub(crate) fn open_terminal_find(&mut self) -> Task<Message> {
+        let selected = self.terminals.current();
+        let selected = selected.and_then(|tab| tab.terminal.selected_text());
+        let t = &mut self.terminals;
+        if !t.visible || t.problems || t.tabs.is_empty() {
+            return Task::none();
+        }
+        let old = t.find.take().map(|f| f.text);
+        t.find = Some(Find {
+            text: selected
+                .filter(|s| !s.contains('\n'))
+                .or(old)
+                .unwrap_or_default(),
+            missing: false,
+            focused: true,
+        });
+        Task::batch([operation::focus(FIND_ID), operation::select_all(FIND_ID)])
+    }
+
+    fn find_in_terminal(&mut self, up: bool, again: bool) {
+        let t = &mut self.terminals;
+        let (Some(find), Some(tab)) = (&mut t.find, t.tabs.get_mut(t.active)) else {
+            return;
+        };
+        find.missing = !tab.terminal.find(&find.text, up, again) && !find.text.is_empty();
+        tab.refresh();
     }
 
     pub(crate) fn terminal_copy(&mut self) {
@@ -543,6 +737,23 @@ impl App {
             row(tabs).spacing(GRID),
             button(Icon::Plus, Msg::New),
             space().width(Length::Fill),
+            t.find.as_ref().filter(|_| !t.problems).map(|find| {
+                let field = ui::field("Cerca nel terminale", &find.text, theme)
+                    .id(FIND_ID)
+                    .on_input(|text| Message::Term(Msg::FindInput(text)))
+                    .width(60.0 * GRID);
+                row![
+                    // Always there: the field would lose the keyboard.
+                    ui::small(if find.missing { "Nessun risultato" } else { "" })
+                        .color(color(theme.ui.muted)),
+                    field,
+                    button(Icon::ArrowUp, Msg::Find { up: true }),
+                    button(Icon::ArrowDown, Msg::Find { up: false }),
+                    button(Icon::Close, Msg::FindClose),
+                ]
+                .spacing(GRID)
+                .align_y(Alignment::Center)
+            }),
             button(Icon::ChevronDown, Msg::Hide)
         ]
         .spacing(GRID)
@@ -552,6 +763,7 @@ impl App {
         let view = TerminalView {
             frame: t.tabs.get(t.active).map(|tab| &tab.frame),
             size: t.size,
+            link: tab_link(t),
             theme: &self.theme,
             font: &self.settings.font,
             keymap: &self.keymap,
@@ -771,5 +983,108 @@ mod tests {
         ui.type_text(":qa!");
         ui.key(Named::Enter, NONE);
         wait(&mut ui, "fine", |app| app.terminals.tabs.is_empty());
+    }
+}
+
+/// With the shell that every Windows has.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use editor_core::Workspace;
+    use iced::keyboard::{Modifiers, key::Named};
+
+    use super::*;
+    use crate::modal::Choice;
+    use crate::ui_test::{TempDir, Ui};
+
+    #[test]
+    fn links_search_and_the_question_before_closing() {
+        const NONE: Modifiers = Modifiers::empty();
+        let dir = TempDir::new("term-windows");
+        dir.write("b.txt", "uno\ndue\ntre\n");
+        let mut ws = Workspace::new(&dir.0);
+        ws.open(dir.write("a.txt", "testo\n")).unwrap();
+        let mut ui = Ui::new(ws);
+        let config = &mut ui.app.settings.config.terminal;
+        config.shell = Some("cmd.exe".into());
+        config.args = vec!["/q".into(), "/k".into(), "prompt $g".into()];
+        let screen = |app: &App| {
+            let tab = app.terminals.tabs.first();
+            tab.map_or_else(String::new, |t| t.frame.text())
+        };
+        ui.chord("`", Modifiers::CTRL);
+        ui.wait("shell", |app| screen(app).contains('>'));
+        ui.type_text("echo in b.txt:2:3 qui");
+        ui.key(Named::Enter, NONE);
+        ui.wait("risposta", |app| {
+            screen(app).lines().any(|l| l.starts_with("in b.txt"))
+        });
+
+        // The file is a link, the words around it are not.
+        let text = screen(&ui.app);
+        let row = text
+            .lines()
+            .position(|l| l.starts_with("in b.txt"))
+            .unwrap();
+        let hover = |cell| Message::Term(Msg::Event(TermEvent::Hover(cell)));
+        ui.send(hover(Some((1, row))));
+        assert!(tab_link(&ui.app.terminals).is_empty());
+        ui.send(hover(Some((5, row))));
+        assert_eq!(tab_link(&ui.app.terminals).len(), 1);
+
+        // The search selects; Esc gives the keyboard back.
+        ui.chord("f", Modifiers::CTRL | Modifiers::SHIFT);
+        assert!(ui.app.terminals.finding());
+        ui.type_text("B.t");
+        assert!(ui.app.terminals.find.as_ref().unwrap().missing);
+        ui.key(Named::Backspace, NONE);
+        ui.key(Named::Backspace, NONE);
+        ui.key(Named::Backspace, NONE);
+        ui.type_text("b.t");
+        let selected = |ui: &mut Ui| {
+            let tab = ui.app.terminals.current().unwrap();
+            tab.terminal.selected_text()
+        };
+        assert_eq!(selected(&mut ui).as_deref(), Some("b.t"));
+        ui.key(Named::Enter, NONE);
+        assert_eq!(selected(&mut ui).as_deref(), Some("b.t"));
+        ui.send(hover(Some((5, row))));
+        ui.shot("terminal-find");
+        ui.key(Named::Escape, NONE);
+        assert!(ui.app.terminals.find.is_none() && ui.app.terminals.focused());
+
+        let press = TermEvent::Press {
+            button: 0,
+            cell: (5, row),
+            right: false,
+            clicks: 1,
+            mods: editor_terminal::Mods::default(),
+            open: true,
+        };
+        ui.send(Message::Term(Msg::Event(press)));
+        assert_eq!(ui.app.doc().buffer().display_name(), "b.txt");
+        assert_eq!(ui.app.primary().head, 6);
+
+        // Nothing running: no question. Then a program.
+        let id = ui.app.terminals.tabs[0].id;
+        assert!(!ui.app.asks_about_terminals(&Closing::Tab(id)));
+        ui.send(Message::Term(Msg::Activate(id)));
+        ui.type_text("ping -n 60 127.0.0.1");
+        ui.key(Named::Enter, NONE);
+        ui.wait("ping", |app| app.terminals.tabs[0].terminal.running());
+        ui.send(Message::CloseWindow);
+        assert!(ui.app.modal.is_some());
+        ui.key(Named::Escape, NONE);
+        assert!(ui.app.modal.is_none() && !ui.app.quitting);
+        let other = dir.0.join("altra");
+        std::fs::create_dir(&other).unwrap();
+        ui.send(Message::FolderPicked(Some(other.clone())));
+        assert!(ui.app.modal.is_some() && ui.app.ws.root() != Some(&other));
+        ui.send(Message::Modal(Choice::Dismiss));
+        ui.send(Message::Term(Msg::Close(id)));
+        ui.shot("terminal-close");
+        assert_eq!(ui.app.terminals.tabs.len(), 1);
+        ui.key(Named::Enter, NONE);
+        assert!(ui.app.modal.is_none());
+        assert!(ui.app.terminals.tabs.is_empty());
     }
 }

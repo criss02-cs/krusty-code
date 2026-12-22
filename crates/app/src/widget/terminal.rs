@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use editor_terminal::{CursorShape, Frame, Key, Mods, Rgb, Size as GridSize, TermMode};
+use editor_terminal::{CursorShape, Frame, Key, Mods, Rgb, Size as GridSize, Span, TermMode};
 use iced::advanced::graphics::text::{Raw, Renderer as _, cosmic_text as ct};
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{Layout, Limits, Node};
@@ -45,7 +45,11 @@ pub enum TermEvent {
         right: bool,
         clicks: usize,
         mods: Mods,
+        /// With Ctrl (Cmd on macOS): opens a link, if there is one.
+        open: bool,
     },
+    /// The cell under the mouse with Ctrl (Cmd on macOS): is it a link?
+    Hover(Option<(usize, usize)>),
     /// `beyond`: lines above (positive) or below the edge.
     Move {
         button: Option<u8>,
@@ -70,6 +74,8 @@ pub struct TerminalView<'a, Message> {
     /// None until the shell has started.
     pub frame: Option<&'a Frame>,
     pub size: Option<GridSize>,
+    /// The cells of the link under the mouse.
+    pub link: &'a [Span],
     pub theme: &'a AppTheme,
     pub font: &'a Font,
     pub keymap: &'a Keymap,
@@ -100,6 +106,8 @@ struct State {
     pressed: Option<u8>,
     last_click: Option<mouse::Click>,
     last_cell: Option<((usize, usize), bool)>,
+    /// As last published ([`TermEvent::Hover`]).
+    hover: Option<(usize, usize)>,
     /// Part of a line not scrolled yet (touchpads).
     wheel: f32,
     preedit: Option<input_method::Preedit>,
@@ -253,6 +261,27 @@ fn translate(
     }
 }
 
+impl<Message> TerminalView<'_, Message> {
+    /// Publishes the cell under the mouse while Ctrl is held.
+    fn hover(
+        &self,
+        state: &mut State,
+        grid: &Grid,
+        size: GridSize,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let point = cursor.position_over(bounds);
+        let point = point.filter(|_| state.modifiers.command() && state.pressed.is_none());
+        let cell = point.map(|p| grid.at(p, size).0);
+        if state.hover != cell {
+            state.hover = cell;
+            shell.publish((self.on_event)(TermEvent::Hover(cell)));
+        }
+    }
+}
+
 impl<Message> Widget<Message, Theme, Renderer> for TerminalView<'_, Message> {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
@@ -353,7 +382,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalView<'_, Message> {
                 }
                 shell.request_redraw();
             }
-            Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => state.modifiers = *m,
+            Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
+                state.modifiers = *m;
+                self.hover(state, &grid, size, bounds, cursor, shell);
+            }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 physical_key,
@@ -404,11 +436,13 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalView<'_, Message> {
                         mouse::click::Kind::Triple => 3,
                     },
                     mods: mods(state.modifiers),
+                    open: state.modifiers.command(),
                 }));
                 shell.capture_event();
                 shell.request_redraw();
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                self.hover(state, &grid, size, bounds, cursor, shell);
                 // Without a button only for the programs that follow the mouse.
                 let follows = self
                     .frame
@@ -475,6 +509,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalView<'_, Message> {
         let reports = |f: &Frame| f.mode.intersects(TermMode::MOUSE_MODE);
         if !cursor.is_over(layout.bounds()) {
             mouse::Interaction::None
+        } else if !self.link.is_empty() {
+            mouse::Interaction::Pointer
         } else if self.frame.is_some_and(reports) {
             mouse::Interaction::Idle
         } else {
@@ -556,6 +592,17 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalView<'_, Message> {
                         fill(renderer, line(cells.height / 2.0), color);
                     }
                 }
+            }
+
+            let link = color(self.theme.ui.link);
+            for s in self.link {
+                let cells = grid.cells(s.start, s.row, s.end - s.start);
+                let line = Rectangle {
+                    y: cells.y + cells.height - 2.0,
+                    height: 1.0,
+                    ..cells
+                };
+                fill(renderer, line, link);
             }
 
             if let Some(cursor) = &frame.cursor {

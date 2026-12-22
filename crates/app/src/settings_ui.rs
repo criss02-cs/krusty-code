@@ -38,12 +38,13 @@ pub enum Key {
     Ignored,
     Shell,
     Scrollback,
+    ConfirmClose,
     LogLevel,
     LspMessages,
 }
 
 impl Key {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 22] = [
         Self::FontFamily,
         Self::FontSize,
         Self::LineHeight,
@@ -63,6 +64,7 @@ impl Key {
         Self::Ignored,
         Self::Shell,
         Self::Scrollback,
+        Self::ConfirmClose,
         Self::LogLevel,
         Self::LspMessages,
     ];
@@ -89,6 +91,7 @@ impl Key {
             Self::Ignored => ("files", "ignored"),
             Self::Shell => ("terminal", "shell"),
             Self::Scrollback => ("terminal", "scrollback"),
+            Self::ConfirmClose => ("terminal", "confirm_close"),
             Self::LogLevel => ("log", "level"),
             Self::LspMessages => ("log", "lsp_messages"),
         }
@@ -115,6 +118,7 @@ impl Key {
             Self::Ignored => "File ignorati",
             Self::Shell => "Shell",
             Self::Scrollback => "Cronologia",
+            Self::ConfirmClose => "Conferma di chiusura",
             Self::LogLevel => "Livello del log",
             Self::LspMessages => "Messaggi dei server",
         }
@@ -143,6 +147,7 @@ impl Key {
             Self::Ignored => "Quelli di .gitignore, nell'albero dei file",
             Self::Shell => "Programma del terminale; vuoto: quella di sistema",
             Self::Scrollback => "Righe del terminale che si possono rileggere",
+            Self::ConfirmClose => "Se nel terminale c'è un programma in esecuzione",
             Self::LogLevel => "Quanto scrive l'editor nel suo log",
             Self::LspMessages => "Tutti i messaggi nel log LSP, con il testo dei file",
         }
@@ -216,6 +221,7 @@ impl Key {
             Self::PasteIndent => yes_no(e.indent_on_paste),
             Self::FixOnSave => yes_no(e.fix_on_save),
             Self::ImportsOnSave => yes_no(e.organize_imports_on_save),
+            Self::ConfirmClose => yes_no(config.terminal.confirm_close),
             Self::LspMessages => yes_no(config.log.lsp_messages),
             Self::InsertSpaces => vec![
                 ("Spazi", Some(true.into()), e.insert_spaces),
@@ -282,7 +288,10 @@ const SECTIONS: [(&str, &[Key]); 5] = [
         ],
     ),
     ("File", &[Key::Ignored]),
-    ("Terminale", &[Key::Shell, Key::Scrollback]),
+    (
+        "Terminale",
+        &[Key::Shell, Key::Scrollback, Key::ConfirmClose],
+    ),
     ("Log", &[Key::LogLevel, Key::LspMessages]),
 ];
 

@@ -29,7 +29,7 @@ const SCROLL_ID: Id = Id::new("tree-scroll");
 /// No widget has it: focusing it takes the keyboard from the editor. A click
 /// on the tree does not reach the editor, which would let it go (iced's
 /// `stack` stops an event that a widget before it has captured).
-const KEYBOARD_ID: Id = Id::new("tree-keyboard");
+pub const KEYBOARD_ID: Id = Id::new("tree-keyboard");
 const MIN_WIDTH: f32 = 200.0;
 const MAX_WIDTH: f32 = 600.0;
 const INDENT: f32 = 12.0;

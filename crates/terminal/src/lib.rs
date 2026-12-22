@@ -11,6 +11,7 @@
 
 mod frame;
 mod keys;
+mod links;
 
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -23,10 +24,12 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Point, Side};
+use alacritty_terminal::index::{Boundary, Column, Direction, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::{Config, Term, viewport_to_point};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::search::RegexSearch;
+use alacritty_terminal::term::{Config, Term, point_to_viewport, viewport_to_point};
 use alacritty_terminal::vte::ansi::Processor;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
@@ -34,6 +37,7 @@ pub use alacritty_terminal::term::TermMode;
 pub use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 pub use frame::{Cursor, Fill, Frame, Palette, Run, Span, Style};
 pub use keys::{Key, Mods, Mouse};
+pub use links::{Link, Target};
 
 /// The shortest time between two redraws asked to the UI.
 pub const FRAME: Duration = Duration::from_millis(16);
@@ -156,7 +160,6 @@ pub struct Terminal {
     term: Arc<FairMutex<Term<Proxy>>>,
     master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
-    #[cfg_attr(not(unix), allow(dead_code))]
     shell: Option<u32>,
     input: Sender<Vec<u8>>,
     shared: Arc<Mutex<Shared>>,
@@ -271,7 +274,18 @@ impl Terminal {
         let _ = self.master.resize(size.pty());
     }
 
-    /// A program started from the shell is running; unknown on Windows.
+    /// Whether closing the terminal would stop a program: `busy`, or on
+    /// Windows a search among all the processes (some milliseconds).
+    pub fn running(&self) -> bool {
+        #[cfg(windows)]
+        if let Some(shell) = self.shell {
+            return has_children(shell);
+        }
+        self.busy()
+    }
+
+    /// A program started from the shell is running; unknown on Windows,
+    /// where only `running` tells.
     pub fn busy(&self) -> bool {
         #[cfg(unix)]
         if let (Some(group), Some(shell)) = (self.master.process_group_leader(), self.shell) {
@@ -375,6 +389,90 @@ impl Terminal {
         }
     }
 
+    /// The address or file name in a cell, over the lines it wraps on.
+    pub fn link(&self, cell: (usize, usize)) -> Option<Link> {
+        let term = self.term.lock();
+        let point = at(&term, cell);
+        let (start, end) = (term.line_search_left(point), term.line_search_right(point));
+        let grid = term.grid();
+        let (mut text, mut points, mut under) = (Vec::new(), Vec::new(), None);
+        for line in start.line.0..=end.line.0 {
+            for col in 0..term.columns() {
+                let at = Point::new(line.into(), Column(col));
+                let cell = &grid[at];
+                let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+                if cell.flags.intersects(spacer) {
+                    continue;
+                }
+                if at <= point {
+                    under = Some(text.len());
+                }
+                text.push(cell.c);
+                points.push(at);
+            }
+        }
+        // What the program itself says is a link (OSC 8).
+        let (target, chars) = match grid[point].hyperlink() {
+            Some(link) => {
+                let same = |p: &Point| grid[*p].hyperlink().as_ref() == Some(&link);
+                let from = points.iter().position(same)?;
+                let to = points.iter().rposition(same)? + 1;
+                (Target::Url(link.uri().to_owned()), from..to)
+            }
+            None => links::find(&text, under?)?,
+        };
+        let mut spans: Vec<Span> = Vec::new();
+        for point in &points[chars] {
+            let Some(at) = point_to_viewport(grid.display_offset(), *point) else {
+                continue;
+            };
+            let (row, start) = (at.line, at.column.0);
+            match spans.last_mut() {
+                Some(last) if last.row == row => last.end = start + 1,
+                _ if row < term.screen_lines() => spans.push(Span {
+                    row,
+                    start,
+                    end: start + 1,
+                }),
+                _ => {}
+            }
+        }
+        Some(Link { target, spans })
+    }
+
+    /// Selects `text` where it is next, looking up (older) or down, all
+    /// around; from the last line, or with `again` from the selection. A
+    /// text without capitals matches them too. False: it is nowhere.
+    pub fn find(&self, text: &str, up: bool, again: bool) -> bool {
+        let mut term = self.term.lock();
+        let selected = term.selection.take().and_then(|s| s.to_range(&*term));
+        let Ok(mut regex) = RegexSearch::new(&escape(text)) else {
+            return false;
+        };
+        if text.is_empty() {
+            return false;
+        }
+        let bottom = Point::new(term.bottommost_line(), term.last_column());
+        let origin = match selected.filter(|_| again) {
+            Some(s) if up => s.start.sub(&*term, Boundary::None, 1),
+            Some(s) => s.end.add(&*term, Boundary::None, 1),
+            None => bottom,
+        };
+        let direction = if up {
+            Direction::Left
+        } else {
+            Direction::Right
+        };
+        let Some(found) = term.search_next(&mut regex, origin, direction, Side::Left, None) else {
+            return false;
+        };
+        let mut selection = Selection::new(SelectionType::Simple, *found.start(), Side::Left);
+        selection.update(*found.end(), Side::Right);
+        term.selection = Some(selection);
+        term.scroll_to_point(*found.start());
+        true
+    }
+
     pub fn selected_text(&self) -> Option<String> {
         self.term
             .lock()
@@ -394,6 +492,35 @@ fn at(term: &Term<Proxy>, (col, row): (usize, usize)) -> Point {
     let col = Column(col.min(term.columns() - 1));
     let row = row.min(term.screen_lines() - 1);
     viewport_to_point(term.grid().display_offset(), Point::new(row, col))
+}
+
+/// `text` as a regular expression that matches only it.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(windows)]
+fn has_children(shell: u32) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let Ok(mut system) = System::new() else {
+        return false;
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let shell = Pid::from_u32(shell);
+    let Some(started) = system.process(shell).map(sysinfo::Process::start_time) else {
+        return false;
+    };
+    system.processes().values().any(|p| {
+        // An older one had a parent with the same number.
+        p.parent() == Some(shell) && p.start_time() >= started && p.name() != "conhost.exe"
+    })
 }
 
 fn side(right: bool) -> Side {
@@ -670,5 +797,101 @@ mod tests {
             ..Options::default()
         };
         assert!(Terminal::spawn(options, SIZE, |_| {}).is_err());
+    }
+}
+
+/// With the shell that every Windows has.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn links_search_and_running_programs() {
+        let size = Size {
+            cols: 40,
+            rows: 6,
+            cell: (8, 16),
+        };
+        let options = Options {
+            shell: Some("cmd.exe".into()),
+            args: vec!["/q".into(), "/k".into(), "prompt $g".into()],
+            scrollback: 1000,
+            ..Options::default()
+        };
+        let t = Terminal::spawn(options, size, |_| {}).unwrap();
+        let wait_for = |text: &str| {
+            let start = Instant::now();
+            while !t.frame().text().contains(text) {
+                assert!(start.elapsed().as_secs() < 20, "{}", t.frame().text());
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_for(">");
+        assert!(!t.running());
+        t.input("echo Uno due& for /l %i in (1,1,20) do @echo riga %i\r");
+        wait_for("riga 20");
+        // Up from the bottom, around, down again.
+        let found = |text, up, again| t.find(text, up, again).then(|| t.selected_text()).flatten();
+        assert_eq!(found("riga 1", true, false).as_deref(), Some("riga 1"));
+        let bottom = t.frame().offset;
+        assert_eq!(found("UNO", true, false), None);
+        assert_eq!(found("riga 2", true, false).as_deref(), Some("riga 2"));
+        assert_eq!(t.frame().offset, bottom);
+        assert!(found("riga 2", true, true).is_some());
+        assert!(t.frame().offset > bottom, "the older one is in the history");
+        assert!(found("riga 2", false, true).is_some());
+        assert!(t.frame().offset < 14);
+        t.input("cls& echo x https://a.it/b src\\a.rs:3& echo pronto\r");
+        wait_for("pronto");
+        let text = t.frame().text();
+        let row = text.lines().position(|l| l.starts_with("x https")).unwrap();
+        let link = t.link((5, row)).unwrap();
+        assert_eq!(link.target, Target::Url("https://a.it/b".into()));
+        let (start, end) = (2, 16);
+        assert_eq!(link.spans, [Span { row, start, end }]);
+        assert!(matches!(
+            t.link((20, row)).unwrap().target,
+            Target::File { line: Some(3), .. }
+        ));
+        assert!(t.link((1, row)).is_none());
+
+        t.input("ping -n 30 127.0.0.1\r");
+        let start = Instant::now();
+        while !t.running() {
+            assert!(start.elapsed().as_secs() < 20);
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use alacritty_terminal::event::VoidListener;
+
+    use super::*;
+
+    #[test]
+    fn a_text_is_escaped() {
+        let mut term = Term::new(
+            Config::default(),
+            &Size {
+                cols: 10,
+                rows: 2,
+                cell: (1, 1),
+            },
+            VoidListener,
+        );
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"a.c(1) abc");
+        let found = |text: &str| {
+            let mut regex = RegexSearch::new(&escape(text)).unwrap();
+            let origin = Point::new(term.bottommost_line(), term.last_column());
+            let found = term.search_next(&mut regex, origin, Direction::Left, Side::Left, None);
+            found.map(|m| m.start().column.0)
+        };
+        assert_eq!(found("a.c"), Some(0));
+        assert_eq!(found("(1)"), Some(3));
+        assert_eq!(found("abc"), Some(7));
+        assert_eq!(found("a_c"), None);
     }
 }
