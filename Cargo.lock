@@ -1207,6 +1207,7 @@ name = "editor-dap"
 version = "0.2.3"
 dependencies = [
  "editor-lsp",
+ "ignore",
  "serde",
  "serde_json",
  "tokio",

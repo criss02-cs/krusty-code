@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use editor_lsp::servers::find_program;
 use serde_json::{Map, Value, json};
 
+use crate::build::Build;
 use crate::session::Launch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +17,8 @@ pub enum Kind {
     LldbDap,
     /// Python.
     Debugpy,
+    /// .NET. Not the one of Microsoft, whose license is only for its editors.
+    NetCoreDbg,
     /// Named by the configuration: its launch arguments are only `options`
     /// and the common ones.
     Other,
@@ -35,8 +38,19 @@ impl Kind {
             "codelldb" => Self::CodeLldb,
             "lldb-dap" => Self::LldbDap,
             "debugpy" => Self::Debugpy,
+            "netcoredbg" => Self::NetCoreDbg,
             _ => Self::Other,
         }
+    }
+
+    /// What makes it speak the protocol.
+    pub fn args(self) -> Vec<String> {
+        let args: &[&str] = match self {
+            Self::Debugpy => &["-m", "debugpy.adapter"],
+            Self::NetCoreDbg => &["--interpreter=vscode"],
+            _ => &[],
+        };
+        args.iter().map(ToString::to_string).collect()
     }
 
     /// It connects to a port of ours, instead of using its stdio (where what
@@ -78,18 +92,24 @@ pub fn native(places: &Places) -> Result<Adapter, String> {
 pub fn find(name: &str, places: &Places) -> Result<Adapter, String> {
     let kind = Kind::of(name);
     let on_path = |name: &str| find_program(name, places.path.as_deref());
-    let mut args = Vec::new();
     let program = match kind {
         Kind::CodeLldb => on_path("codelldb").or_else(|| in_extensions(places.home.as_deref()?)),
         Kind::LldbDap => on_path("lldb-dap").or_else(lldb_dap),
-        Kind::Debugpy => {
-            args = vec!["-m".to_owned(), "debugpy.adapter".to_owned()];
-            python(places)
-        }
+        Kind::Debugpy => python(places),
+        Kind::NetCoreDbg => on_path("netcoredbg").or_else(|| winget(places.home.as_deref()?)),
         Kind::Other => on_path(name),
     };
     let missing = match kind {
         Kind::Debugpy => "Python non è nel PATH".to_owned(),
+        Kind::NetCoreDbg if cfg!(windows) => {
+            "Per il debug di C# serve netcoredbg. Nel terminale:\n\n\
+             winget install Samsung.NetCoreDbg"
+                .to_owned()
+        }
+        Kind::NetCoreDbg => "Per il debug di C# serve netcoredbg: scaricalo da \
+                             github.com/Samsung/netcoredbg/releases e mettilo nel PATH, o \
+                             indicalo in [dap.netcoredbg] command."
+            .to_owned(),
         Kind::Other => {
             format!("L'adattatore \"{name}\" non è nel PATH: indicalo in [dap.{name}] command")
         }
@@ -99,7 +119,7 @@ pub fn find(name: &str, places: &Places) -> Result<Adapter, String> {
         kind,
         name: name.to_owned(),
         program: program.ok_or(missing)?,
-        args,
+        args: kind.args(),
     })
 }
 
@@ -141,6 +161,18 @@ fn lldb_dap() -> Option<PathBuf> {
         &[]
     };
     known.iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+/// Where winget puts it: right after, our `PATH` is still the old one.
+fn winget(home: &Path) -> Option<PathBuf> {
+    let packages = home.join("AppData/Local/Microsoft/WinGet/Packages");
+    let mut packages = std::fs::read_dir(packages).ok()?.flatten();
+    let own = packages.find(|e| {
+        let name = e.file_name();
+        name.to_string_lossy().starts_with("Samsung.NetCoreDbg_")
+    });
+    let program = own?.path().join("netcoredbg/netcoredbg.exe");
+    program.is_file().then_some(program)
 }
 
 /// The newest CodeLLDB among the extensions of VS Code and its relatives.
@@ -186,7 +218,7 @@ pub(crate) fn arguments(adapter: &Adapter, launch: &Launch, program: Option<&Pat
         Kind::CodeLldb => {
             // Its stdout, which we read, instead of a terminal of VS Code.
             set("terminal", "console".into());
-            if launch.cargo.is_some() {
+            if matches!(launch.build, Some(Build::Cargo(_))) {
                 set("sourceLanguages", json!(["rust"]));
             }
         }
@@ -201,7 +233,7 @@ pub(crate) fn arguments(adapter: &Adapter, launch: &Launch, program: Option<&Pat
             // A child process would need a session of its own.
             set("subProcess", false.into());
         }
-        Kind::Other => {}
+        Kind::NetCoreDbg | Kind::Other => {}
     }
     // The user knows better.
     out.extend(launch.options.clone());

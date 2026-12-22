@@ -17,7 +17,6 @@ use editor_core::grapheme::line_text;
 use editor_core::movement::word_at;
 use editor_core::{AppliedTxn, Command, DocId, Document, Rope};
 use editor_dap::adapters::Kind;
-use editor_dap::targets::Bin;
 use editor_dap::types::{Evaluated, Frame, Scope, Variable};
 use editor_dap::{Event, Session, Step, Stop};
 use iced::Task;
@@ -79,7 +78,7 @@ struct Running {
 pub enum Msg {
     /// Of a session (its id).
     Events(u64, Vec<Event>),
-    Choices(u64, bool, Result<Vec<Bin>, String>),
+    Choices(u64, bool, Vec<Choice>, Option<String>),
     Scopes(u64, Result<Vec<Scope>, String>),
     /// What is inside a node of the variables.
     Children(u64, String, Result<Vec<Variable>, String>),
@@ -311,8 +310,8 @@ impl App {
                     .collect();
                 return Task::batch(tasks);
             }
-            Msg::Choices(generation, ask, bins) => {
-                return self.debug_choices(generation, ask, bins);
+            Msg::Choices(generation, ask, found, error) => {
+                return self.debug_choices(generation, ask, found, error);
             }
             Msg::Scopes(t, Ok(scopes)) if t == turn => {
                 let wanted = self.debug.variables.set_scopes(scopes);
@@ -1008,5 +1007,140 @@ fn main() {
             "{console}"
         );
         assert!(console.ends_with("codice 1\n"), "{console}");
+    }
+
+    /// A console project and a library it uses, in a folder with an accent.
+    fn csharp(name: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new(name);
+        let sdk = std::process::Command::new("dotnet")
+            .arg("--version")
+            .output()
+            .unwrap();
+        let sdk = String::from_utf8(sdk.stdout).unwrap();
+        let framework = format!("net{}.0", sdk.split('.').next().unwrap());
+        let project = |more: &str| {
+            format!(
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>\
+                 <TargetFramework>{framework}</TargetFramework>{more}</Project>"
+            )
+        };
+        for folder in ["Lib", "Citt\u{e0}/Properties"] {
+            std::fs::create_dir_all(dir.0.join(folder)).unwrap();
+        }
+        dir.write("Lib/Lib.csproj", &project("</PropertyGroup>"));
+        dir.write(
+            "Lib/Punto.cs",
+            "public record Punto(int X) {\n    public int Doppio() => X * 2;\n}\n",
+        );
+        dir.write(
+            "Citt\u{e0}/App.csproj",
+            &project(
+                "<OutputType>Exe</OutputType></PropertyGroup><ItemGroup>\
+                 <ProjectReference Include=\"../Lib/Lib.csproj\"/></ItemGroup>",
+            ),
+        );
+        dir.write(
+            "Citt\u{e0}/Properties/launchSettings.json",
+            r#"{ "profiles": { "App": { "commandName": "Project",
+                "commandLineArgs": "\"due parole\"",
+                "environmentVariables": { "PROVA": "si" } } } }"#,
+        );
+        let main = "using System;\n\nvar punto = new Punto(21);\nvar voci = new[] { 1, 2 };\nvar doppio = punto.Doppio();\nConsole.WriteLine($\"doppio {doppio} {args[0]} {Environment.GetEnvironmentVariable(\"PROVA\")}\");\nthrow new InvalidOperationException(\"apposta\");\n";
+        let main = dir.write("Citt\u{e0}/Program.cs", main);
+        (dir, main)
+    }
+
+    fn wait_long(ui: &mut Ui, done: impl Fn(&App) -> bool) {
+        let start = std::time::Instant::now();
+        while !done(&ui.app) {
+            let console = ui.app.debug.console.text();
+            assert!(start.elapsed().as_secs() < 60, "{console}");
+            ui.frame();
+        }
+    }
+
+    #[test]
+    #[ignore = "vuole l'SDK di .NET"]
+    fn dotnet_builds_the_project_to_debug() {
+        let (dir, _) = csharp("debug-dotnet");
+        let mut ui = Ui::new(Workspace::new(&dir.0));
+        let own = editor_config::Lsp {
+            command: fake_adapter(),
+            args: vec!["--late".into()],
+        };
+        ui.app.settings.config.dap.insert("netcoredbg".into(), own);
+        ui.key(Named::F5, NONE);
+        wait_long(&mut ui, |app| {
+            app.debug.console.text().contains("codice 3") || app.notice.is_some()
+        });
+        let console = ui.app.debug.console.text();
+        assert!(
+            console.contains("Citt\u{e0}\\bin") || console.contains("Citt\u{e0}/bin"),
+            "{console}"
+        );
+        assert!(console.ends_with("codice 3\n"), "{console}");
+        // An error of the compiler.
+        dir.write("Lib/Punto.cs", "public record Punto(int X) { errore }\n");
+        ui.key(Named::F5, NONE);
+        wait_long(&mut ui, |app| app.notice.is_some());
+        let console = ui.app.debug.console.text();
+        assert!(console.contains("error CS"), "{console}");
+        assert!(
+            console.contains("compilazione non \u{e8} riuscita"),
+            "{console}"
+        );
+    }
+
+    /// `cargo test -p editor netcoredbg -- --ignored`, with netcoredbg.
+    #[test]
+    #[ignore = "vuole netcoredbg e l'SDK di .NET"]
+    fn netcoredbg_debugs_a_csharp_project() {
+        let (dir, main) = csharp("debug-csharp");
+        let mut ui = Ui::new(Workspace::new(&dir.0));
+        ui.app.restore_breakpoints(vec![(main, vec![4])]);
+        ui.key(Named::F5, NONE);
+        wait_long(&mut ui, |app| {
+            stopped_at(app) == Some((4, true)) && values(app).len() > 3
+        });
+        let id = ui.app.ws.active_id();
+        assert_eq!(ui.app.breakpoint_marks(id), Some(vec![(4, true)]));
+        ui.click_on("voci");
+        ui.wait("elementi", |app| values(app).contains(&"[1]=2".to_owned()));
+        ui.send(Message::Debug(Msg::Input("punto.X + 21".into())));
+        ui.send(Message::Debug(Msg::Evaluate));
+        ui.wait("espressione", |app| {
+            app.debug.console.text().contains("\n42\n")
+        });
+        let pos = ui.app.doc().rope().to_string().find("punto =").unwrap();
+        let pane = ui.app.ws.pane();
+        ui.send(Message::Pointer(pane, widget::Pointer::Rest { pos }));
+        ui.wait("valore", |app| {
+            app.popup.as_ref().is_some_and(|p| p.value.is_some())
+        });
+        ui.shot("debug-csharp");
+        // Into the library.
+        ui.key(Named::F11, NONE);
+        ui.wait("dentro", |app| {
+            app.doc()
+                .buffer()
+                .path()
+                .is_some_and(|p| p.ends_with("Lib/Punto.cs"))
+        });
+        ui.key(Named::F11, Modifiers::SHIFT);
+        ui.wait("fuori", |app| {
+            app.doc()
+                .buffer()
+                .path()
+                .is_some_and(|p| p.ends_with("Program.cs"))
+        });
+        // The error nobody catches.
+        ui.key(Named::F5, NONE);
+        ui.wait("errore", |app| stopped_at(app) == Some((6, true)));
+        ui.shot("debug-csharp-errore");
+        let console = ui.app.debug.console.text();
+        assert!(console.contains("doppio 42 due parole si"), "{console}");
+        assert!(console.contains("apposta"), "{console}");
+        ui.key(Named::F5, NONE);
+        ui.wait("fine", |app| app.debug.running.is_none());
     }
 }

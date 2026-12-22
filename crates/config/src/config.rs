@@ -138,7 +138,9 @@ pub struct Debug {
     pub adapter: Option<String>,
     /// The arguments of cargo that build the program (`["build", "--bin", "x"]`).
     pub cargo: Option<Vec<String>>,
-    /// Without `cargo`: relative to the project; `${file}` is the active file.
+    /// The same for `dotnet` (`["build", "src/App/App.csproj"]`).
+    pub dotnet: Option<Vec<String>>,
+    /// Without `cargo` and `dotnet`: relative to the project; `${file}` is the active file.
     pub program: Option<String>,
     pub args: Vec<String>,
     /// Relative to the project, which is the default.

@@ -75,14 +75,16 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # [lsp.typescript-language-server.init_options]
 # preferences.quotePreference = "single"
 
-# Cosa avviare con il debug (F5), per nome. Senza niente qui: i programmi di Cargo e il
-# file Python attivo. `cargo` compila e dice quale programma avviare; altrimenti `program`,
+# Cosa avviare con il debug (F5), per nome. Senza niente qui: i programmi di Cargo, i progetti
+# C# e il file Python attivo. `cargo` o `dotnet` compilano; altrimenti si avvia `program`,
 # dalla radice del progetto (`${file}`: il file attivo). `options` va all'adattatore com'è,
 # con i nomi del launch.json di VS Code.
 # [debug.server]
 # cargo = ["build", "--bin", "server"]
 # args = ["--porta", "8080"]
 # env = { RUST_LOG = "debug" }
+# [debug.sito]
+# dotnet = ["build", "src/Sito/Sito.csproj", "-f", "net8.0"]
 # [debug.script]
 # adapter = "debugpy"
 # program = "strumenti/script.py"
@@ -92,10 +94,11 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # adapter = "codelldb"
 # attach = true
 # options = { pid = 1234 }
-# Un adattatore che l'editor non trova da solo (conosce codelldb, lldb-dap e debugpy).
-# [dap.netcoredbg]
-# command = "netcoredbg"
-# args = ["--interpreter=vscode"]
+# Un adattatore che l'editor non trova da solo (conosce codelldb, lldb-dap, debugpy
+# e netcoredbg).
+# [dap.go]
+# command = "dlv"
+# args = ["dap"]
 
 [files]
 # File ignorati da .gitignore nell'albero: "dim" (in grigio) o "hide".

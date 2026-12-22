@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use editor_dap::{Adapter, Event, Kind, Launch, Options, Output, Session, Step, Stop};
+use editor_dap::{Adapter, Build, Event, Kind, Launch, Options, Output, Session, Step, Stop};
 
 /// Waits for a future that another runtime completes.
 fn wait<T>(future: impl Future<Output = T>) -> T {
@@ -190,7 +190,7 @@ fn a_failed_build_shows_the_errors() {
     let project = Project::new("errore", "fn main() { let x: i32 = \"\"; }\n");
     let mut launch = fake(&[]);
     launch.root = project.0.clone();
-    launch.cargo = Some(vec!["build".into()]);
+    launch.build = Some(Build::Cargo(vec!["build".into()]));
     let (_session, events) = start(launch, &[]);
     let mut console = String::new();
     let end = until(&events, |event| match event {
@@ -230,7 +230,7 @@ fn main() {
     let adapter = editor_dap::adapters::find("codelldb", &places).unwrap();
     let bins = editor_dap::targets::bins(&project.0, None).unwrap();
     let mut launch = Launch::new("prova", adapter, &project.0);
-    launch.cargo = Some(bins[0].cargo());
+    launch.build = Some(Build::Cargo(bins[0].cargo()));
     let file = project.0.join("src/main.rs");
     let (session, events) = start(launch, &[(&file, &[3])]);
     let stop = stopped(&events);

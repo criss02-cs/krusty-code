@@ -26,6 +26,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::adapters::{self, Adapter, plain};
+use crate::build::Build;
 use crate::client::{self, Client};
 use crate::types::{
     Breakpoint, Capabilities, Evaluated, ExceptionFilter, Frame, Scope, Thread, Variable,
@@ -47,12 +48,12 @@ const MAX_FRAMES: usize = 200;
 pub struct Launch {
     pub name: String,
     pub adapter: Adapter,
-    /// Arguments of cargo: it builds the program and says which one it is.
-    pub cargo: Option<Vec<String>>,
+    /// It builds the program and says which one it is.
+    pub build: Option<Build>,
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
     pub cwd: PathBuf,
-    /// Where cargo runs.
+    /// Where it is built.
     pub root: PathBuf,
     pub env: BTreeMap<String, String>,
     /// To a program already running, instead of starting one.
@@ -68,7 +69,7 @@ impl Launch {
             name: name.to_owned(),
             adapter,
             root: cwd.clone(),
-            cargo: None,
+            build: None,
             program: None,
             args: Vec::new(),
             cwd,
@@ -87,7 +88,7 @@ pub struct Options {
     pub launch: Launch,
     /// By file, the lines (from 1).
     pub breakpoints: BTreeMap<PathBuf, Vec<usize>>,
-    /// The `PATH` for cargo, the adapter and the program (`None`: ours).
+    /// The `PATH` for the build, the adapter and the program (`None`: ours).
     pub path: Option<String>,
     pub log: Option<Log>,
 }
@@ -95,7 +96,7 @@ pub struct Options {
 /// Where a piece of output comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
-    /// The debugger, cargo, the editor.
+    /// The debugger, the build, the editor.
     Console,
     Stdout,
     Stderr,
@@ -418,10 +419,10 @@ impl Shared {
     /// The whole life of the session; the exit code of the program.
     async fn run(self: &Arc<Self>, options: Options) -> Result<Option<i64>, String> {
         let launch = &options.launch;
-        let program = match &launch.cargo {
-            Some(args) => {
+        let program = match &launch.build {
+            Some(tool) => {
                 let output = |kind, text| self.emit(Event::Output(kind, text));
-                let build = crate::build::run(launch, args, options.path.as_deref(), output);
+                let build = crate::build::run(launch, tool, options.path.as_deref(), output);
                 tokio::select! {
                     program = build => Some(program?),
                     () = self.stop.notified() => return Ok(None),

@@ -1,11 +1,12 @@
 //! Cosa avviare: le voci `[debug.<nome>]` della configurazione, i programmi
-//! di Cargo, il file Python attivo.
+//! di Cargo, i progetti C#, il file Python attivo.
 
 use std::path::{Path, PathBuf};
 
 use editor_dap::adapters::{self, Adapter, Kind, Places};
+use editor_dap::dotnet;
 use editor_dap::targets::{self, Bin};
-use editor_dap::{Launch, Options, Session};
+use editor_dap::{Build, Launch, Options, Session};
 use iced::Task;
 use iced::futures::StreamExt;
 use iced::futures::channel::mpsc::unbounded;
@@ -21,12 +22,19 @@ pub enum Choice {
     /// By name, in the configuration.
     Config(String),
     Bin(Bin),
+    /// A `.csproj`.
+    Project(PathBuf),
     /// The active file (Python).
     File,
 }
 
 /// What `program` says for the active file.
 const FILE: &str = "${file}";
+
+fn name_of(project: &Path) -> String {
+    let name = project.file_stem().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
 
 impl App {
     /// F5: goes on, or starts the last thing debugged (asks if there is a
@@ -49,6 +57,7 @@ impl App {
         match choice {
             Choice::Config(name) => self.settings.config.debug.contains_key(name),
             Choice::Bin(_) => true,
+            Choice::Project(path) => path.is_file(),
             Choice::File => self.python_file().is_some(),
         }
     }
@@ -64,17 +73,27 @@ impl App {
         self.generation += 1;
         let generation = self.generation;
         self.debug.choosing = generation;
-        let root = self.ws.root().filter(|r| r.join("Cargo.toml").is_file());
-        let Some(root) = root.map(Path::to_path_buf) else {
-            return self.debug_choices(generation, ask, Ok(Vec::new()));
+        let Some(root) = self.ws.root().map(Path::to_path_buf) else {
+            return self.debug_choices(generation, ask, Vec::new(), None);
         };
         let path = self.debug_path();
-        let work = background::run("cargo-metadata", move || {
-            targets::bins(&root, path.as_deref())
+        let work = background::run("debug-targets", move || {
+            let mut found = Vec::new();
+            let mut error = None;
+            if root.join("Cargo.toml").is_file() {
+                match targets::bins(&root, path.as_deref()) {
+                    Ok(bins) => found.extend(bins.into_iter().map(Choice::Bin)),
+                    Err(e) => error = Some(e),
+                }
+            }
+            let projects = dotnet::projects(&root);
+            found.extend(projects.into_iter().map(Choice::Project));
+            (found, error)
         });
-        Task::perform(work, move |bins| {
-            let bins = bins.unwrap_or_else(|| Err("errore interno".to_owned()));
-            Message::Debug(Msg::Choices(generation, ask, bins))
+        Task::perform(work, move |found| {
+            let (found, error) =
+                found.unwrap_or_else(|| (Vec::new(), Some("errore interno".to_owned())));
+            Message::Debug(Msg::Choices(generation, ask, found, error))
         })
     }
 
@@ -82,21 +101,18 @@ impl App {
         &mut self,
         generation: u64,
         ask: bool,
-        bins: Result<Vec<Bin>, String>,
+        found: Vec<Choice>,
+        error: Option<String>,
     ) -> Task<Message> {
         // Asked again meanwhile, or something was started.
         if generation != self.debug.choosing {
             return Task::none();
         }
         self.debug.choosing = 0;
-        let (bins, error) = match bins {
-            Ok(bins) => (bins, None),
-            Err(e) => (Vec::new(), Some(e)),
-        };
         let names = self.settings.config.debug.keys().cloned();
         let mut choices: Vec<Choice> = names.map(Choice::Config).collect();
         choices.extend(self.python_file().map(|_| Choice::File));
-        choices.extend(bins.into_iter().map(Choice::Bin));
+        choices.extend(found);
         if let Some(last) = &self.debug.last {
             choices.sort_by_key(|c| c != last);
         }
@@ -105,7 +121,7 @@ impl App {
                 self.show_modal(Modal::Error {
                     title: "Niente da avviare".to_owned(),
                     details: error.unwrap_or_else(|| {
-                        "Il debug parte da solo in un progetto Cargo con un programma e con un \
+                        "Il debug parte da solo in un progetto Cargo o C# con un programma e con un \
                          file Python attivo. Per il resto, descrivi cosa avviare in \
                          [debug.<nome>] nelle impostazioni del progetto."
                             .to_owned()
@@ -125,6 +141,7 @@ impl App {
         let (title, detail) = match &choice {
             Choice::Config(name) => (name.clone(), "configurazione".to_owned()),
             Choice::Bin(bin) => (bin.name.clone(), format!("cargo · {}", bin.package)),
+            Choice::Project(path) => (name_of(path), self.label(path)),
             Choice::File => {
                 let path = self.python_file().unwrap_or_default();
                 (self.label(&path), "file attivo".to_owned())
@@ -163,7 +180,7 @@ impl App {
             }
         };
         let (name, kind) = (launch.name.clone(), launch.adapter.kind);
-        let builds = launch.cargo.is_some();
+        let builds = launch.build.is_some();
         let breakpoints = &self.debug.breakpoints;
         let options = Options {
             breakpoints: breakpoints
@@ -229,7 +246,21 @@ impl App {
             Choice::Bin(bin) => {
                 let adapter = self.native_adapter(&places)?;
                 let mut launch = Launch::new(&bin.name, adapter, root);
-                launch.cargo = Some(bin.cargo());
+                launch.build = Some(Build::Cargo(bin.cargo()));
+                Ok(launch)
+            }
+            Choice::Project(project) => {
+                let adapter = self.adapter("netcoredbg", &places)?;
+                // Where `appsettings.json` is.
+                let cwd = project.parent().unwrap_or(&root);
+                let mut launch = Launch::new(&name_of(project), adapter, cwd);
+                let inside = project.strip_prefix(&root).unwrap_or(project);
+                let inside = inside.to_string_lossy().into_owned();
+                launch.build = Some(Build::Dotnet(vec!["build".to_owned(), inside]));
+                launch.root = root;
+                let profile = dotnet::profile(project);
+                launch.args = profile.args;
+                launch.env = profile.env;
                 Ok(launch)
             }
             Choice::File => {
@@ -250,8 +281,12 @@ impl App {
             Some(FILE) => Some(code_path(self.doc()).ok_or("Nessun file attivo da avviare")?),
             program => program.map(|p| root.join(p)),
         };
-        if program.is_none() && config.cargo.is_none() && !config.attach {
-            return Err(format!("In [debug.{name}] manca `cargo` o `program`"));
+        let cargo = config.cargo.clone().map(Build::Cargo);
+        let build = cargo.or_else(|| config.dotnet.clone().map(Build::Dotnet));
+        if program.is_none() && build.is_none() && !config.attach {
+            return Err(format!(
+                "In [debug.{name}] manca `cargo`, `dotnet` o `program`"
+            ));
         }
         let python = program
             .as_ref()
@@ -259,6 +294,9 @@ impl App {
         let adapter = match &config.adapter {
             Some(adapter) => self.adapter(adapter, places)?,
             None if python => self.adapter("debugpy", places)?,
+            None if matches!(build, Some(Build::Dotnet(_))) => {
+                self.adapter("netcoredbg", places)?
+            }
             None => self.native_adapter(places)?,
         };
         let options = serde_json::to_value(&config.options).map_err(|e| e.to_string())?;
@@ -266,7 +304,7 @@ impl App {
         if let Some(cwd) = &config.cwd {
             launch.cwd = root.join(cwd);
         }
-        launch.cargo = config.cargo.clone();
+        launch.build = build;
         launch.program = program;
         launch.args = config.args.clone();
         launch.env = config.env.clone();
@@ -291,13 +329,18 @@ impl App {
         let Some(own) = self.settings.config.dap.get(name) else {
             return adapters::find(name, places);
         };
+        let kind = Kind::of(name);
         let program = editor_lsp::servers::find_program(&own.command, places.path.as_deref());
         Ok(Adapter {
-            kind: Kind::of(name),
+            kind,
             name: name.to_owned(),
             program: program
                 .ok_or_else(|| format!("[dap.{name}]: \"{}\" non trovato", own.command))?,
-            args: own.args.clone(),
+            args: if own.args.is_empty() {
+                kind.args()
+            } else {
+                own.args.clone()
+            },
         })
     }
 }
