@@ -2142,12 +2142,43 @@ fn window_icon() -> Option<window::Icon> {
         .ok()
 }
 
-/// The root without arguments: the current folder, unless it is the root of
-/// the disk. macOS starts apps there from the Finder, and watching it would
-/// read the whole disk: the last folder instead, or none.
-fn start_root(current: Option<PathBuf>, last: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
-    let usable = |p: &PathBuf| p.parent().is_some();
-    current.filter(usable).or_else(|| last().filter(usable))
+/// The root without arguments: the current folder, if someone chose it (a
+/// terminal is there), or the last one opened, or none.
+fn start_root(
+    current: Option<PathBuf>,
+    chosen: impl Fn(&Path) -> bool,
+    opened: impl FnOnce() -> Vec<PathBuf>,
+) -> Option<PathBuf> {
+    // The root of the disk: watching it would read the whole disk.
+    let usable = |p: &PathBuf| p.parent().is_some() && chosen(p);
+    current
+        .filter(usable)
+        .or_else(|| opened().into_iter().find(usable))
+}
+
+/// Whether `folder` may be the user's choice, and not where the system starts
+/// the programs: on macOS the root of the disk, on Windows the folder of the
+/// program (taskbar, Start menu) or one of its own.
+fn is_chosen(folder: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let Some(folder) = real(folder) else {
+        return false;
+    };
+    let exe = std::env::current_exe().ok().and_then(|exe| real(&exe));
+    if exe.as_deref().and_then(Path::parent) == Some(&folder) {
+        return false;
+    }
+    let system = std::env::var_os("SystemRoot").filter(|_| cfg!(windows));
+    let system = system.and_then(|dir| real(Path::new(&dir)));
+    !system.is_some_and(|dir| folder.starts_with(dir))
+}
+
+/// The folders opened, the last first.
+fn opened_folders() -> Vec<PathBuf> {
+    let last = editor_config::last_folder();
+    last.into_iter()
+        .chain(editor_config::recent_folders())
+        .collect()
 }
 
 /// `[-n | --new-window] [path]`: the path, and whether an open window may
@@ -2167,7 +2198,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> (Option<PathBuf>, boo
 /// (rooted at its git repository or folder) or `editor` (see [`start_root`]).
 fn workspace_from_args(path: Option<PathBuf>) -> Result<Workspace, String> {
     let Some(path) = path else {
-        let root = start_root(std::env::current_dir().ok(), editor_config::last_folder);
+        let root = start_root(std::env::current_dir().ok(), is_chosen, opened_folders);
         return Ok(root.map_or_else(Workspace::without_root, Workspace::new));
     };
     if path.is_dir() {
@@ -2303,18 +2334,29 @@ mod tests {
     }
 
     #[test]
-    fn the_disk_root_is_never_the_default_workspace() {
+    fn without_arguments_the_folder_is_one_the_user_chose() {
         let tmp = std::env::temp_dir();
         let disk = tmp.ancestors().last().unwrap().to_path_buf();
-        let last = || Some(tmp.join("ultima"));
-        assert_eq!(
-            start_root(Some(tmp.clone()), last).as_ref(),
-            Some(&tmp),
-            "the current folder wins"
-        );
-        assert_eq!(start_root(Some(disk.clone()), last), last());
-        assert_eq!(start_root(None, last), last());
-        assert_eq!(start_root(Some(disk.clone()), || None), None);
-        assert_eq!(start_root(Some(disk.clone()), || Some(disk)), None);
+        let program = tmp.join("programma");
+        let last = tmp.join("ultima");
+        let start = |current: Option<&PathBuf>, opened: &[&PathBuf]| {
+            let opened = || opened.iter().map(|p| (*p).clone()).collect();
+            start_root(current.cloned(), |p| p != program, opened)
+        };
+        // From a terminal.
+        assert_eq!(start(Some(&tmp), &[&last]), Some(tmp.clone()));
+        // From the taskbar or the Finder.
+        for nowhere in [Some(&program), Some(&disk), None] {
+            assert_eq!(start(nowhere, &[&last, &tmp]), Some(last.clone()));
+            // Saved as the last one before it was left out.
+            assert_eq!(start(nowhere, &[&program, &last]), Some(last.clone()));
+            assert_eq!(start(nowhere, &[&disk, &program]), None);
+            assert_eq!(start(nowhere, &[]), None);
+        }
+        let exe = std::env::current_exe().unwrap();
+        assert!(!is_chosen(exe.parent().unwrap()));
+        assert!(is_chosen(&tmp));
+        #[cfg(windows)]
+        assert!(!is_chosen(Path::new("C:\\Windows\\System32")));
     }
 }
