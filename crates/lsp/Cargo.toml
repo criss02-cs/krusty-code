@@ -5,8 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-editor-core = { version = "0.2.1", path = "../core" }
-editor-log = { version = "0.2.1", path = "../log" }
+editor-core = { version = "0.2.2", path = "../core" }
+editor-log = { version = "0.2.2", path = "../log" }
 globset = "0.4"
 lsp-types = "0.97.0"
 serde = { version = "1.0.230", features = ["derive"] }

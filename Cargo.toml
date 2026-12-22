@@ -4,7 +4,7 @@ members = ["crates/core", "crates/syntax", "crates/lsp", "crates/config", "crate
 
 [workspace.package]
 edition = "2024"
-version = "0.2.1"
+version = "0.2.2"
 license = "MIT OR Apache-2.0"
 
 [workspace.lints.rust]
@@ -12,6 +12,11 @@ unsafe_code = "deny" # "forbid" non si potrebbe sbloccare: eccezioni in CLAUDE.m
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
+
+[patch.crates-io]
+# La 1.0.0 su crates.io passa a MSVC un flag di GCC (-Wno-unused-parameter) e su Windows non
+# compila. Corretto nel repository ma mai pubblicato: da togliere con la prossima versione.
+tree-sitter-scss = { git = "https://github.com/tree-sitter-grammars/tree-sitter-scss", rev = "5da5ba71a558b007b352c505bfcd9095ae337022" }
 
 [profile.dev.package."*"]
 # Le dipendenze (iced, wgpu, cosmic-text) ottimizzate anche in debug: lo shaping è lento senza.

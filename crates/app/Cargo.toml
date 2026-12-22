@@ -11,15 +11,15 @@ path = "src/main.rs"
 
 [dependencies]
 arboard = { version = "3.7.0", default-features = false } # solo testo: niente supporto immagini
-editor-config = { version = "0.2.1", path = "../config" }
-editor-core = { version = "0.2.1", path = "../core" }
-editor-git = { version = "0.2.1", path = "../git" }
-editor-lsp = { version = "0.2.1", path = "../lsp" }
-editor-log = { version = "0.2.1", path = "../log" }
-editor-project = { version = "0.2.1", path = "../project" }
-editor-session = { version = "0.2.1", path = "../session" }
-editor-syntax = { version = "0.2.1", path = "../syntax" }
-editor-terminal = { version = "0.2.1", path = "../terminal" }
+editor-config = { version = "0.2.2", path = "../config" }
+editor-core = { version = "0.2.2", path = "../core" }
+editor-git = { version = "0.2.2", path = "../git" }
+editor-lsp = { version = "0.2.2", path = "../lsp" }
+editor-log = { version = "0.2.2", path = "../log" }
+editor-project = { version = "0.2.2", path = "../project" }
+editor-session = { version = "0.2.2", path = "../session" }
+editor-syntax = { version = "0.2.2", path = "../syntax" }
+editor-terminal = { version = "0.2.2", path = "../terminal" }
 iced = { version = "0.14", features = ["advanced", "svg", "image"] } # image: anteprima del Markdown
 ignore = "0.4"
 nucleo = "0.5"
