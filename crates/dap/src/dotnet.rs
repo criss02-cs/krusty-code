@@ -37,17 +37,45 @@ pub fn projects(root: &Path) -> Vec<PathBuf> {
 /// know better, but takes seconds.
 fn is_program(project: &str) -> bool {
     let text = project.to_ascii_lowercase();
+    // These are programs unless they say otherwise.
     let output = text
         .split_once("<outputtype>")
         .and_then(|(_, rest)| rest.split_once('<'))
         .map(|(value, _)| value.trim());
     match output {
         Some(kind) => matches!(kind, "exe" | "winexe"),
-        // These are programs unless they say otherwise.
-        None => ["microsoft.net.sdk.web\"", "microsoft.net.sdk.worker\""]
-            .iter()
-            .any(|sdk| text.contains(sdk)),
+        None => is_host(&text),
     }
+}
+
+/// Whether the project (in lower case) is a site or a service, which write
+/// their messages with the logging of .NET.
+fn is_host(project: &str) -> bool {
+    ["microsoft.net.sdk.web\"", "microsoft.net.sdk.worker\""]
+        .iter()
+        .any(|sdk| project.contains(sdk))
+}
+
+/// With a debugger, sites and services write each message twice: on the
+/// console and to the debugger. This turns the second off.
+const ONCE: (&str, &str) = ("Logging__Debug__LogLevel__Default", "None");
+
+/// Whether the project's messages come twice: not if its code chooses to
+/// write to the debugger, which may then be the only place.
+fn logs_twice(project: &Path) -> bool {
+    if !std::fs::read_to_string(project).is_ok_and(|t| is_host(&t.to_ascii_lowercase())) {
+        return false;
+    }
+    let dir = project.parent().unwrap_or(project);
+    let walk = WalkBuilder::new(dir)
+        .max_depth(Some(MAX_DEPTH))
+        .require_git(false)
+        .filter_entry(|e| !matches!(e.file_name().to_str(), Some("bin" | "obj" | "node_modules")))
+        .build();
+    !walk
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|e| e == "cs"))
+        .any(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains("AddDebug(")))
 }
 
 /// How a project wants to be started.
@@ -62,6 +90,16 @@ pub struct Profile {
 
 /// The first profile that starts the project itself, as `dotnet run` does.
 pub fn profile(project: &Path) -> Profile {
+    let mut profile = settings(project);
+    if logs_twice(project) {
+        let (name, value) = ONCE;
+        let env = profile.env.entry(name.to_owned());
+        env.or_insert_with(|| value.to_owned());
+    }
+    profile
+}
+
+fn settings(project: &Path) -> Profile {
     let path = project.with_file_name("Properties/launchSettings.json");
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Profile::default();
@@ -171,6 +209,21 @@ mod tests {
         let found = projects(&root);
         let names: Vec<_> = found.iter().map(|p| p.file_stem().unwrap()).collect();
         assert_eq!(names, ["App", "Web"]);
+
+        // The messages of a site once, unless it or its profile says otherwise.
+        let web = root.join("src/Web/Web.csproj");
+        let once = |project: &Path| profile(project).env.get(ONCE.0).cloned();
+        assert_eq!(once(&web).as_deref(), Some("None"));
+        assert_eq!(once(&root.join("src/App/App.csproj")), None);
+        write(
+            "src/Web/Properties/launchSettings.json",
+            r#"{ "profiles": { "a": { "commandName": "Project",
+                "environmentVariables": { "Logging__Debug__LogLevel__Default": "Debug" } } } }"#,
+        );
+        assert_eq!(once(&web).as_deref(), Some("Debug"));
+        write("src/Web/Properties/launchSettings.json", "{}");
+        write("src/Web/Program.cs", "builder.Logging.AddDebug();");
+        assert_eq!(once(&web), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

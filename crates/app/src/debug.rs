@@ -1211,6 +1211,9 @@ fn main() {
         wait_long(&mut ui, |app| {
             app.debug.console.text().contains("Now listening") || app.debug.running.is_none()
         });
+        // Not also in the copy for the debugger.
+        let text = ui.app.debug.console.text();
+        assert_eq!(text.matches("Now listening").count(), 1, "{text}");
         assert_eq!(ui.app.debug.opened, [format!("http://{address}/swagger")]);
         let request = std::thread::spawn(move || {
             let mut stream = std::net::TcpStream::connect(address).unwrap();
