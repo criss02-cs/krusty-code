@@ -1770,7 +1770,8 @@ iced non permette.
 
 ### Aggiornamenti e feedback (`crates/update`, `update.rs`, `feedback.rs`)
 - Tutto si appoggia a GitHub: nessun server, nessun token, nessuna telemetria. `latest.json` e la sua
-  firma stanno tra i file dell'ultima release; ci si fida **solo della firma** (minisign, chiavi in
+  firma stanno tra i file dell'ultima release; ci si fida **solo della firma** (minisign 2,
+  chiavi SLH-DSA: il minisign di Ubuntu, 0.x, non le conosce; chiavi in
   `crates/update/keys` ed elencate in `KEYS`: un test controlla che coincidano), ricontrollata a ogni
   uso anche per ciò che è sul disco. Il formato si può solo ampliare: lo leggono le versioni vecchie.
 - 10 s dopo l'avvio, poi al più ogni 24 ore per tutte le finestre insieme; mai in debug né nei test.

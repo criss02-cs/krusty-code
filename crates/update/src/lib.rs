@@ -25,7 +25,10 @@ pub struct Source {
 }
 
 /// The public keys of the releases (see `keys/README.md`).
-const KEYS: &[&str] = &[];
+const KEYS: &[&str] = &[
+    include_str!("../keys/release.pub"),
+    include_str!("../keys/spare.pub"),
+];
 
 const RELEASES: &str = "https://github.com/criss02-cs/krusty-code/releases";
 
@@ -101,5 +104,20 @@ mod tests {
         keys.sort();
         known.sort();
         assert_eq!(keys, known);
+        assert_eq!(keys.len(), 2, "in use and spare");
+    }
+
+    /// Signed with minisign 2.0.1, as the releases are (SLH-DSA): the other
+    /// tests have Ed25519 keys, the only ones their library can make.
+    #[test]
+    fn the_signatures_of_minisign_2_are_accepted() {
+        let text = include_bytes!("../tests-data/latest.json");
+        let signature = include_str!("../tests-data/latest.json.minisig");
+        let key = include_str!("../tests-data/prova.pub").to_owned();
+        let manifest = Manifest::verified(text, signature, std::slice::from_ref(&key)).unwrap();
+        assert_eq!(manifest.version, Version::new(9, 9, 9));
+        assert!(Manifest::verified(b"{}", signature, &[key]).is_err());
+        let ours = Source::official().keys;
+        assert!(Manifest::verified(text, signature, &ours).is_err());
     }
 }

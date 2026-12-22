@@ -151,7 +151,7 @@ jobs:
           path: dist
           pattern: "{macos,windows}-*"
           merge-multiple: true
-      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - run: sh packaging/release/minisign.sh
       - name: Manifest e firma
         run: |
           mkdir keys
@@ -185,7 +185,7 @@ jobs:
           path: dist
           pattern: "{macos,windows}-*"
           merge-multiple: true
-      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - run: sh packaging/release/minisign.sh
       - name: Manifest e firma
         env:
           MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
