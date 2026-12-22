@@ -875,13 +875,17 @@ mod tests {
     #[test]
     fn another_folder_restarts_the_shell_there() {
         let dir = TempDir::new("term-folder");
-        let mut ui = open(&dir, "pwd; sleep 1000");
+        let script = "pwd; sleep 1000";
+        let mut ui = open(&dir, script);
         let root = dir.0.file_name().unwrap().to_string_lossy().into_owned();
         // The path can wrap.
         let shown = |app: &App, what: &str| screen(app).replace('\n', "").contains(what);
         wait(&mut ui, "cartella", |app| shown(app, &root));
         let other = dir.0.join("altra");
-        std::fs::create_dir(&other).unwrap();
+        // The settings are read again there: without its own, the shell
+        // would be the user's.
+        let shell = format!("[terminal]\nshell = \"/bin/sh\"\nargs = [\"-c\", \"{script}\"]\n");
+        dir.write("altra/.krustycode/config.toml", &shell);
         ui.send(Message::FolderPicked(Some(other)));
         wait(&mut ui, "cartella nuova", |app| {
             shown(app, &format!("{root}/altra"))
