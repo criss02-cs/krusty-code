@@ -27,7 +27,7 @@ piccolo Zed/Lapce). Si lavora per milestone.
   albero e tab, branch). Il resto di git è arrivato dopo (vedi Git).
 - **M6 (in corso, branch `m6-solidita`):** solidità, nessuna funzione nuova. Fatto: audit
   (`docs/audit.md`) e correzioni A1–A6, B1–B6, C1, C2; hot exit, backup e recupero dei
-  crash; prestazioni (vedi Prestazioni); log (vedi Log). Da fare: CI dei test, firma e installer (la release c'è, vedi Comandi).
+  crash; prestazioni (vedi Prestazioni); log (vedi Log). CI, release e installer ci sono (vedi Comandi); manca la firma.
 - **Restyling (fatto, branch `restyling-carapace`):** nuovo aspetto "Carapace" (vedi Aspetto):
   finestra senza decorazioni, pannelli a gusci, struttura del file, breadcrumb, omnibar (Ctrl+Shift+K).
 - **Editing di base (fatto):** rientro automatico, parentesi a coppie, commenti, comandi sulle
@@ -48,13 +48,18 @@ piccolo Zed/Lapce). Si lavora per milestone.
   ricerca su più righe, `</` che chiude il tag, fine riga e codifica da `.editorconfig`; conflitti,
   merge e rebase da continuare o interrompere, fetch automatico, branch da eliminare e rinominare,
   contenuto degli stash.
-- Da fare: debug (DAP).
+- **Debug (fatto, 0.3.0):** client DAP per Rust, Python e C# (vedi Debug).
+- **Tra la 0.2.2 e la 0.3.0 (fatto):** CI, istanza unica, file non UTF-8, impostazioni in un
+  dialogo, tastiera ed esclusioni nella ricerca del progetto, lampadina, riavvio dei server, link e
+  ricerca nel terminale, selezione a colonna, undo che sopravvive al riavvio, trascinamento, selezione
+  multipla e file raggruppati nell'albero.
+- Da fare: firma del codice e aggiornamenti automatici, versioni di Node (nvm), debug di TypeScript.
 
 ## Comandi
 
 ```powershell
 cargo run -p editor -- <file>           # file; radice = repo git che lo contiene o la sua cartella
-cargo run -p editor -- <cartella>       # workspace con quella radice; senza argomenti: cartella corrente (vedi Workspace)
+cargo run -p editor -- <cartella>       # workspace con quella radice; senza argomenti vedi Workspace; `-n` finestra nuova
 cargo run --release -p editor-syntax --example timings   # tempi di parse/highlight su ~12.000 righe
 cargo bench -p editor-core              # criterion: 100.000 righe, 50 MB, una riga da 10 MB
 cargo build --release -p editor         # target\release\krustycode.exe (niente console)
@@ -64,6 +69,11 @@ cargo fmt --all
 $env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # log LSP con il traffico, in un file a scelta
 ```
 
+- **CI** (`.github/workflows/ci.yml`): a ogni push su `main` e a ogni pull request `fmt` (Linux), poi
+  clippy e test su Windows e macOS, con `--locked`: dopo un cambio di versione serve il `Cargo.lock`
+  aggiornato (`cargo update --workspace --offline`).
+- `tree-sitter-scss` viene da un commit del suo repository (`[patch.crates-io]`): la 1.0.0 su
+  crates.io non compila con MSVC. Da togliere con la prossima versione.
 - **Release**: alzare `version` nel `Cargo.toml` del workspace e nelle dipendenze `editor-*` dei
   `crates/*/Cargo.toml` (altrimenti cargo non risolve), commit, poi
   `git tag -a vX.Y.Z -m "Krusty Code X.Y.Z"` e `git push origin main --tags`. Il workflow
@@ -111,6 +121,7 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
   save.rs         salvataggio sicuro: symlink, permessi, fallback sul posto
   save/windows.rs ReplaceFileW (unsafe, vedi Convenzioni)
   line_ending.rs  rilevamento LF/CRLF, normalizzazione
+  encoding.rs     Encoding: UTF-8, UTF-16 con BOM, Windows-1252
   columns.rs      Columns: colonne visive di una riga lunghissima, un segno ogni 256 char
   grapheme.rs     confini di grafema su Rope, righe, colonne visive
   selection.rs    Range { anchor, head, horiz }, Selection
@@ -155,7 +166,7 @@ crates/lsp   (editor-lsp) lsp-types 0.97, serde_json, tokio (runtime proprio)
   client.rs       Client: processo o stream, richieste con ID, risposte al server,
                   cancel, initialize, shutdown
   sync.rs         SyncOptions, content_changes (didChange), Versions (risposte vecchie)
-  shell_env.rs    PATH della shell di login (app avviata dal Finder)
+  shell_env.rs    PATH della shell di login (app avviata dal Finder); su Windows quello del registro
   watch.rs        Watchers: registrazioni di didChangeWatchedFiles (globset)
   servers.rs      registro SERVERS (comando, linguaggi → languageId), find_program
   install.rs      installazione guidata dei server (rustup, npm, dotnet), find_installed
@@ -166,7 +177,7 @@ crates/lsp   (editor-lsp) lsp-types 0.97, serde_json, tokio (runtime proprio)
 crates/config (editor-config) serde, toml 1, directories; nessuna dipendenza di UI
   config.rs       Config tipizzata con default (editor, languages, lsp, files, keys)
   load.rs         lettura, validazione per file, merge globale + progetto, ConfigError
-  last_folder.rs  ultima cartella aperta (riaperta avviando dal Finder) e cartelle recenti
+  last_folder.rs  ultima cartella aperta, cartelle recenti, elenco delle finestre aperte
   keys.rs         combinazioni di tasti: Binding, Chord, parsing e Display
   theme.rs        temi: Rgba, Ui/Diagnostics (macro `colors!`), integrati, inherits
   ../themes/      carapace.toml e light.toml ("Chiaro"), con include_str!
@@ -178,11 +189,20 @@ crates/project (editor-project) ignore, notify-debouncer-full; nessuna dipendenz
   search.rs       ricerca nei file: overrides (include/escludi), search (ignore
                   parallelo + grep-searcher + Searcher del core), MAX_MATCHES
   kind.rs         tipo di progetto dai file della radice (Cargo.toml, package.json...)
+  nest.rs         file che nell'albero stanno sotto un altro (package-lock.json...)
 crates/terminal (editor-terminal) portable-pty 0.9, alacritty_terminal 0.26; nessuna
                            dipendenza di UI
   lib.rs          Terminal: shell nel PTY, thread, avvisi (Notice), selezione, mouse
   frame.rs        Frame: istantanea dello schermo con i colori risolti, Palette
   keys.rs         tasti, mouse e incolla nel formato di xterm
+  links.rs        indirizzi e percorsi di file nel testo
+crates/dap   (editor-dap)  client DAP su tokio; usa framing, log e find_program di editor-lsp
+  adapters.rs     adattatori noti (codelldb, lldb-dap, debugpy, netcoredbg), dove trovarli
+  build.rs        compilazione prima del debug (cargo, dotnet) e programma prodotto
+  targets.rs      programmi di Cargo; dotnet.rs: progetti C# e `launchSettings.json`
+  client.rs       richieste ed eventi; types.rs: le parti del protocollo usate
+  session.rs      Session: dalla compilazione alla fine del programma
+  bin/fake-dap.rs adattatore finto per i test
 crates/git   (editor-git) gix 0.91 (sola lettura), similar; nessuna dipendenza di UI
   branch.rs       Branches (locali e remoti, con gix), switch: `git switch` (il programma),
                   delete_branch, rename_branch
@@ -251,7 +271,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
                   anteprima della sostituzione, Sostituisci tutto
   file_tree.rs    barra laterale: albero, splitter, menu contestuale, operazioni
                   sui file (nuovo, rinomina, cestino, copia percorso)
-  file_tree/undo.rs  copia di un file eliminato, per Ctrl+Z
+  file_tree/undo.rs  annullare eliminazioni, spostamenti e rinomine nell'albero
   dialog.rs       dialoghi di file rfd asincroni con la finestra come parent
   modal.rs        modale disegnato dall'app: conferma di chiusura, errori, resoconti
   menu.rs         menu disegnati dall'app (logo, progetto, "⋯" dei pannelli)
@@ -263,6 +283,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   widget/diff.rs  DiffView: due testi affiancati in sola lettura (confronto di git)
   widget/inlay.rs Slots: gli inlay hint nello shaping di una riga, byte ↔ byte
   widget/fold.rs  Fold: la parte sotto un titolo si apre e chiude con un'animazione (commit, struttura)
+  widget/row_tools.rs  righe strette: testo che finisce con "…", pulsanti sotto il mouse
   widget/terminal.rs TerminalView: disegno della griglia, tasti e mouse → TermEvent
   widget/layout.rs TextStyle (font, metriche, shaping colorato), LineLayout, LineCache
   lsp.rs          Lsp: Manager, eventi dei server, progress, messaggi; sync_lsp
@@ -288,7 +309,10 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   signature.rs    signature help: popup con il parametro attivo
   settings.rs     configurazione nell'app: caricamento, rientro per documento,
                   server da config, "Apri il file delle impostazioni" (con file di esempio)
-  settings_ui.rs  impostazioni con controlli (Ctrl+,) sopra l'editor del pannello
+  settings_ui.rs  impostazioni con controlli (Ctrl+,) in un dialogo
+  single.rs       istanza unica: un percorso passa a una finestra già aperta
+  debug.rs        debug nell'app: breakpoint, avvio, passi, tab "Debug" (e debug/)
+  lightbulb.rs    lampadina nel gutter: code action al cursore
   welcome.rs      pagina di benvenuto e pannello vuoto (niente tab untitled)
 ```
 
@@ -310,8 +334,12 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   (LF/CRLF, il più frequente vince) è rilevato e i CRLF diventano LF; i CR isolati
   restano caratteri. Al salvataggio si riscrive con lo stile originale.
 - File mancante → buffer vuoto legato a quel percorso (lo crea il primo salvataggio).
-  File non UTF-8 o illeggibile → l'app esce con errore (non lo apre: salvarlo lo
-  distruggerebbe).
+  File illeggibile o binario → errore, non si apre.
+- **Codifica** (`encoding.rs`): UTF-16 (con il BOM), UTF-8, altrimenti, se il contenuto sembra testo,
+  Windows-1252, che dà un carattere a ogni byte: salvare riscrive gli stessi byte anche se la
+  codifica vera era un'altra. Si salva nella codifica del file; un carattere che non ha ferma il
+  salvataggio, con il file intatto ("File: converti in UTF-8", `file.convert_to_utf8`). È nella
+  barra di stato e nelle copie della sessione. Lo staging di singole righe vuole UTF-8.
 - Salvataggio (`save.rs`): `.<nome>.<pid>.tmp` nella stessa cartella → `sync_all` →
   sostituzione dell'originale; il tmp viene rimosso se qualcosa fallisce. La
   sostituzione è `rename` su Unix e per i file nuovi; su Windows, se il file esiste,
@@ -420,9 +448,10 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   tab aperte restano, con etichette relative alla nuova radice (o percorso
   completo se ne sono fuori). L'omnibar aperta viene chiusa.
 - **Nessuna cartella** (`Workspace::without_root`, `root()` → `None`): senza
-  argomenti, se la cartella corrente è la radice del disco (il Finder avvia le app in
-  `/`: osservarla leggeva tutto il disco prima di creare la finestra), `start_root`
-  riapre l'ultima cartella usata, altrimenti nessuna: la barra laterale mostra "Apri
+  argomenti `start_root` prende la cartella corrente solo se l'ha scelta l'utente (un terminale):
+  non la radice del disco (il Finder avvia le app in `/`, e osservarla la leggeva tutta) né, su
+  Windows, la cartella dell'exe o una di sistema (`is_chosen`: barra delle applicazioni, menu
+  Start). Altrimenti riapre l'ultima cartella usata, o nessuna: la barra laterale mostra "Apri
   cartella", Ctrl+P e le impostazioni del progetto un messaggio nella barra di stato,
   l'LSP usa `find_root` del file. L'ultima cartella è in `data_local_dir()/last_folder`
   (`config/src/last_folder.rs`), scritta all'avvio e da "Apri cartella".
@@ -607,8 +636,9 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   `TextStyle` e svuota la `LineCache`. Una famiglia non installata ricade su
   quello incluso.
 - **Impostazioni con controlli** (`settings_ui.rs`, Ctrl+, = `settings.open`, anche nel
-  menu): sopra l'editor del pannello attivo (nello `stack` del pannello, come il confronto),
-  che intanto non riceve `Edit`/`Pointer`; Esc o Ctrl+, chiudono. Globali / Progetto: i
+  menu): un dialogo al centro della finestra, sopra un velo; Esc, ×, Ctrl+, o un clic fuori lo
+  chiudono e la tastiera torna a chi l'aveva. Finché è aperto i tasti non arrivano a ciò che sta
+  dietro; un comando lo chiude prima di partire. Globali / Progetto: i
   valori mostrati sono quelli che valgono in quell'ambito (il file globale da solo, oppure
   unito al progetto). Ogni scelta (`segmented`) o campo (Invio) scrive **una chiave** nel
   file dell'ambito con `toml_edit` (`set_key`: commenti e resto restano; un file mancante
@@ -901,10 +931,16 @@ iced non permette.
   blocchi (U+2500.., U+2580..) sono disegnati come quad: il glifo è più basso della cella e
   lascerebbe fessure. Lo shaping è in cache per testo e stile, il colore no.
 - La shell parte quando il widget ha detto quante celle ci stanno (`TermEvent::Resize`):
-  ridimensionata appena partita ridisegnerebbe il prompt. Senza `[terminal] shell` è quella
-  di sistema come shell di login. La cartella è la radice del workspace (senza cartella, la home).
-  "Apri cartella" (su un'altra cartella) chiude le shell della vecchia, anche con un programma in
-  esecuzione e senza chiedere, e se il pannello è visibile ne apre una nella nuova.
+  ridimensionata appena partita ridisegnerebbe il prompt. Senza `[terminal] shell` è
+  PowerShell su Windows (la 7 se c'è), altrove quella di sistema come shell di login. La cartella è la radice del workspace (senza cartella, la home).
+  "Apri cartella" (su un'altra cartella) chiude le shell della vecchia e, se il pannello è
+  visibile, ne apre una nella nuova.
+- **Conferma**: chiudere una tab, la finestra o cambiare cartella chiede prima, se un programma è in
+  esecuzione (`Terminal::busy`; su Windows i figli della shell con `sysinfo`).
+  `[terminal] confirm_close`.
+- **Link** (`links.rs`): Ctrl+click (Cmd su macOS) apre indirizzi e file del progetto, anche con riga e
+  colonna (`src/a.rs:12:5`, `a.ts(12,5)`). Ctrl+Shift+F nel terminale cerca nella cronologia
+  (`terminal.find`).
 - **Tasti**: con il focus il widget cattura tutto, tranne i comandi di `[terminal] app_keys`
   (id del registro; di default terminale, omnibar, file, comandi e impostazioni) e quelli di ambito `Scope::Terminal` (Ctrl+Shift+C/V, su macOS anche
   Cmd+C/V). `App::update` ignora i `Key` catturati mentre il terminale ha il focus. Su
@@ -916,7 +952,7 @@ iced non permette.
   frecce nei programmi a schermo intero che non usano il mouse (`less`). Doppio/triplo
   click = parola/riga. OSC 52 può scrivere negli appunti, mai leggerli.
 - La fine della shell chiude la tab (con un messaggio se il codice non è 0), l'ultima il
-  pannello. Chiudere una tab manda l'hangup ai suoi programmi, senza chiedere.
+  pannello. Chiudere una tab manda l'hangup ai suoi programmi.
 - Colori: `[terminal]` nei temi (base e 16 ANSI).
 
 ### Git (`crates/git`, `git.rs`)
@@ -1071,8 +1107,15 @@ iced non permette.
 - `Tree`: le cartelle si leggono quando si aprono (`list_dir`: `read_dir` per tutto,
   `ignore::WalkBuilder` a profondità 1 per sapere cosa è ignorato, con i
   `.gitignore` dei genitori; `.git` escluso). Prima le cartelle, poi i file, per
-  nome senza maiuscole. Ignorati in grigio o nascosti (`[files] ignored =
-  "dim"|"hide"`). Cambiando tab il file attivo viene rivelato e selezionato.
+  nome senza maiuscole. Ignorati con un colore loro (`[git] ignored` nei temi) o nascosti
+  (`[files] ignored = "dim"|"hide"`). Cambiando tab il file attivo viene rivelato e selezionato.
+- **Raggruppati** (`nest.rs`, `[files] nest`): `package-lock.json` sotto `package.json`,
+  `appsettings.Development.json` sotto `appsettings.json`, template, stili e test sotto il `.ts` di
+  un componente Angular, `.razor.cs` e `.razor.css` sotto il `.razor`. Regole fisse, solo per nomi
+  che dicono da soli di chi sono; la freccia apre il gruppo.
+- **Più righe**: Ctrl+click, Shift+click, Shift+↑/↓; eliminare, copiare i percorsi e spostare valgono
+  per tutte. Un clic fuori dalle righe toglie la selezione, il file resta aperto. Trascinando su una
+  cartella si sposta.
 - Tastiera: l'albero ha la tastiera dopo un click su di esso (`Sidebar::focused`,
   tolto da un click nell'editor, Esc, Ctrl+F/P...). I tasti arrivano come
   `Global` (↑/↓, ←/→ = `Global::Side`, Invio, F2 = `Cmd::Rename`, Esc) solo se
@@ -1084,7 +1127,7 @@ iced non permette.
   **Ctrl+Z** (con l'albero che ha la tastiera: `App::key` trasforma l'undo dell'editor in
   `TreeKey::Undo`) lo ripristina (`file_tree/undo.rs`): prima del cestino si legge una copia
   in memoria (file o cartella intera, al più 64 MB, niente link), che Ctrl+Z riscrive se al
-  suo posto non c'è niente; le ultime 20. Oltre i 64 MB Canc chiede come il menu. Il cestino
+  suo posto non c'è niente; gli ultimi 20 passi. Annulla anche spostamenti e rinomine. Oltre i 64 MB Canc chiede come il menu. Il cestino
   tiene comunque la sua copia (su macOS il crate `trash` non dice dove la mette). Nei test
   `to_trash` cancella e basta, per non toccare il cestino dell'utente.
 - Menu contestuale (click destro su una riga o sul vuoto = radice): overlay dello
@@ -1094,7 +1137,8 @@ iced non permette.
   anche F2), Elimina (modale, poi nel cestino, annullabile come Canc), "Apri l'anteprima" sui
   file Markdown, copia percorso assoluto o
   relativo.
-- Rinomina: `fs::rename` (rifiutato se la destinazione esiste, a meno che sia
+- Rinomina e spostamento: prima `workspace/willRenameFiles` ai server che lo dichiarano (con i loro
+  filtri), e le modifiche al codice che propongono (gli import); poi `fs::rename` (rifiutato se la destinazione esiste, a meno che sia
   lo stesso file scritto con altre maiuscole: `is_same_entry`),
   `Workspace::rename_path` sposta i documenti aperti sotto il vecchio percorso
   (anche una cartella intera) e i recenti, `sync_lsp` vede il percorso nuovo e fa
@@ -1112,7 +1156,8 @@ iced non permette.
   `Filter` scarta `.git/`, i file ignorati (il `.gitignore` più profondo che ha
   un'opinione decide; un `.gitignore` cambiato si rilegge) e i nostri file
   temporanei `.<nome>.<pid>.tmp`; `.krustycode/` passa sempre. Arrivano all'app da
-  un canale `futures` con `Subscription::run_with` (`Message::Fs`).
+  un canale `futures` con `Subscription::run_with` (`Message::Fs`). Un osservatore a parte segue i
+  file aperti fuori dalla radice, uno per uno.
 - **Salvataggi nostri**: `Buffer` tiene l'hash (FNV-1a) dei byte letti o scritti
   (`HashWriter` attorno allo scrittore di `save`). `Document::check_disk`: hash
   uguale → niente; testo uguale (anche con altri fine riga) → aggiorna l'hash;
@@ -1168,6 +1213,9 @@ iced non permette.
   per ogni file dei risultati `open_background` e `Searcher::replace_all_edits` sul
   testo attuale come una `ReplaceRanges` (un undo per file); niente viene salvato;
   riepilogo in un modale e nuova ricerca.
+- Tastiera: ↑/↓ dai campi all'elenco, Invio apre, ←/→ chiude e apre i file; F4 e Shift+F4 passano tra
+  i risultati anche dall'editor. × su una riga o un file, o Canc, li esclude da "Tutto". Quando i
+  file cambiano si cerca di nuovo, e l'elenco cambia solo alla fine.
 
 ### Omnibar (`omnibar.rs`, `picker.rs`)
 - Ctrl+Shift+K (Cmd su macOS): ambiti Tutto, File (Ctrl+P), Comandi (`>`, Ctrl+Shift+P), Simboli (`@`, Ctrl+Shift+O),
@@ -1305,6 +1353,29 @@ iced non permette.
   resto del file restano; il file nasce dall'esempio se manca; se non è leggibile o non è TOML
   valido, errore e file intatto).
 
+## Debug (`crates/dap`, `app/src/debug.rs`)
+- `Session` ha un runtime tokio suo, che finisce con lei: compila, avvia l'adattatore, manda i
+  breakpoint, segue il programma. La UI non aspetta mai: eventi su un canale, variabili ed
+  espressioni come future. Ciò che si chiede vale finché il programma è fermo lì (`turn`).
+- Adattatori (`adapters.rs`), nessuno scaricato da noi: Rust con CodeLLDB (nel `PATH` o tra le
+  estensioni di VS Code) o `lldb-dap`; Python con `debugpy` (il Python di `.venv`/`venv` del
+  progetto, poi quello del `PATH`); C# con `netcoredbg` (`PATH` o winget). Altri con `[dap.<nome>]`.
+- F5 (`debug/launch.rs`): continua, o riavvia l'ultima cosa avviata, o propone le voci
+  `[debug.<nome>]`, i programmi di Cargo, i `.csproj` eseguibili, il file Python attivo (l'elenco solo
+  se ce n'è più di una). `options` va all'adattatore com'è, con i nomi di `launch.json`; `attach`
+  per un programma già in esecuzione.
+- C#: `dotnet build`, poi argomenti, ambiente e indirizzo di `launchSettings.json`. Il browser si apre
+  una volta, quando ASP.NET scrive "Now listening on" (`launchBrowser`, `launchUrl`). La copia dei
+  messaggi verso il debugger si spegne, altrimenti in console sarebbero doppi (`dotnet::ONCE`).
+- Breakpoint: F9 o click nel gutter, per file e riga; seguono il testo e tornano con la sessione.
+  Tasti: F10, F11, Shift+F11 i passi, F6 pausa, Shift+F5 ferma, Ctrl+Shift+F5 riavvia, Ctrl+Shift+D
+  il pannello.
+- Tab "Debug" del pannello in basso: stack e thread, variabili (i figli si chiedono aprendo un nodo),
+  breakpoint, console con le espressioni. Con il programma fermo il popup del mouse mostra il
+  valore: mai una chiamata, guardare non deve eseguire niente.
+- Test: `fake-dap`; quelli con gli adattatori veri sono ignorati (`codelldb`, `debugpy` con
+  `KRUSTY_PYTHON`, `netcoredbg` con `KRUSTY_DOTNET`), eseguiti su Windows.
+
 ## LSP (`crates/lsp`)
 
 ### Modello asincrono
@@ -1429,6 +1500,11 @@ iced non permette.
   all'avvio si chiede alla shell (`$SHELL -l -i -c … env`, al più 5 s, sul runtime
   dell'LSP); `sync_lsp` non avvia server finché non risponde (`Lsp::waiting_path`).
   Il risultato serve a trovare i server ed è il loro `PATH` (lanciano `cargo`, `node`).
+  Su Windows un'app ha il `PATH` di chi l'ha avviata, che può essere vecchio: all'avvio e prima di
+  un'installazione si aggiungono le cartelle del registro; se manca ancora Node.js si chiede a
+  PowerShell, il cui profilo può aggiungerlo (fnm).
+- "LSP: riavvia i server del file" (`lsp.restart`) riavvia anche un server in esecuzione, con il
+  `PATH` di adesso.
 - Programma mancante → stato `NotFound` (nessun nuovo tentativo, l'editor funziona);
   crash → `Failed(messaggio)` con "Riavvia" nella barra di stato, che riapre tutti i
   documenti di quel server.
@@ -1628,6 +1704,11 @@ iced non permette.
   senza versione valgono per l'ultima inviata.
 - La barra di stato nomina i file modificati oltre a quello davanti; un errore è un modale.
 
+### Lampadina (`lightbulb.rs`)
+- Cursore fermo da 400 ms: si chiedono le code action; se ci sono, una lampadina nel gutter, colorata per
+  una correzione, spenta per i soli refactoring (le azioni sul file intero non contano). Un click
+  apre l'elenco di Ctrl+. `[editor] lightbulb`.
+
 ### Inlay hint (`inlay_hints.rs`, `widget/inlay.rs`)
 - `[editor] inlay_hints` (di default sì, anche nelle impostazioni); "Vista: mostra/nascondi i
   suggerimenti nel codice" (`view.inlay_hints`, senza tasti) li nasconde fino al riavvio.
@@ -1672,10 +1753,15 @@ iced non permette.
   (finivano uno sopra l'altro).
 
 ### Varie
+- **Istanza unica** (`single.rs`): ogni finestra è un processo, con un file in `instances_dir()`
+  (cartella, porta su 127.0.0.1, token). `krustycode <percorso>` passa un file alla finestra della sua
+  cartella, o all'ultima usata, e una cartella solo a quella che la mostra già; poi finisce. Senza
+  risposta, o con `-n`/`--new-window`, apre una finestra sua; così anche se quella aperta ha un
+  modale. Le build di debug hanno un elenco a parte.
 - **Cartelle recenti sull'icona** (`editor_config::recent_folders`, al più 10). Windows
   (`jump_list.rs`): categoria "Cartelle recenti" della jump list (`ICustomDestinationList`),
   riscritta in un thread a ogni `remember_folder` (avvio e "Apri cartella"); ogni voce è un
-  collegamento a `krustycode.exe "<cartella>"`, quindi apre **un'altra finestra**. Le voci tolte
+  collegamento a `krustycode.exe "<cartella>"`, quindi apre un'altra finestra, se nessuna mostra già quella cartella. Le voci tolte
   dall'utente non si riscrivono (la shell rifiuterebbe la categoria), ma solo quella volta. Il
   titolo va in un `PROPVARIANT` allocato con `SHStrDupW` e liberato con `PropVariantClear`
   (come `InitPropVariantFromString`): con un buffer nostro il property store lo liberava e il
@@ -1693,8 +1779,8 @@ iced non permette.
   Lanciata da "Apri con", l'app apre prima l'ultima cartella (avvio dal Finder) e poi il file.
   Solo compilato (stesso crate di prova): mai provato.
 - **Comando `krustycode` su macOS** (`shell_command.rs`): uno script `sh` che rende assoluto il
-  percorso (l'app parte in `/`) e fa `open -n -a "<app>" --args`, quindi una finestra nuova a
-  ogni chiamata; senza argomenti la cartella corrente. Solo da un `.app`. Un test esegue lo
+  percorso (l'app parte in `/`) e fa `open -n -a "<app>" --args`, quindi un processo nuovo a
+  ogni chiamata, che può passare il percorso a una finestra aperta (vedi Istanza unica); senza argomenti la cartella corrente. Solo da un `.app`. Un test esegue lo
   script con un `open` finto (anche con lo `sh` di Git per Windows). Mai provato su macOS.
 - Nome e icona: il pacchetto resta `editor` (`cargo run -p editor`), l'eseguibile è
   `krustycode`, il titolo "file — cartella — KrustyCode". Le icone vengono da
@@ -1767,7 +1853,8 @@ dopo `SetForegroundWindow`.
 
 ## TODO e limiti noti
 Da fare quando serve (non sono stub nel codice):
-- Sessione: l'undo non sopravvive al riavvio; non si può disattivare; resoconti e sessioni
+- Sessione: l'undo torna solo uscendo normalmente, se il testo è lo stesso e fino a 4 MB per
+  documento; la sessione non si può disattivare; resoconti e sessioni
   messe da parte non si cancellano mai;
   i file si riaprono tutti prima della finestra. Crash (panic vero, `kill -9`) provati solo
   su macOS.
@@ -1783,21 +1870,21 @@ Da fare quando serve (non sono stub nel codice):
   verso il server, non al salvataggio), `end_of_line` e `charset`;
   `max_line_length` è ignorato. La larghezza visiva della tabulazione resta 4
   (`TAB_WIDTH`) anche con `tab_width` diverso.
+- Debug: niente breakpoint con condizioni o messaggi, niente modifica dei valori, niente TypeScript;
+  al più 500 righe della console mostrate. Provato con gli adattatori veri solo su Windows.
 - Installazione dei server: niente download diretti (senza Node.js, rustup o .NET SDK si
   spiega solo cosa installare), niente aggiornamenti né disinstallazione, niente scadenza
   (un npm bloccato dalla rete resta "installazione…"); npm prende l'ultima
   typescript-language-server, che può volere un Node più nuovo di quello installato. Provata
   dai test con un npm finto e un server finto, non a mano con i programmi veri.
-- Impostazioni dei server: niente comando per riavviare un server in esecuzione (serve per
-  `init_options`), niente controlli nella vista delle impostazioni; un server senza
+- Impostazioni dei server: `init_options` vale dopo "LSP: riavvia i server del file"; niente controlli nella vista delle impostazioni; un server senza
   `inlayHint/refresh` mostra gli hint nuovi alla prossima modifica. Provate con rust-analyzer e
   typescript-language-server 6.1 + TypeScript 5 su macOS (test ignorati
   `rust_analyzer_follows_the_configuration` e `typescript_hints_follow_the_configuration`), non
   con pyright (che comunque non dà inlay hint) e csharp-ls.
 - LSP: documenti fuori dalla radice usano comunque il
   server della radice; le diagnostiche dei file non aperti
-  si vedono solo nella tab Problemi; un server bloccato dopo l'avvio accumula i `didChange` in memoria e "Riavvia"
-  non vale finché risulta in esecuzione; uccidendo un server non si uccidono i processi
+  si vedono solo nella tab Problemi; un server bloccato dopo l'avvio accumula i `didChange` in memoria finché non lo si riavvia; uccidendo un server non si uccidono i processi
   che ha lanciato (gli shim `.cmd` di npm su Windows).
 - Semantic tokens: niente `full/delta` né `range` (a ogni pausa arrivano tutti quelli del file; un
   server con il solo `range` non li dà), niente stili per i modificatori (deprecato, mutabile);
@@ -1809,7 +1896,7 @@ Da fare quando serve (non sono stub nel codice):
   orizzontale. Provati con rust-analyzer su macOS (test ignorato
   `rust_analyzer_gives_types_and_parameters`); e con
   typescript-language-server; gli altri server li danno solo se configurati.
-- Code action: niente lampadina (bisogna chiedere), contano solo le diagnostiche toccate
+- Code action: contano solo le diagnostiche toccate
   dalla selezione, non quelle sulla stessa riga; un'azione che crea, rinomina o elimina file è
   rifiutata; dopo un'estrazione il nome nuovo non entra subito in rename. Provate con
   rust-analyzer 1.100.1 su macOS (test ignorato `rust_analyzer_imports_a_type`), non con gli
@@ -1825,7 +1912,8 @@ Da fare quando serve (non sono stub nel codice):
   file con percorsi molto lunghi il salvataggio può fallire (non verificato).
 - Il codice `cfg(unix)` di `save.rs` è provato dai test su macOS, mai su Linux. La copia di
   sicurezza della scrittura sul posto resta sul disco dopo un crash, ma nessuno la cerca.
-- File non UTF-8 (Latin-1, UTF-16) rifiutati; nessun rilevamento della codifica.
+- Codifica: ciò che non è UTF-8 né UTF-16 con il BOM si legge come Windows-1252, anche se è altro
+  (Shift-JIS, Latin-2...): i byte si conservano, ma i caratteri si vedono sbagliati; niente scelta a mano.
 - La colonna desiderata usa unicode-width (emoji = 2 celle), ma il font può disegnarle
   più strette: su/giù attraverso le emoji può spostarsi di poco.
 - Scroll orizzontale limitato alla riga visibile più larga: anche la barra orizzontale
@@ -1838,16 +1926,12 @@ Da fare quando serve (non sono stub nel codice):
 - Ricerca: su più righe si copia tutto il testo a ogni ricerca; occorrenze vuote ignorate.
 - Blocchi compressi: si decidono dal rientro, quindi una stringa su più righe poco rientrata spezza il
   blocco; non tornano al riavvio.
-- Ricerca nel progetto: nessuna esclusione di singoli file o righe prima di
-  sostituire; i risultati non si aggiornano quando i file cambiano (solo alla
-  prossima modifica della query); nessuna navigazione da tastiera nell'elenco
-  (F4); i file fuori dalla radice e i buffer senza file non sono cercati; Esc in un
+- Ricerca nel progetto: i file fuori dalla radice e i buffer senza file non sono cercati; Esc in un
   campo della barra laterale torna all'editor ma chiude anche la barra di ricerca
   se è aperta.
-- Terminale: nessuna conferma chiudendo una tab o l'app con un programma in esecuzione;
-  niente link cliccabili, ricerca nella cronologia, doppie linee (`═`) senza fessure,
-  protocollo di tastiera kitty, immagini; le tab non scorrono se sono troppe. Su Windows
-  (ConPTY) e Linux mai provato.
+- Terminale: niente doppie linee (`═`) senza fessure,
+  protocollo di tastiera kitty, immagini; le tab non scorrono se sono troppe. Usato
+  su macOS e Windows, mai su Linux.
 - Git: stato e branch solo del repository che contiene la cartella aperta (non di quelli in
   sottocartelle); senza cartella, o per file di altri repository, la base si legge
   all'apertura e non segue i commit. I colori dei file seguono il disco, non le modifiche non salvate.
@@ -1856,7 +1940,7 @@ Da fare quando serve (non sono stub nel codice):
   Nel confronto non si scrive, non si seleziona e non si cerca; niente barra di scroll
   orizzontale (trackpad, Shift+rotella, ←/→). Un file con modifiche solo in staging non ha
   segni nel gutter. Niente filtri (`working-tree-encoding`, LFS).
-  Su Windows e Linux mai provato. Dei branch: si eliminano
+  Su Linux mai provato. Dei branch: si eliminano
   e rinominano solo quelli locali. Di merge e rebase: si iniziano dal terminale (tranne con un pull),
   niente `--skip`; un file eliminato da una parte non ha marcatori e si risolve a mano. Del commit: niente firma
   interattiva; credenziali solo senza domande (`GIT_TERMINAL_PROMPT=0`: una chiave SSH con
@@ -1865,16 +1949,16 @@ Da fare quando serve (non sono stub nel codice):
   righe (solo il file), e il popup del gutter non mostra ciò che è già in staging. Dello stash:
   `pop` rimette tutto come non in
   staging. Del blame: solo la riga del cursore (niente colonna con tutto il file), niente
-  `.git-blame-ignore-revs`. Provati a mano solo su macOS.
+  `.git-blame-ignore-revs`. Conflitti, merge e rebase, stash e fetch automatico su Windows solo con i test.
 - Le selezioni che si toccano si uniscono: Ctrl+Shift+L su `a` in `aaaa` dà **una**
   selezione `0..4` (VS Code le terrebbe separate).
 - Ctrl+D è sempre esatto (maiuscole, non parola intera); non usa le opzioni della barra.
-- Il trascinamento con il mouse riduce a un solo range; niente Alt+trascinamento
-  (selezione a colonna).
+- Il trascinamento con il mouse riduce a un solo range; Alt+trascinamento seleziona a colonna, un
+  range per riga (le righe che finiscono prima restano fuori).
 - Su Linux alcuni window manager usano Alt+click per spostare le finestre.
 - `find_next` è sincrono: con una query senza risultati su un file molto grande ogni
   tasto nella barra costa una scansione completa (23 ms su 100.000 righe).
-- M1–M4 provati a mano su Windows; da M5 lo sviluppo e i test sono su macOS. Linux e cambio
+- M1–M4 provati a mano su Windows; da M5 lo sviluppo è stato su macOS, poi di nuovo su Windows. Linux e cambio
   di DPI non verificati.
 - Anteprima del Markdown: niente HTML (resta testo), note a piè di pagina, ancore (`#titolo`
   non fa niente), immagini remote; non si seleziona né si copia; lo scroll va solo
@@ -1895,18 +1979,14 @@ Da fare quando serve (non sono stub nel codice):
 - Omnibar: al più 200 righe per elenco; riscansione dei file a ogni apertura (aperta, non vede i
   file creati nel frattempo); file fuori dalla radice non compaiono; rust-analyzer in
   `workspace/symbol` dà di norma solo i tipi, non le funzioni.
-- Installazione: ogni `krustycode` (comando, menu, "Apri con") apre una finestra nuova, anche
-  con l'editor già aperto (niente istanza unica); più file selezionati in Esplora file = una
-  finestra per file. Niente firma del codice né aggiornamenti automatici; su Linux niente.
-- Finestra senza decorazioni: provata solo su macOS. Su Windows e Linux da verificare
-  ridimensionamento, snap, menu di sistema e ombra.
-- File watcher: i file aperti fuori dalla radice non sono osservati; un file
+- Installazione: niente firma del codice né aggiornamenti automatici; su Linux niente.
+- Finestra senza decorazioni: usata su macOS e Windows, mai su Linux. Su Windows
+  ridimensionamento, snap, menu di sistema e ombra non sono stati verificati a fondo.
+- File watcher: un file
   modificato mentre la sua tab è in conflitto aggiorna solo l'hash da chiedere;
   nessuna ricarica dei `.editorconfig` modificati.
-- Albero dei file: niente `workspace/willRenameFiles` (le modifiche che il server
-  proporrebbe prima di un rename, es. i `mod` di Rust), niente trascinamento di file,
-  niente selezione multipla; Ctrl+Z ripristina solo le eliminazioni (non rinomina né
-  creazioni), e i permessi e le date dei file ripristinati non sono quelli di prima.
+- Albero dei file: le regole dei file raggruppati non si configurano; Ctrl+Z non annulla le
+  creazioni, e i permessi e le date dei file ripristinati non sono quelli di prima.
   Il crate `trash` è segnato "unmaintained" su crates.io (scelto con l'utente:
   l'alternativa era codice COM `unsafe` nostro).
 - Barra delle tab: nessun menu; trascinando una tab verso il bordo la barra non scorre.
