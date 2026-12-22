@@ -1,6 +1,7 @@
 //! File watcher nell'app: eventi del disco → albero, tab (ricarica,
 //! conflitto, file eliminati), configurazione e temi, server LSP.
 
+use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -8,7 +9,7 @@ use std::time::Instant;
 
 use editor_core::{DiskChange, DocId};
 use editor_lsp::lsp_types::FileChangeType;
-use editor_project::watcher::{FsEvent, Watcher};
+use editor_project::watcher::{FileWatcher, FsEvent, Watcher};
 use iced::Subscription;
 use iced::futures::Stream;
 use iced::futures::StreamExt;
@@ -39,6 +40,9 @@ pub struct Watch {
     /// Whether the global configuration folder is watched (it may not
     /// exist yet).
     global: bool,
+    /// The open files outside the root, and what watches them.
+    outside: BTreeSet<PathBuf>,
+    outside_watcher: Option<FileWatcher>,
     /// Documents changed on disk and here, waiting for the modal.
     pub conflicts: Vec<DocId>,
 }
@@ -51,6 +55,8 @@ impl Default for Watch {
             sender,
             events: Events(Arc::new(Mutex::new(Some(receiver)))),
             global: false,
+            outside: BTreeSet::new(),
+            outside_watcher: None,
             conflicts: Vec::new(),
         }
     }
@@ -122,6 +128,41 @@ impl App {
                 )),
             }
         });
+    }
+
+    /// After each message: the open files the watcher of the root does not
+    /// see are watched one by one.
+    pub(crate) fn sync_watched_files(&mut self) {
+        let root = self.ws.root();
+        let paths = self
+            .ws
+            .ids()
+            .filter_map(|id| self.ws.get(id)?.buffer().path());
+        let outside: BTreeSet<PathBuf> = paths
+            .filter(|p| !root.is_some_and(|root| p.starts_with(root)))
+            .map(Path::to_path_buf)
+            .collect();
+        if outside == self.watch.outside {
+            return;
+        }
+        self.watch.outside.clone_from(&outside);
+        if self.watch.outside_watcher.is_none() {
+            let sender = self.watch.sender.clone();
+            match FileWatcher::new(move |events| {
+                let _ = sender.unbounded_send(events);
+            }) {
+                Ok(watcher) => self.watch.outside_watcher = Some(watcher),
+                Err(e) => {
+                    self.notice = Some(format!(
+                        "Le modifiche ai file fuori dalla cartella non si vedranno: {e}"
+                    ));
+                    return;
+                }
+            }
+        }
+        if let Some(watcher) = &mut self.watch.outside_watcher {
+            watcher.set(outside);
+        }
     }
 
     /// The configuration folder was just created: watch it too.
@@ -275,5 +316,44 @@ impl App {
                 details: e.to_string(),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use editor_core::Workspace;
+
+    use super::*;
+    use crate::ui_test::{TempDir, Ui};
+
+    #[test]
+    fn a_file_outside_the_folder_is_reloaded() {
+        let dir = TempDir::new("watch-outside");
+        let root = dir.0.join("progetto");
+        std::fs::create_dir(&root).unwrap();
+        let outside = dir.write("fuori.txt", "uno\n");
+        let mut ws = Workspace::new(&root);
+        ws.open(&outside).unwrap();
+        let mut ui = Ui::new(ws);
+        ui.send(Message::Fs(Vec::new()));
+        let events = ui.app.watch.events.0.lock().unwrap().take();
+        let mut events = events.unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        dir.write("fuori.txt", "due\n");
+        let start = Instant::now();
+        while ui.app.doc().rope() != "due\n" {
+            assert!(start.elapsed().as_secs() < 10);
+            if let Ok(batch) = events.try_recv() {
+                ui.send(Message::Fs(batch));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Closed, it is no longer watched.
+        let (pane, id) = (ui.app.ws.pane(), ui.app.ws.active_id());
+        ui.app.ws.close_tab(pane, id);
+        ui.send(Message::Fs(Vec::new()));
+        assert!(ui.app.watch.outside.is_empty());
     }
 }

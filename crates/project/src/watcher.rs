@@ -3,7 +3,7 @@
 //! `.git/` e i file temporanei dei nostri salvataggi esclusi. Di `.git/` si
 //! segnala solo che sono cambiati branch, commit o indice (`FsEvent::Git`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -270,6 +270,86 @@ impl Watcher {
     }
 }
 
+/// Watches single files outside the root, wherever they are: their folders,
+/// not what is below, telling only what happens to them. Apart from
+/// [`Watcher`]: a file opened must not read the whole root again.
+pub struct FileWatcher {
+    debouncer: Debouncer<RecommendedWatcher, RecommendedCache>,
+    files: Arc<Mutex<BTreeSet<PathBuf>>>,
+    dirs: BTreeSet<PathBuf>,
+}
+
+impl FileWatcher {
+    pub fn new(on_events: impl Fn(Vec<FsEvent>) + Send + 'static) -> Result<Self, Error> {
+        let files: Arc<Mutex<BTreeSet<PathBuf>>> = Arc::default();
+        let ours = files.clone();
+        let mut filter = Filter::new(Path::new(""), &[]);
+        let debouncer = new_debouncer(DEBOUNCE, None, move |result: DebounceEventResult| {
+            let Ok(files) = ours.lock().map(|f| f.clone()) else {
+                return;
+            };
+            let events = match result {
+                Ok(events) => filter.translate(&events),
+                Err(_) => vec![FsEvent::Rescan],
+            };
+            let mut out = Vec::new();
+            for event in events {
+                match event {
+                    // Not of the project: only these files are looked at.
+                    FsEvent::Rescan => out.extend(files.iter().cloned().map(FsEvent::Changed)),
+                    FsEvent::Git => {}
+                    FsEvent::Created(ref p) | FsEvent::Changed(ref p) | FsEvent::Removed(ref p) => {
+                        if files.contains(p) {
+                            out.push(event);
+                        }
+                    }
+                    // Other programs save by renaming a temporary file.
+                    FsEvent::Renamed(from, to) => {
+                        match (files.contains(&from), files.contains(&to)) {
+                            (_, true) => out.push(FsEvent::Changed(to)),
+                            (true, false) => out.push(FsEvent::Renamed(from, to)),
+                            (false, false) => {}
+                        }
+                    }
+                }
+            }
+            if !out.is_empty() {
+                on_events(out);
+            }
+        })?;
+        Ok(Self {
+            debouncer,
+            files,
+            dirs: BTreeSet::new(),
+        })
+    }
+
+    /// Watches exactly `files`. A folder that cannot be watched is tried
+    /// again when they change.
+    pub fn set(&mut self, files: BTreeSet<PathBuf>) {
+        let dirs = files.iter().filter_map(|f| f.parent());
+        let dirs: BTreeSet<PathBuf> = dirs.filter(|d| d.is_dir()).map(Path::to_path_buf).collect();
+        if let Ok(mut ours) = self.files.lock() {
+            *ours = files;
+        }
+        for gone in self.dirs.difference(&dirs) {
+            // It may no longer exist.
+            let _ = self.debouncer.unwatch(gone);
+        }
+        let mut watched: BTreeSet<PathBuf> = self.dirs.intersection(&dirs).cloned().collect();
+        for new in dirs.difference(&self.dirs) {
+            if self
+                .debouncer
+                .watch(new, RecursiveMode::NonRecursive)
+                .is_ok()
+            {
+                watched.insert(new.clone());
+            }
+        }
+        self.dirs = watched;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
@@ -377,6 +457,38 @@ mod tests {
         std::fs::rename(root.join(".git/HEAD.lock"), root.join(".git/HEAD")).unwrap();
         let events = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(events, [FsEvent::Git]);
+    }
+
+    #[test]
+    fn single_files_are_watched() {
+        let dir = TempDir::new("files");
+        let a = dir.file("a.txt", "1");
+        let (tx, rx) = mpsc::channel();
+        let mut watcher = FileWatcher::new(move |events| {
+            let _ = tx.send(events);
+        })
+        .unwrap();
+        watcher.set([a.clone()].into());
+        std::thread::sleep(Duration::from_millis(300));
+        while rx.try_recv().is_ok() {}
+        dir.file("b.txt", "1");
+        // As many programs save.
+        let new = dir.file("a.new", "2");
+        std::fs::rename(new, &a).unwrap();
+        let mut seen = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        seen.extend(rx.try_iter().flatten());
+        let about = |e: &FsEvent| match e {
+            FsEvent::Created(p) | FsEvent::Changed(p) | FsEvent::Removed(p) => *p == a,
+            _ => false,
+        };
+        assert!(seen.iter().all(about), "{seen:?}");
+        // Closed: nothing more.
+        watcher.set(BTreeSet::new());
+        std::thread::sleep(Duration::from_millis(500));
+        while rx.try_recv().is_ok() {}
+        dir.file("a.txt", "3");
+        assert!(rx.recv_timeout(Duration::from_millis(700)).is_err());
     }
 
     #[test]

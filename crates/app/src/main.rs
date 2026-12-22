@@ -715,6 +715,7 @@ impl App {
             self.modal = self.modals.pop_front();
         }
         self.show_conflict();
+        self.sync_watched_files();
         let parse = self.sync_docs();
         self.sync_session();
         let completion = self.sync_completion();
