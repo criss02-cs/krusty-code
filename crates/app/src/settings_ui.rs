@@ -36,6 +36,7 @@ pub enum Key {
     ImportsOnSave,
     FormatOnSave,
     Ignored,
+    Nest,
     Shell,
     Scrollback,
     ConfirmClose,
@@ -44,7 +45,7 @@ pub enum Key {
 }
 
 impl Key {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 23] = [
         Self::FontFamily,
         Self::FontSize,
         Self::LineHeight,
@@ -62,6 +63,7 @@ impl Key {
         Self::FixOnSave,
         Self::ImportsOnSave,
         Self::Ignored,
+        Self::Nest,
         Self::Shell,
         Self::Scrollback,
         Self::ConfirmClose,
@@ -89,6 +91,7 @@ impl Key {
             Self::FixOnSave => ("editor", "fix_on_save"),
             Self::ImportsOnSave => ("editor", "organize_imports_on_save"),
             Self::Ignored => ("files", "ignored"),
+            Self::Nest => ("files", "nest"),
             Self::Shell => ("terminal", "shell"),
             Self::Scrollback => ("terminal", "scrollback"),
             Self::ConfirmClose => ("terminal", "confirm_close"),
@@ -116,6 +119,7 @@ impl Key {
             Self::FixOnSave => "Correggi al salvataggio",
             Self::ImportsOnSave => "Import al salvataggio",
             Self::Ignored => "File ignorati",
+            Self::Nest => "File raggruppati",
             Self::Shell => "Shell",
             Self::Scrollback => "Cronologia",
             Self::ConfirmClose => "Conferma di chiusura",
@@ -145,6 +149,7 @@ impl Key {
             Self::FixOnSave => "Le correzioni di cui il server è sicuro",
             Self::ImportsOnSave => "In ordine e senza quelli non usati, se il server lo sa fare",
             Self::Ignored => "Quelli di .gitignore, nell'albero dei file",
+            Self::Nest => "package-lock.json sotto package.json, e simili",
             Self::Shell if cfg!(windows) => {
                 "Per i terminali nuovi: cmd, powershell, pwsh o il percorso di un programma"
             }
@@ -225,6 +230,7 @@ impl Key {
             Self::PasteIndent => yes_no(e.indent_on_paste),
             Self::FixOnSave => yes_no(e.fix_on_save),
             Self::ImportsOnSave => yes_no(e.organize_imports_on_save),
+            Self::Nest => yes_no(config.files.nest),
             Self::ConfirmClose => yes_no(config.terminal.confirm_close),
             Self::LspMessages => yes_no(config.log.lsp_messages),
             Self::InsertSpaces => vec![
@@ -291,7 +297,7 @@ const SECTIONS: [(&str, &[Key]); 5] = [
             Key::ImportsOnSave,
         ],
     ),
-    ("File", &[Key::Ignored]),
+    ("File", &[Key::Ignored, Key::Nest]),
     (
         "Terminale",
         &[Key::Shell, Key::Scrollback, Key::ConfirmClose],
@@ -883,7 +889,7 @@ mod tests {
         };
         assert!(has("ignored = \"hide\""));
         assert_eq!(ui.app.settings.config.files.ignored, Ignored::Hide);
-        assert!(ui.app.sidebar.tree.hide_ignored);
+        assert!(ui.app.sidebar.tree.hides_ignored());
         // A field applies with Enter; a value out of range is not written.
         let set = |ui: &mut Ui, key, text: &str| {
             ui.send(Message::SettingsUi(Msg::Draft(key, text.to_owned())));

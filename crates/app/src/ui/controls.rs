@@ -228,7 +228,11 @@ pub fn dot<'a, M: 'a>(size: f32, tint: Color) -> Element<'a, M> {
 
 /// The little square in front of a file's name.
 pub fn file_mark<'a, M: 'a>(path: &std::path::Path, theme: &AppTheme) -> Element<'a, M> {
-    let tint = file_color(path, theme);
+    square(file_color(path, theme))
+}
+
+/// The same square, of any color.
+pub fn square<'a, M: 'a>(tint: Color) -> Element<'a, M> {
     container(iced::widget::space().width(8).height(8))
         .style(move |_| container::Style {
             background: Some(tint.into()),
@@ -549,7 +553,7 @@ fn pieces(words: &str, indices: &[u32]) -> Vec<(String, bool)> {
 
 /// Thin scrollbars over the lists.
 /// Cut at its edges, underlines and strikethroughs too (see `widget::clip`).
-pub fn clipped<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+pub fn clipped<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     crate::widget::clip::Clip::new(content).into()
 }
 

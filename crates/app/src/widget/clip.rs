@@ -1,6 +1,7 @@
 //! Un contenuto ritagliato davvero ai suoi bordi. `container::clip` di iced
 //! restringe solo il viewport: il testo lo rispetta, ma le sottolineature e
-//! i barrati di un `rich_text` no, e uscivano dalla riga.
+//! i barrati di un `rich_text` no, e uscivano dalla riga. Sa anche dire quando
+//! si preme il mouse fuori da lui, che iced non fa.
 
 use iced::advanced::layout::{Layout, Limits, Node};
 use iced::advanced::renderer::{self, Renderer as _};
@@ -12,17 +13,25 @@ use super::Renderer;
 
 pub struct Clip<'a, Message> {
     content: Element<'a, Message>,
+    outside: Option<Message>,
 }
 
 impl<'a, Message> Clip<'a, Message> {
     pub fn new(content: impl Into<Element<'a, Message>>) -> Self {
         Self {
             content: content.into(),
+            outside: None,
         }
+    }
+
+    /// Sent when the left button goes down anywhere else in the window.
+    pub fn on_press_outside(mut self, message: Option<Message>) -> Self {
+        self.outside = message;
+        self
     }
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for Clip<'_, Message> {
+impl<Message: Clone> Widget<Message, Theme, Renderer> for Clip<'_, Message> {
     fn size(&self) -> Size<Length> {
         self.content.as_widget().size()
     }
@@ -80,6 +89,14 @@ impl<Message> Widget<Message, Theme, Renderer> for Clip<'_, Message> {
             shell,
             viewport,
         );
+        if matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+        ) && !cursor.is_over(layout.bounds())
+            && let Some(message) = &self.outside
+        {
+            shell.publish(message.clone());
+        }
     }
 
     fn mouse_interaction(
@@ -138,7 +155,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Clip<'_, Message> {
     }
 }
 
-impl<'a, Message: 'a> From<Clip<'a, Message>> for Element<'a, Message> {
+impl<'a, Message: Clone + 'a> From<Clip<'a, Message>> for Element<'a, Message> {
     fn from(clip: Clip<'a, Message>) -> Self {
         Self::new(clip)
     }

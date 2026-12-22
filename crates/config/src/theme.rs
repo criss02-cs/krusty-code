@@ -152,7 +152,11 @@ colors! {
 
 colors! {
     /// Colors of what changed since the last commit (gutter, files, tabs).
-    Git, PartialGit { added, modified, removed, conflict }
+    Git, PartialGit {
+        added, modified, removed, conflict,
+        /// Files of `.gitignore` in the tree.
+        ignored,
+    }
 }
 
 colors! {
@@ -472,6 +476,7 @@ mod tests {
                 check("stato", text, &[ui.background, ui.current_line]);
                 check("stato", text, &[ui.popup]);
             }
+            check("ignorati", t.git.ignored, &[ui.panel]);
             for (name, style) in &t.syntax {
                 check(name, style.color, &[ui.background, ui.current_line]);
                 check(name, style.color, &[ui.popup]);

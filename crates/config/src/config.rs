@@ -164,10 +164,21 @@ pub struct Server {
     pub init_options: Option<toml::Table>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Files {
     pub ignored: Ignored,
+    /// `package-lock.json` under `package.json`, and the like.
+    pub nest: bool,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            ignored: Ignored::default(),
+            nest: true,
+        }
+    }
 }
 
 /// How the file tree shows files ignored by `.gitignore`.

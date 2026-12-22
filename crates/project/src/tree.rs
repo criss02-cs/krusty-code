@@ -1,12 +1,15 @@
 //! Albero dei file del workspace: cartelle lette quando si aprono (una alla
 //! volta), file ignorati da `.gitignore` marcati (l'interfaccia li mostra in
-//! grigio o li nasconde), `.git` escluso.
+//! grigio o li nasconde), `.git` escluso. Un file può averne altri sotto di sé
+//! (`nest.rs`): si apre come una cartella.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use ignore::WalkBuilder;
+
+use crate::nest;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -15,6 +18,8 @@ pub struct Entry {
     pub is_dir: bool,
     /// Ignored by `.gitignore` (or `.ignore`).
     pub ignored: bool,
+    /// The file of the same folder it goes under.
+    pub under: Option<PathBuf>,
 }
 
 /// The entries of `dir`: folders first, then files, by name (case ignored).
@@ -43,6 +48,7 @@ pub fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
                 ignored: !kept.contains(&path),
                 path,
                 is_dir,
+                under: None,
             }
         })
         .collect();
@@ -55,12 +61,38 @@ pub fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// Finds which files go `under` another; those hidden have none under them.
+fn group(entries: &mut [Entry], nest: bool, hide_ignored: bool) {
+    let files: HashMap<String, PathBuf> = entries
+        .iter()
+        .filter(|e| nest && !e.is_dir && !(hide_ignored && e.ignored))
+        .map(|e| (e.name.to_lowercase(), e.path.clone()))
+        .collect();
+    for entry in entries {
+        // Up to the first: there is only one level.
+        let mut name = entry.name.to_lowercase();
+        entry.under = None;
+        if !files.contains_key(&name) || entry.is_dir {
+            continue;
+        }
+        while let Some(parent) = nest::parents(&name)
+            .into_iter()
+            .find(|n| files.contains_key(n))
+        {
+            entry.under = files.get(&parent).cloned();
+            name = parent;
+        }
+    }
+}
+
 /// A visible row: an entry and its depth (0 = in the root).
 #[derive(Debug, Clone, Copy)]
 pub struct Row<'a> {
     pub entry: &'a Entry,
     pub depth: usize,
     pub expanded: bool,
+    /// A file with others under it.
+    pub nests: bool,
 }
 
 #[derive(Debug)]
@@ -71,7 +103,9 @@ pub struct Tree {
     expanded: HashSet<PathBuf>,
     pub selected: Option<PathBuf>,
     /// Hide ignored files instead of dimming them.
-    pub hide_ignored: bool,
+    hide_ignored: bool,
+    /// Show some files under another.
+    nest: bool,
 }
 
 impl Tree {
@@ -92,6 +126,7 @@ impl Tree {
             expanded: HashSet::new(),
             selected: None,
             hide_ignored: false,
+            nest: true,
         }
     }
 
@@ -101,8 +136,40 @@ impl Tree {
 
     fn load(&mut self, dir: &Path) {
         // An unreadable folder shows as empty.
-        let entries = list_dir(dir).unwrap_or_default();
+        let mut entries = list_dir(dir).unwrap_or_default();
+        // `.gitignore` names the folder, not what is in it.
+        if self.entry(dir).is_some_and(|e| e.ignored) {
+            entries.iter_mut().for_each(|e| e.ignored = true);
+        }
+        group(&mut entries, self.nest, self.hide_ignored);
         self.loaded.insert(dir.to_path_buf(), entries);
+    }
+
+    /// What is known of `path`, if its folder was read.
+    fn entry(&self, path: &Path) -> Option<&Entry> {
+        let siblings = self.loaded.get(path.parent()?)?;
+        siblings.iter().find(|e| e.path == path)
+    }
+
+    /// Whether `path` is a file with others under it.
+    fn nests(&self, path: &Path) -> bool {
+        let siblings = path.parent().and_then(|dir| self.loaded.get(dir));
+        siblings.is_some_and(|all| all.iter().any(|e| e.under.as_deref() == Some(path)))
+    }
+
+    pub fn hides_ignored(&self) -> bool {
+        self.hide_ignored
+    }
+
+    /// Whether to hide ignored files, and to show some files under another.
+    pub fn set_shown(&mut self, hide_ignored: bool, nest: bool) {
+        if (self.hide_ignored, self.nest) == (hide_ignored, nest) {
+            return;
+        }
+        (self.hide_ignored, self.nest) = (hide_ignored, nest);
+        for entries in self.loaded.values_mut() {
+            group(entries, nest, hide_ignored);
+        }
     }
 
     /// The visible rows, in order.
@@ -116,17 +183,33 @@ impl Tree {
         let Some(entries) = self.loaded.get(dir) else {
             return;
         };
-        for entry in entries {
-            if self.hide_ignored && entry.ignored {
+        let mut under: HashMap<&Path, Vec<&Entry>> = HashMap::new();
+        let shown = |e: &&Entry| !(self.hide_ignored && e.ignored);
+        for entry in entries.iter().filter(shown) {
+            if let Some(parent) = &entry.under {
+                under.entry(parent).or_default().push(entry);
+            }
+        }
+        for entry in entries.iter().filter(shown) {
+            if entry.under.is_some() {
                 continue;
             }
-            let expanded = entry.is_dir && self.expanded.contains(&entry.path);
+            let below = under.get(entry.path.as_path());
+            let expanded = (entry.is_dir || below.is_some()) && self.expanded.contains(&entry.path);
             rows.push(Row {
                 entry,
                 depth,
                 expanded,
+                nests: below.is_some(),
             });
-            if expanded {
+            if let Some(below) = below.filter(|_| expanded) {
+                rows.extend(below.iter().map(|entry| Row {
+                    entry,
+                    depth: depth + 1,
+                    expanded: false,
+                    nests: false,
+                }));
+            } else if expanded {
                 self.push_rows(&entry.path, depth + 1, rows);
             }
         }
@@ -137,7 +220,7 @@ impl Tree {
     }
 
     pub fn expand(&mut self, dir: &Path) {
-        if !self.loaded.contains_key(dir) {
+        if !self.loaded.contains_key(dir) && !self.nests(dir) {
             self.load(dir);
         }
         self.expanded.insert(dir.to_path_buf());
@@ -174,6 +257,9 @@ impl Tree {
             dir.push(part);
             self.expand(&dir.clone());
         }
+        if let Some(parent) = self.entry(path).and_then(|e| e.under.clone()) {
+            self.expanded.insert(parent);
+        }
         self.selected = Some(path.to_path_buf());
     }
 
@@ -186,7 +272,9 @@ impl Tree {
 
     /// Reads every loaded folder again; those gone are forgotten.
     pub fn refresh_all(&mut self) {
-        let dirs: Vec<PathBuf> = self.loaded.keys().cloned().collect();
+        let mut dirs: Vec<PathBuf> = self.loaded.keys().cloned().collect();
+        // The parents first: what is in an ignored folder is ignored.
+        dirs.sort();
         for dir in dirs {
             if dir == self.root || dir.is_dir() {
                 self.load(&dir);
@@ -221,6 +309,8 @@ impl Tree {
         };
         if self.is_expanded(&selected) {
             self.collapse(&selected);
+        } else if let Some(parent) = self.entry(&selected).and_then(|e| e.under.clone()) {
+            self.selected = Some(parent);
         } else if let Some(parent) = selected.parent().filter(|p| *p != self.root) {
             self.selected = Some(parent.to_path_buf());
         }
@@ -231,7 +321,7 @@ impl Tree {
         let Some(selected) = self.selected.clone() else {
             return;
         };
-        if !selected.is_dir() {
+        if !selected.is_dir() && !self.nests(&selected) {
             return;
         }
         if self.is_expanded(&selected) {
@@ -345,11 +435,78 @@ mod tests {
         tree.expand(&dir.0.join("src"));
         tree.expand(&dir.0.join("src/sub"));
         assert_eq!(names(&tree)[1..4], ["src", "  sub", "    x.log~"]);
-        tree.hide_ignored = true;
+        tree.set_shown(true, true);
         assert_eq!(
             names(&tree),
             ["src", "  sub", "  main.rs", ".gitignore", "b.rs", "Z.md"]
         );
+    }
+
+    #[test]
+    fn what_is_in_an_ignored_folder_is_ignored() {
+        let dir = TempDir::new("inside");
+        dir.file(".gitignore", "build/\n");
+        dir.file("build/sub/out.bin", "");
+        let mut tree = Tree::new(&dir.0);
+        tree.reveal(&dir.0.join("build/sub/out.bin"));
+        let all = ["build~", "  sub~", "    out.bin~", ".gitignore"];
+        assert_eq!(names(&tree), all);
+        tree.refresh_all();
+        assert_eq!(names(&tree), all);
+        dir.file(".gitignore", "");
+        tree.refresh_all();
+        assert_eq!(names(&tree)[..3], ["build", "  sub", "    out.bin"]);
+    }
+
+    #[test]
+    fn files_under_another() {
+        let dir = TempDir::new("nest");
+        for name in [
+            "appsettings.json",
+            "appsettings.Development.json",
+            "appsettings.Development.Local.json",
+            "package-lock.json",
+            "Program.cs",
+        ] {
+            dir.file(name, "");
+        }
+        let mut tree = Tree::new(&dir.0);
+        // Without its `package.json` the lock is a file like the others.
+        let closed = ["appsettings.json", "package-lock.json", "Program.cs"];
+        assert_eq!(names(&tree), closed);
+        tree.selected = Some(dir.0.join("appsettings.json"));
+        tree.right();
+        let open = [
+            "appsettings.json",
+            "  appsettings.Development.json",
+            "  appsettings.Development.Local.json",
+            "package-lock.json",
+            "Program.cs",
+        ];
+        let mut found = names(&tree);
+        found[1..3].sort_by_key(String::len);
+        assert_eq!(found, open);
+        // Still open after a change on the disk; ← goes to the file above.
+        tree.refresh_all();
+        assert_eq!(names(&tree).len(), 5);
+        tree.right();
+        tree.left();
+        assert_eq!(tree.selected, Some(dir.0.join("appsettings.json")));
+        tree.left();
+        assert_eq!(names(&tree), closed);
+        tree.reveal(&dir.0.join("appsettings.Development.json"));
+        assert_eq!(names(&tree).len(), 5);
+        // Never lost with the file above.
+        std::fs::remove_file(dir.0.join("appsettings.json")).unwrap();
+        tree.refresh(&dir.0);
+        assert_eq!(names(&tree).len(), 3);
+        dir.file(".gitignore", "appsettings.json\n");
+        dir.file("appsettings.json", "");
+        tree.set_shown(true, true);
+        tree.refresh_all();
+        assert_eq!(names(&tree)[1], "appsettings.Development.json");
+        tree.set_shown(false, false);
+        assert_eq!(names(&tree).len(), 6);
     }
 
     #[test]

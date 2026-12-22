@@ -66,6 +66,7 @@ added = "#1b7045"
 modified = "#855700"
 removed = "#c4203f"
 conflict = "#c4203f"
+ignored = "#6a7282"
 
 [diagnostics]
 error = "#c4203f"

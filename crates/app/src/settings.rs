@@ -103,6 +103,9 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 [files]
 # File ignorati da .gitignore nell'albero: "dim" (in grigio) o "hide".
 # ignored = "dim"
+# Alcuni file sotto un altro: package-lock.json sotto package.json,
+# appsettings.Development.json sotto appsettings.json.
+# nest = true
 
 [terminal]
 # La shell e i suoi argomenti. Di default PowerShell su Windows ("cmd" per il prompt
@@ -276,8 +279,9 @@ impl App {
             editor_config::theme::load_all(editor_config::theme::user_dir().as_deref());
         errors.extend(theme_errors);
         self.settings.themes = themes;
-        self.sidebar.tree.hide_ignored =
-            self.settings.config.files.ignored == editor_config::Ignored::Hide;
+        let files = &self.settings.config.files;
+        let hide = files.ignored == editor_config::Ignored::Hide;
+        self.sidebar.tree.set_shown(hide, files.nest);
         let (keymap, mut key_errors) = Keymap::new(&self.settings.config.keys);
         self.keymap = keymap;
         if let Some(view) = &mut self.settings_ui {

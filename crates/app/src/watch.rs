@@ -242,7 +242,10 @@ impl App {
     }
 
     fn refresh_parent(&mut self, path: &Path) {
-        if let Some(parent) = path.parent() {
+        if path.file_name().is_some_and(|n| n == ".gitignore") {
+            // It counts in the folders below too.
+            self.sidebar.tree.refresh_all();
+        } else if let Some(parent) = path.parent() {
             self.sidebar.tree.refresh(parent);
         }
     }

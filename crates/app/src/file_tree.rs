@@ -28,6 +28,7 @@ use crate::git::Git;
 use crate::modal::Modal;
 use crate::theme::{AppTheme, color};
 use crate::ui::{self, GRID, Icon, Kind, RowState};
+use crate::widget::clip::Clip;
 use crate::workspace_edit::Basis;
 use crate::{App, Message, keymap, widget};
 
@@ -201,6 +202,10 @@ pub fn clamp_width(width: f32) -> f32 {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Mode(Mode),
+    /// The arrow of a file with others under it.
+    Unfold(PathBuf),
+    /// The left button where there is no row: nothing is selected any more.
+    Deselect,
     /// The left button on a row, and released anywhere on the tree.
     Press(PathBuf),
     Release,
@@ -447,18 +452,26 @@ impl Sidebar {
                 _ if target.as_ref() == Some(path) => RowState::Focused,
                 // The ring is only on the target while dragging.
                 (_, true) if self.focused && target.is_none() => RowState::Focused,
-                (true, _) => RowState::Active,
-                (false, true) => RowState::Selected,
-                (false, false) => RowState::Normal,
+                (_, true) => RowState::Selected,
+                _ => RowState::Normal,
             };
-            let mark: Element<'a, Msg> = if r.entry.is_dir {
-                chevron(r.expanded).into()
+            let faint = match state {
+                RowState::Normal => theme.git.ignored,
+                _ => ui.muted,
+            };
+            let mark = if r.entry.ignored {
+                ui::square(color(faint))
             } else {
-                container(ui::file_mark(path, theme)).center(16).into()
+                ui::file_mark(path, theme)
             };
+            let mark = (!r.entry.is_dir).then(|| container(mark).center(16));
+            let arrow = (r.entry.is_dir || r.nests).then(|| chevron(r.expanded));
             let name = ui::label(r.entry.name.as_str());
-            let name = if r.entry.ignored && state == RowState::Normal {
-                name.color(color(ui.muted))
+            // The open file keeps its color when nothing is selected.
+            let name = if is_active {
+                name.color(color(ui.accent_bright))
+            } else if r.entry.ignored {
+                name.color(color(faint))
             } else {
                 name
             };
@@ -468,6 +481,9 @@ impl Sidebar {
                 .filter(|_| !r.entry.is_dir);
             let content = row![
                 indent(r.depth + 1),
+                // Beyond the square of the file above, which is after its arrow.
+                r.entry.under.is_some().then(|| space().width(2.0 * GRID)),
+                arrow,
                 mark,
                 container(name).width(Length::Fill).clip(true),
                 status.map(|(letter, tint)| ui::letter(letter, tint)),
@@ -485,7 +501,15 @@ impl Sidebar {
                     .on_enter(Msg::Over(path.clone()))
                     .on_exit(Msg::Leave(path.clone()));
             }
-            rows = rows.push(stack![shown, mouse]);
+            let mut layers = stack![shown, mouse];
+            if r.nests && self.drag.is_none() {
+                // The arrow opens the group, the rest of the row the file.
+                let before = 2.0 * GRID + (r.depth + 1) as f32 * INDENT + 0.5 * GRID;
+                let arrow = mouse_area(space().width(16.0 + GRID).height(ui::ROW))
+                    .on_press(Msg::Unfold(path.clone()));
+                layers = layers.push(row![space().width(before), arrow]);
+            }
+            rows = rows.push(layers);
             if r.expanded && new_in == Some(path.as_path()) {
                 rows = rows.push(input_row(r.depth + 1));
             }
@@ -511,6 +535,7 @@ impl Sidebar {
                 .height(Length::Fill),
         )
         .on_right_press(Msg::RightClick(None))
+        .on_press(Msg::Deselect)
         .on_release(Msg::Release);
         if self.drag.is_some() {
             panel = panel
@@ -520,7 +545,10 @@ impl Sidebar {
         if dragging.is_some() {
             panel = panel.interaction(mouse::Interaction::Grabbing);
         }
-        panel.into()
+        let selection = self.tree.selected.is_some() || self.focused;
+        Clip::new(panel)
+            .on_press_outside(selection.then_some(Msg::Deselect))
+            .into()
     }
 
     /// Both views when no folder is open.
@@ -713,6 +741,16 @@ impl App {
                     sidebar.focused = true;
                     return operation::focus(crate::project_search::QUERY_ID);
                 }
+                Task::none()
+            }
+            Msg::Unfold(path) => {
+                sidebar.tree.toggle(&path);
+                Task::none()
+            }
+            Msg::Deselect => {
+                sidebar.tree.selected = None;
+                sidebar.marks = None;
+                sidebar.focused = false;
                 Task::none()
             }
             Msg::Press(path) => {
@@ -1378,6 +1416,68 @@ mod tests {
         assert!(!there("due.txt") && !there("tre.txt") && there("uno.txt"));
         ui.chord("z", MOD);
         assert!(there("due.txt") && there("tre.txt"));
+    }
+
+    #[test]
+    fn a_click_elsewhere_deselects_and_keeps_the_file() {
+        let dir = TempDir::new("tree-deselect");
+        dir.write("uno.txt", "testo");
+        dir.write("due.txt", "");
+        let mut ui = Ui::new(Workspace::new(&dir.0));
+        let outside = |ui: &Ui| {
+            let sidebar = &ui.app.sidebar;
+            assert!(sidebar.chosen().is_empty() && !sidebar.focused);
+            assert_eq!(ui.app.doc().rope().to_string(), "testo");
+        };
+        // In the editor, on the empty part of the tree, on the status bar.
+        for (x, y) in [(600.0, 400.0), (100.0, 400.0), (500.0, 683.0)] {
+            ui.click_on("uno.txt");
+            assert_eq!(ui.app.sidebar.chosen().len(), 1);
+            ui.click(x, y);
+            outside(&ui);
+        }
+        // Several files too; and on another tab its file is shown.
+        ui.click_on("uno.txt");
+        click_with(&mut ui, "due.txt", MOD);
+        ui.click(600.0, 400.0);
+        outside(&ui);
+        ui.shot("tree-deselected");
+    }
+
+    #[test]
+    fn grouped_and_ignored_files() {
+        let dir = TempDir::new("tree-nest");
+        dir.write(".gitignore", "bin/\n*.log\n");
+        for name in [
+            "appsettings.json",
+            "appsettings.Development.json",
+            "package.json",
+            "package-lock.json",
+            "bin/Debug/app.dll",
+            "note.log",
+            "Program.txt",
+        ] {
+            dir.write(name, name);
+        }
+        let mut ui = Ui::new(Workspace::new(&dir.0));
+        assert!(ui.find_all("package-lock.json").is_empty());
+        ui.click_on("bin");
+        // The name opens the file, the arrow the group.
+        ui.click_on("package.json");
+        assert!(ui.find_all("package-lock.json").is_empty());
+        assert_eq!(ui.app.doc().rope().to_string(), "package.json");
+        let row = ui.find("appsettings.json");
+        ui.click(row.x - 30.0, row.center_y());
+        assert_eq!(ui.app.doc().rope().to_string(), "package.json");
+        ui.shot("tree-nest");
+        ui.click_on("appsettings.Development.json");
+        let text = ui.app.doc().rope().to_string();
+        assert_eq!(text, "appsettings.Development.json");
+        ui.click(600.0, 400.0);
+        ui.shot("tree-nest-open");
+        let row = ui.find("appsettings.json");
+        ui.click(row.x - 30.0, row.center_y());
+        assert!(ui.find_all("appsettings.Development.json").len() < 3);
     }
 
     #[test]
