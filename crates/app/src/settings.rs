@@ -34,6 +34,8 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # inline_diagnostics = true
 # Tipi e nomi dei parametri mostrati dal server in mezzo al codice.
 # inlay_hints = true
+# La lampadina accanto alla riga del cursore, se c'è una correzione o un refactoring.
+# lightbulb = true
 # Chi ha cambiato per ultimo la riga del cursore, nella barra di stato (git).
 # blame = true
 # I nomi colorati secondo quello che sono per il server (tipi, parametri...).

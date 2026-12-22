@@ -24,6 +24,7 @@ pub enum Key {
     LineHeight,
     InlineDiagnostics,
     InlayHints,
+    Lightbulb,
     Blame,
     SemanticTokens,
     TabSize,
@@ -42,12 +43,13 @@ pub enum Key {
 }
 
 impl Key {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 21] = [
         Self::FontFamily,
         Self::FontSize,
         Self::LineHeight,
         Self::InlineDiagnostics,
         Self::InlayHints,
+        Self::Lightbulb,
         Self::Blame,
         Self::SemanticTokens,
         Self::TabSize,
@@ -73,6 +75,7 @@ impl Key {
             Self::LineHeight => ("editor", "line_height"),
             Self::InlineDiagnostics => ("editor", "inline_diagnostics"),
             Self::InlayHints => ("editor", "inlay_hints"),
+            Self::Lightbulb => ("editor", "lightbulb"),
             Self::Blame => ("editor", "blame"),
             Self::SemanticTokens => ("editor", "semantic_tokens"),
             Self::TabSize => ("editor", "tab_size"),
@@ -98,6 +101,7 @@ impl Key {
             Self::LineHeight => "Altezza della riga",
             Self::InlineDiagnostics => "Messaggi a fine riga",
             Self::InlayHints => "Suggerimenti nel codice",
+            Self::Lightbulb => "Lampadina",
             Self::Blame => "Autore della riga",
             Self::SemanticTokens => "Colori dal server",
             Self::TabSize => "Larghezza del rientro",
@@ -123,6 +127,9 @@ impl Key {
             Self::LineHeight => "In pixel; vuoto: in proporzione al font",
             Self::InlineDiagnostics => "Errori e avvisi accanto alla loro riga",
             Self::InlayHints => "Tipi e nomi dei parametri, se il server li dà",
+            Self::Lightbulb => {
+                "Accanto alla riga del cursore, se c'è una correzione o un refactoring"
+            }
             Self::Blame => "Chi l'ha cambiata per ultimo, nella barra di stato",
             Self::SemanticTokens => "I nomi colorati secondo quello che sono per il server",
             Self::TabSize => "Colonne per livello, se il file non dice altro",
@@ -201,6 +208,7 @@ impl Key {
         Some(match self {
             Self::InlineDiagnostics => yes_no(e.inline_diagnostics),
             Self::InlayHints => yes_no(e.inlay_hints),
+            Self::Lightbulb => yes_no(e.lightbulb),
             Self::Blame => yes_no(e.blame),
             Self::SemanticTokens => yes_no(e.semantic_tokens),
             Self::DetectIndentation => yes_no(e.detect_indentation),
@@ -255,6 +263,7 @@ const SECTIONS: [(&str, &[Key]); 5] = [
             Key::LineHeight,
             Key::InlineDiagnostics,
             Key::InlayHints,
+            Key::Lightbulb,
             Key::Blame,
             Key::SemanticTokens,
         ],

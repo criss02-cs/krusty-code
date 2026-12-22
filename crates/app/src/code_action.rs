@@ -33,7 +33,7 @@ use crate::{App, Message, widget};
 const ROWS: usize = 10;
 const LIST_WIDTH: f32 = 110.0 * GRID;
 
-type Actions = Result<Option<Vec<CodeActionOrCommand>>, editor_lsp::Error>;
+pub type Actions = Result<Option<Vec<CodeActionOrCommand>>, editor_lsp::Error>;
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -138,7 +138,7 @@ impl List {
 
 /// The kinds of actions, in the order of the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Group {
+pub enum Group {
     Fix,
     Refactor,
     Source,
@@ -156,7 +156,7 @@ impl Group {
     }
 }
 
-fn group(action: &CodeActionOrCommand) -> Group {
+pub fn group(action: &CodeActionOrCommand) -> Group {
     let CodeActionOrCommand::CodeAction(CodeAction { kind: Some(k), .. }) = action else {
         return Group::Other;
     };
@@ -175,11 +175,22 @@ fn title(action: &CodeActionOrCommand) -> &str {
     }
 }
 
+pub fn is_enabled(action: &CodeActionOrCommand) -> bool {
+    !matches!(action, CodeActionOrCommand::CodeAction(a) if a.disabled.is_some())
+}
+
+/// The server gives code actions.
+pub fn provides(c: &ServerCapabilities) -> bool {
+    !matches!(
+        c.code_action_provider,
+        None | Some(CodeActionProviderCapability::Simple(false))
+    )
+}
+
 /// The actions that can be chosen, the fixes first (and among them the ones
 /// the server prefers); otherwise in the server's order.
 fn arrange(actions: &mut Vec<(ServerId, CodeActionOrCommand)>) {
-    actions
-        .retain(|(_, a)| !matches!(a, CodeActionOrCommand::CodeAction(a) if a.disabled.is_some()));
+    actions.retain(|(_, a)| is_enabled(a));
     actions.sort_by_key(|(_, a)| {
         let preferred =
             matches!(a, CodeActionOrCommand::CodeAction(a) if a.is_preferred == Some(true));
@@ -196,54 +207,9 @@ impl App {
         // The server must have the text the positions are about.
         let flush = self.sync_docs();
         let focus = operation::focus(widget::EDITOR_ID);
-        let doc = self.ws.active_id();
         let primary = self.primary();
-        let (from, to) = (
-            primary.anchor.min(primary.head),
-            primary.anchor.max(primary.head),
-        );
-        let (mut pending, mut answers) = (Vec::new(), Vec::new());
-        let manager = self.lsp.manager();
-        let text = manager.and_then(|m| m.versions(doc)?.0.text());
-        if let Some((manager, text)) = manager.zip(text) {
-            let provides = |c: &ServerCapabilities| {
-                !matches!(
-                    c.code_action_provider,
-                    None | Some(CodeActionProviderCapability::Simple(false))
-                )
-            };
-            for (server, target, _) in manager.able(doc, primary.head, provides) {
-                let range = |from, to| {
-                    lsp::Range::new(
-                        to_lsp(text, from, target.encoding),
-                        to_lsp(text, to, target.encoding),
-                    )
-                };
-                // To each server its own.
-                let touched = self.diagnostics.of(doc).iter();
-                let diagnostics = touched
-                    .filter(|d| d.server == server.id && d.start <= to && from <= d.end)
-                    .map(|d| lsp::Diagnostic {
-                        range: range(d.start, d.end),
-                        ..d.raw.clone()
-                    })
-                    .collect();
-                let params = CodeActionParams {
-                    range: range(from, to),
-                    text_document: TextDocumentIdentifier { uri: target.uri },
-                    context: CodeActionContext {
-                        diagnostics,
-                        only: None,
-                        trigger_kind: Some(CodeActionTriggerKind::INVOKED),
-                    },
-                    work_done_progress_params: Default::default(),
-                    partial_result_params: Default::default(),
-                };
-                let (id, answer) = target.client.request::<CodeActionRequest>(params);
-                pending.push((server.id, id));
-                answers.push((server.id, answer));
-            }
-        }
+        let asked = self.ask_code_actions(CodeActionTriggerKind::INVOKED);
+        let pending: Requests = asked.iter().map(|(s, id, _)| (*s, *id)).collect();
         if pending.is_empty() {
             self.notice = Some("Correzioni e refactoring non disponibili per questo file".into());
             return Task::batch([flush, focus]);
@@ -258,12 +224,64 @@ impl App {
             selected: 0,
             offset: 0,
         });
-        let answers = answers.into_iter().map(|(server, answer)| {
+        let answers = asked.into_iter().map(|(server, _, answer)| {
             Task::perform(answer, move |r| {
                 Message::CodeAction(Msg::Response(ticket, server, Box::new(r)))
             })
         });
         Task::batch([flush, focus].into_iter().chain(answers))
+    }
+
+    /// Asks every server of the active document what can be done with the
+    /// selection: server, request, answer. They must have the current text.
+    pub(crate) fn ask_code_actions(
+        &self,
+        trigger: CodeActionTriggerKind,
+    ) -> Vec<(
+        ServerId,
+        i64,
+        impl Future<Output = Actions> + Send + 'static + use<>,
+    )> {
+        let doc = self.ws.active_id();
+        let primary = self.primary();
+        let (from, to) = (primary.from(), primary.to());
+        let manager = self.lsp.manager();
+        let text = manager.and_then(|m| m.versions(doc)?.0.text());
+        let Some((manager, text)) = manager.zip(text) else {
+            return Vec::new();
+        };
+        let able = manager.able(doc, primary.head, provides).into_iter();
+        able.map(|(server, target, _)| {
+            let range = |from, to| {
+                lsp::Range::new(
+                    to_lsp(text, from, target.encoding),
+                    to_lsp(text, to, target.encoding),
+                )
+            };
+            // To each server its own.
+            let touched = self.diagnostics.of(doc).iter();
+            let diagnostics = touched
+                .filter(|d| d.server == server.id && d.start <= to && from <= d.end)
+                .map(|d| lsp::Diagnostic {
+                    range: range(d.start, d.end),
+                    ..d.raw.clone()
+                })
+                .collect();
+            let params = CodeActionParams {
+                range: range(from, to),
+                text_document: TextDocumentIdentifier { uri: target.uri },
+                context: CodeActionContext {
+                    diagnostics,
+                    only: None,
+                    trigger_kind: Some(trigger),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            };
+            let (id, answer) = target.client.request::<CodeActionRequest>(params);
+            (server.id, id, answer)
+        })
+        .collect()
     }
 
     /// Closes the list; its request, if still waiting, is cancelled.
@@ -652,6 +670,17 @@ pub(crate) mod tests {
         let none = Modifiers::empty();
         let text = |ui: &Ui| ui.app.doc().rope().to_string();
 
+        // The lightbulb says that there is a fix; a click opens the list.
+        let bulb = |app: &App| app.bulb(app.ws.pane()).map(|b| (b.line, b.fix));
+        wait(&mut ui, events, "lampadina", |app| {
+            bulb(app) == Some((0, true))
+        });
+        ui.shot("lightbulb");
+        let pane = ui.app.ws.pane();
+        ui.send(Message::Pointer(pane, widget::Pointer::Bulb));
+        wait(&mut ui, events, "elenco", |app| !titles(app).is_empty());
+        ui.key(Named::Escape, none);
+
         // On the diagnostic (0..1): its fix first; Esc closes.
         ask(&mut ui);
         wait(&mut ui, events, "elenco", |app| !titles(app).is_empty());
@@ -694,6 +723,11 @@ pub(crate) mod tests {
         });
         assert!(ui.app.notice.is_none(), "{:?}", ui.app.notice);
 
+        // The lightbulb is off: only refactorings here.
+        wait(&mut ui, events, "lampadina spenta", |app| {
+            bulb(app) == Some((1, false))
+        });
+
         // Typing goes to the text and closes the list; nothing to do on a
         // blank line.
         ask(&mut ui);
@@ -708,6 +742,25 @@ pub(crate) mod tests {
         ask(&mut ui);
         wait(&mut ui, events, "messaggio", |app| app.notice.is_some());
         assert!(!ui.app.code_actions.is_open());
+        assert_eq!(bulb(&ui.app), None);
+
+        // Started again, the server gets the text of now.
+        let process = |app: &App| {
+            let server = app.lsp.manager().unwrap().server_of(doc).unwrap();
+            (
+                server.process,
+                app.lsp.manager().unwrap().target(doc).is_some(),
+            )
+        };
+        assert_eq!(process(&ui.app), (1, true));
+        ui.send(Message::Global(
+            Global::Run(Cmd::RestartServer),
+            iced::event::Status::Ignored,
+        ));
+        assert!(ui.app.diagnostics.of(doc).is_empty());
+        wait(&mut ui, events, "riavvio", |app| {
+            process(app) == (2, true) && !app.diagnostics.of(doc).is_empty()
+        });
     }
 
     /// With the real rust-analyzer: an import, on a project of its own.

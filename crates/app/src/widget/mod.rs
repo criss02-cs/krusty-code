@@ -25,6 +25,7 @@ use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::input_method::{self, InputMethod};
 use iced::advanced::layout::{Layout, Limits, Node};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
+use iced::advanced::svg::{self, Renderer as _};
 use iced::advanced::widget::operation::Focusable;
 use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, mouse, overlay};
@@ -36,6 +37,7 @@ use crate::commands::Cmd;
 use crate::diagnostics::{Diagnostic, Severity};
 use crate::frame_times::FrameTimes;
 use crate::keymap::{self, Action, Keymap};
+use crate::lightbulb::Bulb;
 use crate::semantic::{self, Token};
 use crate::session::Scrolls;
 use crate::theme::{AppTheme, LINK, color};
@@ -55,6 +57,7 @@ const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const CURSOR_WIDTH: f32 = 2.0;
 /// The marks of the changes, at the right edge of the gutter.
 const CHANGE_WIDTH: f32 = 3.0;
+const BULB_SIZE: f32 = 12.0;
 /// Colonne di margine lasciate a destra/sinistra del cursore nello scroll.
 const SCROLL_MARGIN_COLS: f32 = 4.0;
 /// Width of the vertical scrollbar, over the right edge of the text.
@@ -99,6 +102,8 @@ pub enum Pointer {
     /// A click on the mark of a change (its index in those given to the
     /// widget), at this line.
     Change { index: usize, line: usize },
+    /// A click on the lightbulb.
+    Bulb,
     /// A press that edits nothing (the scrollbar) in an inactive pane.
     Focus,
 }
@@ -153,6 +158,8 @@ pub struct EditorView<'a, Message> {
     hints: Arc<Vec<Hint>>,
     /// The messages at the end of their lines.
     inline_messages: bool,
+    /// There is something to do at the cursor's line.
+    bulb: Option<Bulb>,
     /// Lines changed since the last commit, in order.
     changes: Vec<Change>,
     font: Option<&'a Font>,
@@ -203,6 +210,11 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn hints(mut self, hints: Arc<Vec<Hint>>) -> Self {
         self.hints = hints;
+        self
+    }
+
+    pub fn bulb(mut self, bulb: Option<Bulb>) -> Self {
+        self.bulb = bulb;
         self
     }
 
@@ -288,6 +300,7 @@ pub fn editor_view<'a, Message>(
         tokens: Arc::default(),
         hints: Arc::default(),
         inline_messages: false,
+        bulb: None,
         changes: Vec::new(),
         font: None,
         keymap: None,
@@ -1244,7 +1257,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
                 if let Some(point) = cursor.position_over(bounds)
-                    && let Some(pointer) = self.change_at(state, bounds, point) =>
+                    && let Some(pointer) = self.mark_at(state, bounds, point) =>
             {
                 state.is_focused = true;
                 if let Some(on_pointer) = &self.on_pointer {
@@ -1403,7 +1416,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             .is_some_and(|p| state.scrollbar_at(self.doc, layout.bounds(), p).is_some());
         let over_change = cursor
             .position_over(layout.bounds())
-            .is_some_and(|p| self.change_at(state, layout.bounds(), p).is_some());
+            .is_some_and(|p| self.mark_at(state, layout.bounds(), p).is_some());
         if state.thumb_grab.is_some() || over_bar {
             mouse::Interaction::Idle
         } else if over_change || (cursor.is_over(geo.text) && self.on_link(state)) {
@@ -1688,6 +1701,15 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     clip_bounds: geo.gutter,
                 });
             }
+            if let Some((bulb, bounds)) = self.bulb.zip(self.bulb_bounds(state, &geo, style)) {
+                let tint = if bulb.fix {
+                    self.theme.diagnostics.warning
+                } else {
+                    ui.muted
+                };
+                let icon = svg::Svg::new(Icon::Lightbulb.handle()).color(color(tint));
+                renderer.draw_svg(icon, bounds, geo.gutter);
+            }
         });
         cache.end_frame();
         drop((fonts, cache));
@@ -1810,6 +1832,29 @@ impl<Message> EditorView<'_, Message> {
                 self.theme.severity(severity),
             );
         }
+    }
+
+    /// The lightbulb: left of the line numbers.
+    fn bulb_bounds(&self, state: &State, geo: &Geometry, style: &TextStyle) -> Option<Rectangle> {
+        let bulb = self.bulb?;
+        let y = geo.text.y + bulb.line as f32 * style.line_height - state.scroll.y;
+        Some(Rectangle {
+            x: geo.gutter.x + 1.0,
+            y: (y + (style.line_height - BULB_SIZE) / 2.0).round(),
+            width: BULB_SIZE,
+            height: BULB_SIZE,
+        })
+    }
+
+    /// The mark of the gutter under `point`.
+    fn mark_at(&self, state: &State, bounds: Rectangle, point: Point) -> Option<Pointer> {
+        let style = state.style()?;
+        let geo = Geometry::new(bounds, style, self.doc.rope().len_lines());
+        let bulb = self.bulb_bounds(state, &geo, style);
+        if bulb.is_some_and(|b| b.expand(2.0).contains(point)) {
+            return Some(Pointer::Bulb);
+        }
+        self.change_at(state, bounds, point)
     }
 
     /// The change whose mark is under `point`: the strip at the right edge

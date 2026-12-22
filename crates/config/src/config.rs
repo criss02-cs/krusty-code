@@ -57,6 +57,8 @@ pub struct Editor {
     pub inline_diagnostics: bool,
     /// Types and names of parameters the server adds between the text.
     pub inlay_hints: bool,
+    /// A mark in the gutter where the server has fixes or refactorings.
+    pub lightbulb: bool,
     /// Who changed the line of the cursor last, in the status bar.
     pub blame: bool,
     /// Names colored by what they are for the server.
@@ -86,6 +88,7 @@ impl Default for Editor {
             line_height: None,
             inline_diagnostics: true,
             inlay_hints: true,
+            lightbulb: true,
             blame: true,
             semantic_tokens: true,
             tab_size: 4,

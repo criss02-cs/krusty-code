@@ -402,6 +402,12 @@ impl App {
                 manager.initialized(server, process, *result);
             }
             Msg::Restart(server) => {
+                // Another version of its tools may be in the `PATH` now.
+                if self.lsp.system_path {
+                    manager.refresh_path();
+                }
+                self.lsp.progress.remove(&server);
+                self.diagnostics.server_closed(server);
                 if let Some(start) = manager.restart(server) {
                     return started(start);
                 }
@@ -503,6 +509,22 @@ impl App {
                 Task::none()
             }
         }
+    }
+
+    /// The servers of the active document, running or not.
+    pub(crate) fn restart_active_servers(&mut self) -> Task<Message> {
+        let id = self.ws.active_id();
+        let manager = self.lsp.manager();
+        let servers = manager.map(|m| m.servers_of(id).map(|s| (s.id, s.config.name.clone())));
+        let servers: Vec<_> = servers.into_iter().flatten().collect();
+        if servers.is_empty() {
+            self.notice = Some("Nessun server per questo documento".to_owned());
+            return Task::none();
+        }
+        let names: Vec<_> = servers.iter().map(|(_, name)| name.as_str()).collect();
+        self.notice = Some(format!("Riavvio: {}", names.join(", ")));
+        let restarts = servers.into_iter();
+        Task::batch(restarts.map(|(id, _)| self.lsp_message(Msg::Restart(id))))
     }
 
     /// Asks before installing server `id`; or says what is missing to

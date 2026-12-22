@@ -26,6 +26,7 @@ mod inlay_hints;
 #[cfg(windows)]
 mod jump_list;
 mod keymap;
+mod lightbulb;
 mod link;
 mod logs;
 mod lsp;
@@ -178,6 +179,7 @@ struct App {
     link: link::Link,
     outline: outline::Outline,
     inlay_hints: inlay_hints::InlayHints,
+    lightbulb: lightbulb::Lightbulb,
     semantic: pull::Pull<semantic::Token>,
     watch: watch::Watch,
     project_search: project_search::ProjectSearch,
@@ -308,6 +310,7 @@ enum Message {
     Rename(rename::Msg),
     CodeAction(code_action::Msg),
     InlayHints(inlay_hints::Msg),
+    Lightbulb(lightbulb::Msg),
     Semantic(semantic::Msg),
     Signature(signature::Msg),
     /// The edits of a formatting request (`None`: timed out).
@@ -359,6 +362,7 @@ impl App {
             link: link::Link::default(),
             outline: outline::Outline::default(),
             inlay_hints: inlay_hints::InlayHints::default(),
+            lightbulb: lightbulb::Lightbulb::default(),
             semantic: pull::Pull::default(),
             watch: watch::Watch::default(),
             project_search: project_search::ProjectSearch::default(),
@@ -459,7 +463,7 @@ impl App {
             Message::Completion(msg) => matches!(msg, completion::Msg::Click(_)),
             Message::Rename(msg) => matches!(msg, rename::Msg::Input(_) | rename::Msg::Submit),
             Message::CodeAction(msg) => matches!(msg, code_action::Msg::Click(_)),
-            Message::Signature(_) => false,
+            Message::Signature(_) | Message::Lightbulb(_) => false,
         }
     }
 
@@ -564,6 +568,7 @@ impl App {
             Message::Rename(msg) => self.rename_message(msg),
             Message::CodeAction(msg) => self.code_action_message(msg),
             Message::InlayHints(msg) => self.inlay_hints_message(msg),
+            Message::Lightbulb(msg) => self.lightbulb_message(msg),
             Message::Semantic(msg) => self.semantic_message(msg),
             Message::References(ticket, encoding, result) => {
                 self.references_result(ticket, encoding, *result)
@@ -784,7 +789,8 @@ impl App {
         let (syntax, git) = (self.sync_syntax(), self.sync_git());
         let hints = Task::batch([self.sync_inlay_hints(), self.sync_semantic()]);
         let (outline, search) = (self.sync_outline(), self.sync_project_search());
-        Task::batch([lsp, syntax, git, hints, outline, search])
+        let bulb = self.sync_lightbulb();
+        Task::batch([lsp, syntax, git, hints, outline, search, bulb])
     }
 
     fn sync_syntax(&mut self) -> Task<Message> {
@@ -1169,6 +1175,7 @@ impl App {
             Cmd::OpenLog => self.open_log(false),
             Cmd::OpenLspLog => self.open_log(true),
             Cmd::InstallServer => self.install_active_server(),
+            Cmd::RestartServer => self.restart_active_servers(),
             Cmd::InstallShellCommand => self.install_shell_command(),
             Cmd::Settings => self.toggle_settings_ui(),
             Cmd::SettingsFile => self.open_settings(false),
@@ -1265,7 +1272,8 @@ impl App {
             match pointer {
                 widget::Pointer::Focus
                 | widget::Pointer::Definition { .. }
-                | widget::Pointer::Change { .. } => {
+                | widget::Pointer::Change { .. }
+                | widget::Pointer::Bulb => {
                     self.focus_pane(pane);
                 }
                 _ => return Task::none(),
@@ -1274,6 +1282,10 @@ impl App {
         match pointer {
             widget::Pointer::Focus => {}
             widget::Pointer::Moved => self.hide_popup(),
+            widget::Pointer::Bulb => {
+                self.hide_popup();
+                return self.request_code_actions();
+            }
             widget::Pointer::Link { pos } => return self.link_at(pos),
             widget::Pointer::Definition { pos } => {
                 self.hide_popup();

@@ -796,11 +796,14 @@ impl Manager {
         }
     }
 
-    /// Starts server `id` again; its documents are opened once initialized.
+    /// Starts server `id` again, also if it is running (the process of
+    /// before shuts down meanwhile, and its events are stale); its documents
+    /// are opened once initialized.
     pub fn restart(&mut self, id: ServerId) -> Option<Start> {
-        let server = self.server_mut(id)?;
-        if matches!(server.status, Status::Starting | Status::Running) {
-            return None;
+        if let Some(client) = self.server_mut(id)?.client.take() {
+            // The task is already spawned.
+            drop(client.shutdown());
+            self.closed(id, true, None);
         }
         self.start(id)
     }

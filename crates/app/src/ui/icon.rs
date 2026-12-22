@@ -50,6 +50,7 @@ icons! {
     Eye => "eye",
     Archive => "archive",
     Refresh => "refresh-cw",
+    Lightbulb => "lightbulb",
 }
 
 impl Icon {

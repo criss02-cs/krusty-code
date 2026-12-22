@@ -31,6 +31,7 @@ pub enum Cmd {
     OpenLog,
     OpenLspLog,
     InstallServer,
+    RestartServer,
     InstallShellCommand,
     Settings,
     SettingsFile,
@@ -338,6 +339,12 @@ pub static COMMANDS: &[Info] = &[
         Cmd::InstallServer,
         "lsp.install",
         "LSP: installa il server del linguaggio",
+        &[],
+    ),
+    app(
+        Cmd::RestartServer,
+        "lsp.restart",
+        "LSP: riavvia i server del file",
         &[],
     ),
     app(
