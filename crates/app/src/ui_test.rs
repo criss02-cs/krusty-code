@@ -95,7 +95,7 @@ impl Ui {
     }
 
     /// A task runs in its own thread; what it does comes back in `settle`.
-    fn spawn(&self, task: Task<Message>) {
+    pub fn spawn(&self, task: Task<Message>) {
         let Some(mut stream) = task::into_stream(task) else {
             return;
         };

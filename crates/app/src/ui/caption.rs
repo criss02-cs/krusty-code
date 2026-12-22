@@ -60,6 +60,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Caption {
                 .weight(ct::Weight::SEMIBOLD)
                 .letter_spacing(SPACING);
             buffer.set_text(fonts, &self.text, &attrs, ct::Shaping::Advanced, None);
+            // With a size, the software renderer knows that it is all in view
+            // and does not cut it as the text drawn before.
+            let width = buffer.layout_runs().next().map(|r| r.line_w.ceil());
+            buffer.set_size(fonts, width, Some(HEIGHT));
             state.buffer = Some(Arc::new(buffer));
             state.text.clone_from(&self.text);
         }

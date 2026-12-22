@@ -1017,7 +1017,8 @@ fn main() {
             .output()
             .unwrap();
         let sdk = String::from_utf8(sdk.stdout).unwrap();
-        let framework = format!("net{}.0", sdk.split('.').next().unwrap());
+        let newest = format!("net{}.0", sdk.split('.').next().unwrap());
+        let framework = std::env::var("KRUSTY_DOTNET").unwrap_or(newest);
         let project = |more: &str| {
             format!(
                 "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>\
@@ -1091,7 +1092,8 @@ fn main() {
         );
     }
 
-    /// `cargo test -p editor netcoredbg -- --ignored`, with netcoredbg.
+    /// `cargo test -p editor netcoredbg -- --ignored`, with netcoredbg;
+    /// `KRUSTY_DOTNET` = the version (`net8.0`), if not the newest.
     #[test]
     #[ignore = "vuole netcoredbg e l'SDK di .NET"]
     fn netcoredbg_debugs_a_csharp_project() {
@@ -1142,5 +1144,59 @@ fn main() {
         assert!(console.contains("apposta"), "{console}");
         ui.key(Named::F5, NONE);
         ui.wait("fine", |app| app.debug.running.is_none());
+    }
+
+    #[test]
+    #[ignore = "vuole netcoredbg e l'SDK di .NET"]
+    fn netcoredbg_stops_in_a_web_request() {
+        use std::io::{Read as _, Write as _};
+        let (dir, _) = csharp("debug-web");
+        let project = std::fs::read_to_string(dir.0.join("Lib/Lib.csproj")).unwrap();
+        std::fs::create_dir_all(dir.0.join("Web/Properties")).unwrap();
+        dir.write(
+            "Web/Web.csproj",
+            &project.replace("Microsoft.NET.Sdk", "Microsoft.NET.Sdk.Web"),
+        );
+        // A free port.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = port.local_addr().unwrap();
+        drop(port);
+        let settings = format!(
+            r#"{{ "profiles": {{ "http": {{ "commandName": "Project",
+                "applicationUrl": "http://{address}",
+                "environmentVariables": {{ "ASPNETCORE_ENVIRONMENT": "Development" }} }} }} }}"#
+        );
+        dir.write("Web/Properties/launchSettings.json", &settings);
+        let main = "var app = Microsoft.AspNetCore.Builder.WebApplication.Create(args);\nMicrosoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.MapGet(app, \"/\", new System.Func<string>(() => {\n    var ambiente = app.Environment.EnvironmentName;\n    return ambiente;\n}));\napp.Run();\n";
+        let main = dir.write("Web/Program.cs", main);
+        let mut ui = Ui::new(Workspace::new(&dir.0));
+        ui.app.restore_breakpoints(vec![(main, vec![3])]);
+        let project = dir.0.join("Web/Web.csproj");
+        ui.send(Message::Debug(Msg::Run(Cmd::DebugSelect)));
+        ui.wait("elenco", |app| app.omnibar.is_some());
+        ui.key(Named::Escape, NONE);
+        let task = ui.app.debug_start(Choice::Project(project));
+        ui.spawn(task);
+        wait_long(&mut ui, |app| {
+            app.debug.console.text().contains("Now listening") || app.debug.running.is_none()
+        });
+        let request = std::thread::spawn(move || {
+            let mut stream = std::net::TcpStream::connect(address).unwrap();
+            let get = format!("GET / HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+            stream.write_all(get.as_bytes()).unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).unwrap();
+            answer
+        });
+        wait_long(&mut ui, |app| {
+            let shown = values(app);
+            stopped_at(app) == Some((3, true)) && shown.iter().any(|v| v.contains("Development"))
+        });
+        ui.key(Named::F5, NONE);
+        assert!(request.join().unwrap().contains("Development"));
+        ui.key(Named::F5, Modifiers::SHIFT);
+        ui.wait("fine", |app| app.debug.running.is_none());
+        // Stopped, it does not keep the port.
+        assert!(std::net::TcpListener::bind(address).is_ok());
     }
 }
