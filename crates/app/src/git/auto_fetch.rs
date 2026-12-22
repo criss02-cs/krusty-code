@@ -82,7 +82,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use crate::git::remote::tests::git;
+    use crate::git::remote::tests::{git, repo};
     use crate::ui_test::{TempDir, Ui};
     use editor_core::Workspace;
 
@@ -91,7 +91,7 @@ mod tests {
         let dir = TempDir::new("auto-fetch");
         let (root, other) = (dir.0.join("mio"), dir.0.join("altro"));
         std::fs::create_dir_all(&root).unwrap();
-        git(&root, &["init", "-q", "-b", "main"]);
+        repo(&root);
         git(&root, &["commit", "-q", "--allow-empty", "-m", "uno"]);
         git(&dir.0, &["clone", "-q", "mio", "altro"]);
         git(&root, &["commit", "-q", "--allow-empty", "-m", "due"]);
