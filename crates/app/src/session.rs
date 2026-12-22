@@ -64,6 +64,7 @@ impl App {
                     self.show_modal(Modal::Restore {
                         unsaved: loaded.unsaved(),
                         report: crash.report.clone(),
+                        copied: None,
                     });
                     self.session.pending = Some(Box::new((store, loaded)));
                 }
@@ -685,9 +686,23 @@ mod tests {
         let asked = Some(Modal::Restore {
             unsaved: 1,
             report: Some(report),
+            copied: None,
         });
         assert_eq!(ui.app.modal, asked);
         ui.shot("restore");
+        // Reporting it is not an answer. The clipboard is the user's.
+        ui.app.clipboard = None;
+        ui.click_on("Segnala…");
+        ui.shot("restore-report");
+        let opened = crate::preview::OPENED.take();
+        assert!(opened[0].contains("/issues/new?"), "{opened:?}");
+        assert!(matches!(
+            ui.app.modal,
+            Some(Modal::Restore {
+                copied: Some(false),
+                ..
+            })
+        ));
         // Until the answer nothing is written over it.
         assert!(ui.app.session.saver.is_none());
         stop(ui, &dir);

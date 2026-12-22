@@ -14,6 +14,7 @@ mod dialog;
 mod dock_menu;
 #[cfg(test)]
 mod editing_test;
+mod feedback;
 mod file_tree;
 #[cfg(test)]
 mod files_test;
@@ -1225,6 +1226,10 @@ impl App {
                 operation::focus(widget::EDITOR_ID)
             }
             Cmd::Welcome => self.toggle_welcome(),
+            Cmd::ReportIssue => {
+                self.report_issue();
+                Task::none()
+            }
             Cmd::FileOpen => {
                 let task = dialog::pick_file(self.ws.root());
                 self.dialog(task, Message::OpenPicked)
@@ -1795,6 +1800,10 @@ impl App {
     }
 
     fn modal_choice(&mut self, choice: Choice) -> Task<Message> {
+        if choice == Choice::Report {
+            self.report_crash();
+            return Task::none();
+        }
         let Some(modal) = self.modal.take() else {
             return Task::none();
         };
@@ -1858,7 +1867,7 @@ impl App {
             return match choice {
                 Choice::Save => self.save_and_switch(to),
                 Choice::Discard => self.switch_now(to, false),
-                Choice::Dismiss => Task::none(),
+                Choice::Dismiss | Choice::Report => Task::none(),
             };
         }
         if let Modal::SwitchBlocked { to, .. } = modal {
@@ -1907,7 +1916,7 @@ impl App {
                 }
                 self.close_next()
             }
-            Choice::Dismiss => {
+            Choice::Dismiss | Choice::Report => {
                 self.closing = None;
                 operation::focus(widget::EDITOR_ID)
             }

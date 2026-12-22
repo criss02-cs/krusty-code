@@ -10,6 +10,7 @@ pub enum Cmd {
     FileSave,
     FileSaveAs,
     FileToUtf8,
+    ReportIssue,
     FolderOpen,
     TabClose,
     TabCloseAll,
@@ -495,6 +496,12 @@ pub static COMMANDS: &[Info] = &[
         &["mod+,"],
     ),
     app(Cmd::Welcome, "help.welcome", "Aiuto: benvenuto", &[]),
+    app(
+        Cmd::ReportIssue,
+        "help.report_issue",
+        "Aiuto: segnala un problema…",
+        &[],
+    ),
     app(
         Cmd::SettingsFile,
         "settings.open_file",

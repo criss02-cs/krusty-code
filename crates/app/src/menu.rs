@@ -65,6 +65,7 @@ impl Menu {
                 entry("Tutti i comandi…", Cmd::Palette),
                 entry("Impostazioni", Cmd::Settings),
                 entry("Tema…", Cmd::ThemeSelect),
+                entry("Segnala un problema…", Cmd::ReportIssue),
                 separator(theme),
                 entry("Esci", Cmd::Quit),
             ],

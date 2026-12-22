@@ -91,6 +91,14 @@ krustycode <file>          # opens a file
 On macOS, use `Cmd` instead of `Ctrl`. Settings are stored in a global TOML file; those in a
 project's `.krustycode/config.toml` take precedence.
 
+## Feedback and privacy
+
+"Segnala un problema…" in the main menu opens an [issue](https://github.com/criss02-cs/krusty-code/issues)
+form in your browser, with the version, the system and the language of the open file filled in. After
+a crash, the editor can also copy a cleaned-up report for you to paste. Nothing is sent on its own:
+there is no telemetry, and you decide what to submit. For security problems, see
+[SECURITY.md](SECURITY.md).
+
 ## Development
 
 ```sh

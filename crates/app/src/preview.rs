@@ -498,7 +498,20 @@ fn id_of(pane: PaneId) -> iced::widget::Id {
     id(pane)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// In the tests nothing opens.
+    pub(crate) static OPENED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn open_external(url: &str) -> std::io::Result<()> {
+    OPENED.with_borrow_mut(|o| o.push(url.to_owned()));
+    Ok(())
+}
+
 /// Opens an address with the program of the system.
+#[cfg(not(test))]
 pub(crate) fn open_external(url: &str) -> std::io::Result<()> {
     use std::process::Command;
     let mut command = if cfg!(target_os = "macos") {

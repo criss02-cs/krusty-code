@@ -91,6 +91,8 @@ pub enum Modal {
     Restore {
         unsaved: usize,
         report: Option<std::path::PathBuf>,
+        /// "Segnala…" was pressed: whether the report is in the clipboard.
+        copied: Option<bool>,
     },
     /// Closing would stop the programs of these terminals.
     TerminalsRunning {
@@ -109,6 +111,8 @@ pub enum Modal {
 pub enum Choice {
     Save,
     Discard,
+    /// The report of a crash: the modal stays open.
+    Report,
     /// Cancel, or OK for an error: closes the modal and nothing else.
     Dismiss,
 }
@@ -221,7 +225,11 @@ impl Modal {
                 .spacing(2.0 * GRID)
                 .into(),
             ),
-            Self::Restore { unsaved, report } => (
+            Self::Restore {
+                unsaved,
+                report,
+                copied,
+            } => (
                 "Krusty Code non si è chiuso bene",
                 {
                     let mut text = match unsaved {
@@ -235,10 +243,25 @@ impl Modal {
                     if let Some(report) = report {
                         text += &format!(" Il resoconto dell'errore è in {}", report.display());
                     }
+                    match copied {
+                        Some(true) => {
+                            text += "\n\nIl resoconto è negli appunti, senza il log e la tua \
+                                     cartella: incollalo nel modulo aperto nel browser, e rileggilo \
+                                     prima di inviarlo.";
+                        }
+                        Some(false) => {
+                            text += "\n\nNon è stato possibile copiare il resoconto: si può \
+                                     prendere da quel file.";
+                        }
+                        None => {}
+                    }
                     text
                 },
                 row![
                     action("Mettila da parte", Choice::Discard, Kind::Secondary),
+                    report
+                        .is_some()
+                        .then(|| action("Segnala…", Choice::Report, Kind::Secondary)),
                     space::horizontal(),
                     action("Riapri", Choice::Save, Kind::Primary),
                 ]

@@ -1,0 +1,53 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. English and Italian are both welcome.
+        **Issues are public**: please do not include private code, passwords or tokens.
+        For a security problem, use a [private report](https://github.com/criss02-cs/krusty-code/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open …
+        2. Press …
+        3. …
+  # The next three are filled in by "Segnala un problema" (crates/app/src/feedback.rs).
+  - type: input
+    id: version
+    attributes:
+      label: Krusty Code version
+      placeholder: 0.4.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Windows 11 x86_64
+    validations:
+      required: true
+  - type: input
+    id: language
+    attributes:
+      label: Language of the open file
+      description: If it matters
+  - type: textarea
+    id: report
+    attributes:
+      label: Crash report
+      description: >-
+        After a crash, "Segnala…" copies the report to the clipboard: paste it here. Read it before
+        sending: paths and error messages can say something about your project.
+      render: text

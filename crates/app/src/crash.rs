@@ -17,6 +17,9 @@ use crate::background;
 /// Of the log, in a report.
 const RECENT_LINES: usize = 200;
 
+/// Before the last lines of the log, in a report.
+pub const LOG_TITLE: &str = "\nUltime righe del log:\n";
+
 /// Where the reports go; not set in the tests, which install no hook.
 static REPORTS: OnceLock<Option<PathBuf>> = OnceLock::new();
 static SAVER: Mutex<Option<Saver>> = Mutex::new(None);
@@ -78,7 +81,7 @@ fn write_report(
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.txt", now.replace(':', "-").replace(' ', "_")));
     let text = format!(
-        "KrustyCode {} ({} {})\n{now} UTC\n\n{message}\n\n{backtrace}\nUltime righe del log:\n{recent}\n",
+        "KrustyCode {} ({} {})\n{now} UTC\n\n{message}\n\n{backtrace}{LOG_TITLE}{recent}\n",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
