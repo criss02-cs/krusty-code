@@ -149,7 +149,7 @@ impl Key {
             Self::FixOnSave => "Le correzioni di cui il server è sicuro",
             Self::ImportsOnSave => "In ordine e senza quelli non usati, se il server lo sa fare",
             Self::Ignored => "Quelli di .gitignore, nell'albero dei file",
-            Self::Nest => "package-lock.json sotto package.json, e simili",
+            Self::Nest => "package-lock.json sotto package.json, i file di un componente insieme",
             Self::Shell if cfg!(windows) => {
                 "Per i terminali nuovi: cmd, powershell, pwsh o il percorso di un programma"
             }

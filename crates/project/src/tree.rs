@@ -510,6 +510,50 @@ mod tests {
     }
 
     #[test]
+    fn the_files_of_a_component() {
+        let dir = TempDir::new("component");
+        for name in [
+            "app.component.ts",
+            "app.component.html",
+            "app.component.scss",
+            "app.component.spec.ts",
+            "app.module.ts",
+            "menu.ts",
+            "menu.html",
+            "menu.css",
+            "menu.spec.ts",
+            "Counter.razor",
+            "Counter.razor.cs",
+            "Counter.razor.css",
+            "Counter.razor.js",
+            "senza.html",
+        ] {
+            dir.file(name, "");
+        }
+        let mut tree = Tree::new(&dir.0);
+        let closed = [
+            "app.component.ts",
+            "app.module.ts",
+            "Counter.razor",
+            "menu.ts",
+            "senza.html",
+        ];
+        assert_eq!(names(&tree), closed);
+        tree.expand(&dir.0.join("app.component.ts"));
+        assert_eq!(
+            names(&tree)[1..4],
+            [
+                "  app.component.html",
+                "  app.component.scss",
+                "  app.component.spec.ts"
+            ]
+        );
+        tree.expand(&dir.0.join("Counter.razor"));
+        tree.expand(&dir.0.join("menu.ts"));
+        assert_eq!(names(&tree).len(), 14);
+    }
+
+    #[test]
     fn keyboard_and_reveal() {
         let dir = TempDir::new("keys");
         dir.file("a/b/c.txt", "");

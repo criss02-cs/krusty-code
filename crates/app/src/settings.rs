@@ -104,7 +104,8 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # File ignorati da .gitignore nell'albero: "dim" (in grigio) o "hide".
 # ignored = "dim"
 # Alcuni file sotto un altro: package-lock.json sotto package.json,
-# appsettings.Development.json sotto appsettings.json.
+# appsettings.Development.json sotto appsettings.json, i file di un componente
+# Angular sotto il suo .ts e quelli di Blazor sotto il .razor.
 # nest = true
 
 [terminal]

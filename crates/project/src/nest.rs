@@ -26,6 +26,9 @@ const VARIANTS: &[&str] = &["json", "yaml", "yml", "config", "resx"];
 /// Pages: `Page.razor.cs` and `Page.razor.css` are parts of `Page.razor`.
 const PAGES: &[&str] = &["cshtml", "razor", "xaml", "axaml", "aspx", "ascx", "master"];
 
+/// The template and the styles of an Angular component, under its class.
+const PARTS: &[&str] = &["html", "css", "scss", "sass", "less"];
+
 /// The files that `name` may go under, the closest first; all in lower case.
 pub fn parents(name: &str) -> Vec<String> {
     if let Some((_, parent)) = LOCKS.iter().find(|(lock, _)| *lock == name) {
@@ -37,6 +40,16 @@ pub fn parents(name: &str) -> Vec<String> {
     let Some((stem, ext)) = name.rsplit_once('.') else {
         return Vec::new();
     };
+    let mut found = variants(stem, ext);
+    // The page of a site is not a part of its script.
+    if PARTS.contains(&ext) && stem != "index" {
+        found.push(format!("{stem}.ts"));
+    }
+    found
+}
+
+/// Those that end as `stem.ext` without a piece of `stem`.
+fn variants(stem: &str, ext: &str) -> Vec<String> {
     let inner = stem.rsplit_once('.').filter(|(first, _)| !first.is_empty());
     let Some((first, middle)) = inner else {
         return Vec::new();
@@ -52,6 +65,7 @@ pub fn parents(name: &str) -> Vec<String> {
         (_, "map") => vec![stem.to_owned()],
         (page, _) if PAGES.contains(&page) => vec![stem.to_owned()],
         ("min", "js" | "css") => vec![format!("{first}.{ext}")],
+        ("spec", "ts") => vec![format!("{first}.ts")],
         ("designer", "cs") => vec![format!("{first}.cs"), format!("{first}.resx")],
         _ => Vec::new(),
     }
@@ -78,7 +92,16 @@ mod tests {
             ("form1.designer.cs", "form1.cs"),
             ("package.json", ""),
             ("app.config.ts", ""),
-            ("app.component.html", ""),
+            ("app.component.html", "app.component.ts"),
+            ("app.component.scss", "app.component.ts"),
+            ("app.component.spec.ts", "app.component.ts"),
+            ("app.html", "app.ts"),
+            ("app.routes.ts", ""),
+            ("app.module.ts", ""),
+            ("index.html", ""),
+            ("counter.razor.cs", "counter.razor"),
+            ("counter.razor.js", "counter.razor"),
+            ("counter.razor.min.css", "counter.razor.css"),
             (".eslintrc.json", ""),
             ("main.rs", ""),
             ("makefile", ""),
