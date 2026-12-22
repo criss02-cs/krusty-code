@@ -38,6 +38,7 @@ use crate::diagnostics::{Diagnostic, Severity};
 use crate::frame_times::FrameTimes;
 use crate::keymap::{self, Action, Keymap};
 use crate::lightbulb::Bulb;
+use crate::occurrences::Shown;
 use crate::semantic::{self, Token};
 use crate::session::Scrolls;
 use crate::theme::{AppTheme, LINK, color};
@@ -162,6 +163,8 @@ pub struct EditorView<'a, Message> {
     hints: Arc<Vec<Hint>>,
     /// The messages at the end of their lines.
     inline_messages: bool,
+    /// The occurrences of the symbol at the cursor.
+    occurrences: Option<&'a Shown>,
     /// There is something to do at the cursor's line.
     bulb: Option<Bulb>,
     /// Line and whether the program can stop there; `None`: it is not code.
@@ -218,6 +221,11 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn hints(mut self, hints: Arc<Vec<Hint>>) -> Self {
         self.hints = hints;
+        self
+    }
+
+    pub fn occurrences(mut self, shown: Option<&'a Shown>) -> Self {
+        self.occurrences = shown;
         self
     }
 
@@ -318,6 +326,7 @@ pub fn editor_view<'a, Message>(
         tokens: Arc::default(),
         hints: Arc::default(),
         inline_messages: false,
+        occurrences: None,
         bulb: None,
         breakpoints: None,
         stopped: None,
@@ -1646,13 +1655,30 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         {
             let match_color = color(ui.search_match);
             let selection_color = color(ui.selection);
-            let matches = self
-                .search
-                .map(|s| s.find_in_lines(rope, visible.clone()))
-                .unwrap_or_default();
-            let spans: Vec<(usize, usize, Color)> = matches
+            let shown = visible.start.min(rope.len_lines() - 1)..visible.end;
+            let first = line_start(rope, shown.start);
+            let last = line_end(rope, shown.end.saturating_sub(1).max(shown.start));
+            // Sorted and disjoint: those that touch the lines on screen.
+            let among = |all: &[(usize, usize)]| {
+                let from = all.partition_point(|m| m.1 < first);
+                let to = all.partition_point(|m| m.0 <= last);
+                all[from..to.max(from)].to_vec()
+            };
+            let matches = match self.search {
+                // The ones already found in the whole text.
+                Some(s) if s.is_multiline() => among(self.search_marks),
+                Some(s) => s.find_in_lines(rope, visible.clone()),
+                None => Vec::new(),
+            };
+            let occurrences = match self.occurrences {
+                Some(Shown::Ranges(all)) => among(all),
+                Some(Shown::Word(s)) => s.find_in_lines(rope, visible.clone()),
+                None => Vec::new(),
+            };
+            let spans: Vec<(usize, usize, Color)> = occurrences
                 .iter()
-                .map(|&(from, to)| (from, to, match_color))
+                .map(|&(from, to)| (from, to, color(ui.occurrence)))
+                .chain(matches.iter().map(|&(from, to)| (from, to, match_color)))
                 .chain(
                     ranges
                         .iter()

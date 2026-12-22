@@ -138,6 +138,8 @@ colors! {
         current_line,
         selection,
         search_match,
+        /// Behind the occurrences of the symbol at the cursor.
+        occurrence,
         cursor,
         bracket,
         /// Text under the mouse with Ctrl held that has a definition.

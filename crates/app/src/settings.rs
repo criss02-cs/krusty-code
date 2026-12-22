@@ -36,6 +36,8 @@ pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` dav
 # inlay_hints = true
 # La lampadina accanto alla riga del cursore, se c'è una correzione o un refactoring.
 # lightbulb = true
+# Le altre occorrenze del simbolo sotto il cursore, evidenziate.
+# occurrences = true
 # Chi ha cambiato per ultimo la riga del cursore, nella barra di stato (git).
 # blame = true
 # I nomi colorati secondo quello che sono per il server (tipi, parametri...).

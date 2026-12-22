@@ -1113,6 +1113,7 @@ fn initialize_params(
                     // The rest is colored by tree-sitter.
                     "augmentsSyntaxTokens": true
                 },
+                "documentHighlight": { "dynamicRegistration": false },
                 "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                 "references": { "dynamicRegistration": false },
                 "rename": { "prepareSupport": true },

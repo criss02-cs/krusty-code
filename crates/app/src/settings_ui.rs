@@ -25,6 +25,7 @@ pub enum Key {
     InlineDiagnostics,
     InlayHints,
     Lightbulb,
+    Occurrences,
     Blame,
     SemanticTokens,
     TabSize,
@@ -45,13 +46,14 @@ pub enum Key {
 }
 
 impl Key {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::FontFamily,
         Self::FontSize,
         Self::LineHeight,
         Self::InlineDiagnostics,
         Self::InlayHints,
         Self::Lightbulb,
+        Self::Occurrences,
         Self::Blame,
         Self::SemanticTokens,
         Self::TabSize,
@@ -80,6 +82,7 @@ impl Key {
             Self::InlineDiagnostics => ("editor", "inline_diagnostics"),
             Self::InlayHints => ("editor", "inlay_hints"),
             Self::Lightbulb => ("editor", "lightbulb"),
+            Self::Occurrences => ("editor", "occurrences"),
             Self::Blame => ("editor", "blame"),
             Self::SemanticTokens => ("editor", "semantic_tokens"),
             Self::TabSize => ("editor", "tab_size"),
@@ -108,6 +111,7 @@ impl Key {
             Self::InlineDiagnostics => "Messaggi a fine riga",
             Self::InlayHints => "Suggerimenti nel codice",
             Self::Lightbulb => "Lampadina",
+            Self::Occurrences => "Occorrenze del simbolo",
             Self::Blame => "Autore della riga",
             Self::SemanticTokens => "Colori dal server",
             Self::TabSize => "Larghezza del rientro",
@@ -135,6 +139,7 @@ impl Key {
             Self::LineHeight => "In pixel; vuoto: in proporzione al font",
             Self::InlineDiagnostics => "Errori e avvisi accanto alla loro riga",
             Self::InlayHints => "Tipi e nomi dei parametri, se il server li dà",
+            Self::Occurrences => "Evidenzia le altre di quello sotto il cursore",
             Self::Lightbulb => {
                 "Accanto alla riga del cursore, se c'è una correzione o un refactoring"
             }
@@ -223,6 +228,7 @@ impl Key {
             Self::InlineDiagnostics => yes_no(e.inline_diagnostics),
             Self::InlayHints => yes_no(e.inlay_hints),
             Self::Lightbulb => yes_no(e.lightbulb),
+            Self::Occurrences => yes_no(e.occurrences),
             Self::Blame => yes_no(e.blame),
             Self::SemanticTokens => yes_no(e.semantic_tokens),
             Self::DetectIndentation => yes_no(e.detect_indentation),
@@ -280,6 +286,7 @@ const SECTIONS: [(&str, &[Key]); 5] = [
             Key::InlineDiagnostics,
             Key::InlayHints,
             Key::Lightbulb,
+            Key::Occurrences,
             Key::Blame,
             Key::SemanticTokens,
         ],

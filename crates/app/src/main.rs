@@ -39,6 +39,7 @@ mod markdown;
 mod menu;
 mod modal;
 mod nav;
+mod occurrences;
 mod omnibar;
 mod outline;
 mod panes;
@@ -181,6 +182,7 @@ struct App {
     outline: outline::Outline,
     inlay_hints: inlay_hints::InlayHints,
     lightbulb: lightbulb::Lightbulb,
+    occurrences: occurrences::Occurrences,
     semantic: pull::Pull<semantic::Token>,
     watch: watch::Watch,
     project_search: project_search::ProjectSearch,
@@ -314,6 +316,7 @@ enum Message {
     CodeAction(code_action::Msg),
     InlayHints(inlay_hints::Msg),
     Lightbulb(lightbulb::Msg),
+    Occurrences(occurrences::Msg),
     Semantic(semantic::Msg),
     Signature(signature::Msg),
     /// The edits of a formatting request (`None`: timed out).
@@ -366,6 +369,7 @@ impl App {
             outline: outline::Outline::default(),
             inlay_hints: inlay_hints::InlayHints::default(),
             lightbulb: lightbulb::Lightbulb::default(),
+            occurrences: occurrences::Occurrences::default(),
             semantic: pull::Pull::default(),
             watch: watch::Watch::default(),
             project_search: project_search::ProjectSearch::default(),
@@ -471,7 +475,7 @@ impl App {
             Message::Completion(msg) => matches!(msg, completion::Msg::Click(_)),
             Message::Rename(msg) => matches!(msg, rename::Msg::Input(_) | rename::Msg::Submit),
             Message::CodeAction(msg) => matches!(msg, code_action::Msg::Click(_)),
-            Message::Signature(_) | Message::Lightbulb(_) => false,
+            Message::Signature(_) | Message::Lightbulb(_) | Message::Occurrences(_) => false,
         }
     }
 
@@ -578,6 +582,7 @@ impl App {
             Message::CodeAction(msg) => self.code_action_message(msg),
             Message::InlayHints(msg) => self.inlay_hints_message(msg),
             Message::Lightbulb(msg) => self.lightbulb_message(msg),
+            Message::Occurrences(msg) => self.occurrences_message(msg),
             Message::Semantic(msg) => self.semantic_message(msg),
             Message::References(ticket, encoding, result) => {
                 self.references_result(ticket, encoding, *result)
@@ -789,7 +794,7 @@ impl App {
         let (syntax, git) = (self.sync_syntax(), self.sync_git());
         let hints = Task::batch([self.sync_inlay_hints(), self.sync_semantic()]);
         let (outline, search) = (self.sync_outline(), self.sync_project_search());
-        let bulb = self.sync_lightbulb();
+        let bulb = Task::batch([self.sync_lightbulb(), self.sync_occurrences()]);
         Task::batch([lsp, syntax, git, hints, outline, search, bulb])
     }
 

@@ -507,6 +507,7 @@ impl App {
             .diagnostics(self.diagnostics.of(id))
             .hints(self.inlay_hints.of(id))
             .bulb(self.bulb(pane))
+            .occurrences(self.occurrences_in(pane))
             .breakpoints(self.breakpoint_marks(id))
             .stopped(self.execution_line(id))
             .tokens(self.semantic.of(id))

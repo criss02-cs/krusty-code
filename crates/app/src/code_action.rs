@@ -676,6 +676,11 @@ pub(crate) mod tests {
             bulb(app) == Some((0, true))
         });
         ui.shot("lightbulb");
+        // The server knows the occurrences of the word at the cursor.
+        wait(&mut ui, events, "occorrenze", |app| {
+            let shown = app.occurrences_in(app.ws.pane());
+            matches!(shown, Some(crate::occurrences::Shown::Ranges(all)) if *all == [(0, 3)])
+        });
         let pane = ui.app.ws.pane();
         ui.send(Message::Pointer(pane, widget::Pointer::Bulb));
         wait(&mut ui, events, "elenco", |app| !titles(app).is_empty());

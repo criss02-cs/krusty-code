@@ -20,6 +20,7 @@
 //!   della parola (intera) nei documenti aperti e, per il rename, anche nei
 //!   file `.rs` della radice non aperti (`documentChanges` con le versioni;
 //!   `--changes` usa `changes`);
+//! - `textDocument/documentHighlight`: le occorrenze nel documento;
 //! - `textDocument/inlayHint`: `: tipo` dopo il nome di ogni `let <nome>` e
 //!   `primo: ` dopo ogni `esempio(`;
 //! - `textDocument/semanticTokens/full`: ogni `let` è una parola chiave, ogni
@@ -232,6 +233,7 @@ impl Server {
                         },
                         "documentFormattingProvider": true,
                         "referencesProvider": true,
+                        "documentHighlightProvider": true,
                         "documentSymbolProvider": true,
                         "workspaceSymbolProvider": true,
                         "renameProvider": { "prepareProvider": true },
@@ -308,6 +310,14 @@ impl Server {
                     }
                 }
                 Value::Array(out)
+            }
+            "textDocument/documentHighlight" => {
+                let Some((text, at)) = self.doc_at(params) else {
+                    return Value::Null;
+                };
+                let found = word(text, at).map(|word| occurrences(text, &word, utf8));
+                let found = found.into_iter().flatten();
+                Value::Array(found.map(|r| json!({ "range": r, "kind": 2 })).collect())
             }
             "textDocument/documentSymbol" => {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();

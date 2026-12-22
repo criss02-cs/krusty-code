@@ -65,6 +65,8 @@ pub struct Editor {
     pub inlay_hints: bool,
     /// A mark in the gutter where the server has fixes or refactorings.
     pub lightbulb: bool,
+    /// The other occurrences of the symbol under the cursor are highlighted.
+    pub occurrences: bool,
     /// Who changed the line of the cursor last, in the status bar.
     pub blame: bool,
     /// Names colored by what they are for the server.
@@ -95,6 +97,7 @@ impl Default for Editor {
             inline_diagnostics: true,
             inlay_hints: true,
             lightbulb: true,
+            occurrences: true,
             blame: true,
             semantic_tokens: true,
             tab_size: 4,

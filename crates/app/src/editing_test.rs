@@ -236,3 +236,21 @@ fn alt_and_drag_select_columns() {
     assert_eq!(lines[0], lines[2]);
     assert!(lines[0].contains('-'));
 }
+
+#[test]
+fn the_other_occurrences_of_a_word_are_shown() {
+    let dir = TempDir::new("occurrences");
+    let file = dir.write("a.txt", "nome = 1\nnomi = nome\nNome nome {\n}\n");
+    let mut ws = Workspace::new(&dir.0);
+    ws.open(&file).unwrap();
+    let mut ui = Ui::new(ws);
+    let shown = |ui: &Ui| ui.app.occurrences_in(ui.app.ws.pane()).is_some();
+    ui.wait("le occorrenze", |app| {
+        app.occurrences_in(app.ws.pane()).is_some()
+    });
+    ui.shot("occurrences");
+    // Not on a word, not while the text changes.
+    ui.key(Named::End, Modifiers::empty());
+    ui.type_text(" +");
+    assert!(!shown(&ui));
+}
