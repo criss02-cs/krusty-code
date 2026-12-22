@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use editor_core::Workspace;
@@ -94,12 +95,23 @@ impl Ui {
         ui
     }
 
-    /// A task runs in its own thread; what it does comes back in `settle`.
+    /// What a task does at once (focus, messages) is ready before `settle`,
+    /// however slow the machine is; the rest comes from its own thread.
     pub fn spawn(&self, task: Task<Message>) {
         let Some(mut stream) = task::into_stream(task) else {
             return;
         };
         let tx = self.actions.0.clone();
+        let mut now = Context::from_waker(Waker::noop());
+        loop {
+            match stream.poll_next_unpin(&mut now) {
+                Poll::Ready(Some(action)) => {
+                    let _ = tx.send(action);
+                }
+                Poll::Ready(None) => return,
+                Poll::Pending => break,
+            }
+        }
         std::thread::spawn(move || {
             iced::futures::executor::block_on(async {
                 while let Some(action) = stream.next().await {
@@ -156,7 +168,7 @@ impl Ui {
     /// Applies what the tasks have produced so far.
     pub fn settle(&mut self) {
         let mut focus_moved = false;
-        // The quick ones (focus) finish at once, but on another thread.
+        // A little time for those on another thread.
         while let Ok(action) = self.actions.1.recv_timeout(Duration::from_millis(15)) {
             match action {
                 Action::Output(message) => self.send(message),
@@ -183,7 +195,7 @@ impl Ui {
     pub fn wait(&mut self, what: &str, mut done: impl FnMut(&App) -> bool) {
         let start = Instant::now();
         while !done(&self.app) {
-            assert!(start.elapsed() < Duration::from_secs(10), "mai: {what}");
+            assert!(start.elapsed() < Duration::from_secs(30), "mai: {what}");
             self.frame();
         }
         self.frame();

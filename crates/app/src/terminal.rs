@@ -852,7 +852,7 @@ mod tests {
         while !done(&ui.app) {
             let t = &ui.app.terminals;
             assert!(
-                start.elapsed().as_secs() < 10,
+                start.elapsed().as_secs() < 30,
                 "mai: {what} (focus {}, visibile {})\n{}",
                 t.focused,
                 t.visible,

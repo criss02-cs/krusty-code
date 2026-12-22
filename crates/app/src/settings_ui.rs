@@ -916,6 +916,8 @@ mod tests {
             ui.send(Message::SettingsUi(Msg::Submit(key)));
         };
         set(&mut ui, Key::TabSize, "2");
+        let errors = &ui.app.settings_ui.as_ref().unwrap().errors;
+        assert!(errors.is_empty(), "{errors:?}");
         assert!(has("tab_size = 2"));
         assert_eq!(ui.app.settings.config.editor.tab_size, 2);
         set(&mut ui, Key::TabSize, "0");
