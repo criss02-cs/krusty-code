@@ -14,8 +14,9 @@ use std::ptr;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_UNABLE_TO_MOVE_REPLACEMENT,
-    ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, ERROR_UNABLE_TO_REMOVE_REPLACED,
+    ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
+    ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
+    ERROR_UNABLE_TO_REMOVE_REPLACED,
 };
 use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_WRITE_THROUGH, ReplaceFileW};
 
@@ -32,20 +33,26 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
-/// How many times, and how far apart, a target that another program holds
-/// open is tried again.
+/// How many times, and how far apart, a file that another program holds open
+/// is tried again.
 const RETRIES: u32 = 10;
 const RETRY_DELAY: Duration = Duration::from_millis(50);
 
 /// Replaces the existing file `target` with `replacement`, keeping the
 /// target's metadata. `replacement` no longer exists on success.
 pub(super) fn replace_file(target: &Path, replacement: &Path) -> io::Result<()> {
+    while_busy(|| replace_once(target, replacement))
+}
+
+/// Tries `action` again while another program (antivirus, indexer, sync) has
+/// one of its files open for a moment, often right after it was written: the
+/// files are intact.
+pub(super) fn while_busy<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let busy = [ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_REMOVE_REPLACED];
     let mut attempt = 0;
     loop {
-        match replace_once(target, replacement) {
-            // Another program (antivirus, indexer, sync) has the original open
-            // for a moment, often right after a save: both files are intact.
-            Err(e) if code(&e) == Some(ERROR_UNABLE_TO_REMOVE_REPLACED) && attempt < RETRIES => {
+        match action() {
+            Err(e) if code(&e).is_some_and(|c| busy.contains(&c)) && attempt < RETRIES => {
                 attempt += 1;
                 std::thread::sleep(RETRY_DELAY);
             }

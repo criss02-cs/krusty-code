@@ -346,9 +346,9 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   è `ReplaceFileW` (`save/windows.rs`), che conserva ACL esplicite, attributi
   (nascosto, sistema...), alternate data streams e data di creazione. Sui file system
   che non lo supportano (`ERROR_INVALID_FUNCTION`/`ERROR_NOT_SUPPORTED`: FAT, alcune
-  condivisioni di rete) si ripiega sul `rename`. Se l'originale è aperto da un altro
-  programma (antivirus, indicizzatore: succede subito dopo un salvataggio,
-  `ERROR_UNABLE_TO_REMOVE_REPLACED`) si riprova fino a 10 volte ogni 50 ms. Se si ferma a
+  condivisioni di rete) si ripiega sul `rename`. Se l'originale o il temporaneo è aperto da un
+  altro programma (antivirus, indicizzatore: succede subito dopo la scrittura;
+  `ERROR_SHARING_VIOLATION`, `ERROR_UNABLE_TO_REMOVE_REPLACED`) si riprova fino a 10 volte ogni 50 ms. Se si ferma a
   metà (`ERROR_UNABLE_TO_MOVE_REPLACEMENT(_2)`: l'originale non c'è più e il testo nuovo è
   solo nel temporaneo, che verrebbe cancellato) il temporaneo va al suo posto con `rename`. Prima della sostituzione:
   - i **symlink** sono risolti (anche relativi, catene e link pendenti, max 40 livelli):

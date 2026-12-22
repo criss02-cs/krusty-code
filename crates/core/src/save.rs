@@ -42,7 +42,11 @@ pub fn save(path: &Path, write: impl Fn(&mut dyn Write) -> io::Result<()>) -> io
         }
         // Fails with PermissionDenied on read-only files and denying ACLs,
         // without touching the content.
-        OpenOptions::new().write(true).open(&target)?;
+        let writable = || OpenOptions::new().write(true).open(&target).map(drop);
+        #[cfg(windows)]
+        windows::while_busy(writable)?;
+        #[cfg(not(windows))]
+        writable()?;
         if needs_in_place(meta) {
             return write_in_place(&target, &write);
         }
@@ -443,6 +447,47 @@ mod tests {
         assert_eq!(before.created().unwrap(), after.created().unwrap());
         assert_eq!(icacls(&path, &[]).expect("icacls"), acl_before);
         assert_eq!(dir.entries(), 1, "temp file left behind");
+    }
+
+    /// Another program reads the original or the new file for a moment.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_use_for_a_moment_is_saved() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        let dir = TempDir::new("busy");
+        let path = dir.path("a.txt");
+        // Not shared at all; shared, but not for deleting.
+        for share in [0, 3] {
+            save_str(&path, "prima").unwrap();
+            let held = OpenOptions::new().read(true).share_mode(share).open(&path);
+            let held = held.unwrap();
+            let other = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(120));
+                drop(held);
+            });
+            save_str(&path, "dopo").unwrap();
+            other.join().unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), "dopo");
+        }
+        // The temporary file, as an antivirus does once it is closed.
+        let (target, new) = (dir.path("b.txt"), dir.path("b.tmp"));
+        fs::write(&target, "prima").unwrap();
+        fs::write(&new, "dopo").unwrap();
+        let (opened, ready) = channel();
+        let scanned = new.clone();
+        let other = std::thread::spawn(move || {
+            let held = File::open(scanned).unwrap();
+            opened.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(120));
+            drop(held);
+        });
+        ready.recv().unwrap();
+        replace(&new, &target, true).unwrap();
+        other.join().unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "dopo");
     }
 
     #[cfg(windows)]
