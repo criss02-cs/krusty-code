@@ -7,6 +7,7 @@ mod code_action;
 mod commands;
 mod completion;
 mod crash;
+mod debug;
 mod diagnostics;
 mod dialog;
 #[cfg(target_os = "macos")]
@@ -189,6 +190,7 @@ struct App {
     settings_ui: Option<settings_ui::SettingsUi>,
     welcome: welcome::Welcome,
     git: git::Git,
+    debug: debug::Debug,
     session: session::Session,
     frame_times: frame_times::FrameTimes,
     huge: huge::Huge,
@@ -276,6 +278,7 @@ enum Message {
     ProjectSearch(project_search::Msg),
     Term(terminal::Msg),
     Problems(problems::Msg),
+    Debug(debug::Msg),
     Preview(preview::Msg),
     SettingsUi(settings_ui::Msg),
     Welcome(welcome::Msg),
@@ -371,6 +374,7 @@ impl App {
             settings_ui: None,
             welcome: welcome::Welcome::default(),
             git: git::Git::default(),
+            debug: debug::Debug::default(),
             session: session::Session::default(),
             frame_times: frame_times::FrameTimes::default(),
             huge: huge::Huge::default(),
@@ -395,6 +399,7 @@ impl App {
         match message {
             Message::Search(msg) => !matches!(msg, search_bar::Msg::Counted { .. }),
             Message::Omnibar(msg) => msg.is_input(),
+            Message::Debug(msg) => msg.is_input(),
             Message::Preview(msg) => matches!(msg, preview::Msg::Link(_)),
             Message::Edit(..)
             | Message::Pointer(..)
@@ -641,6 +646,7 @@ impl App {
             Message::Tree(msg) => self.tree_message(msg),
             Message::Git(msg) => self.git_message(msg),
             Message::ProjectSearch(msg) => self.project_search_message(msg),
+            Message::Debug(msg) => self.debug_message(msg),
             Message::Problems(msg) => self.problem_message(msg),
             Message::Preview(msg) => self.preview_message(msg),
             Message::SettingsUi(msg) => self.settings_ui_message(msg),
@@ -769,6 +775,8 @@ impl App {
             }
             self.diagnostics.map(id, &changes);
             self.nav.map(id, &changes);
+            let path = self.ws.get(id).and_then(|d| d.buffer().path());
+            self.debug.map(id, path, &changes);
             self.outline.map(id, &changes);
             self.inlay_hints.map(id, &changes);
             semantic::map(&mut self.semantic, id, &changes);
@@ -1072,6 +1080,38 @@ impl App {
             Cmd::ToggleTerminal => self.toggle_terminal(),
             Cmd::TerminalFind => self.open_terminal_find(),
             Cmd::Problems => self.toggle_problems(),
+            Cmd::ToggleBreakpoint => {
+                self.toggle_breakpoint(None);
+                Task::none()
+            }
+            Cmd::DebugStart => self.debug_continue(),
+            Cmd::DebugSelect => self.choose_debug(true),
+            Cmd::DebugRestart => self.debug_restart(),
+            Cmd::DebugPanel => self.toggle_debug_panel(),
+            Cmd::DebugStop => {
+                self.debug_stop();
+                Task::none()
+            }
+            Cmd::DebugPause => {
+                self.debug_pause();
+                Task::none()
+            }
+            Cmd::StepOver => {
+                self.debug_step(editor_dap::Step::Over);
+                Task::none()
+            }
+            Cmd::StepInto => {
+                self.debug_step(editor_dap::Step::Into);
+                Task::none()
+            }
+            Cmd::StepOut => {
+                self.debug_step(editor_dap::Step::Out);
+                Task::none()
+            }
+            Cmd::ClearBreakpoints => {
+                self.clear_breakpoints();
+                Task::none()
+            }
             Cmd::SwitchBranch => self.open_branches(),
             Cmd::GitCommit => self.git_command(git::Op::Commit),
             Cmd::GitPush => self.git_command(git::Op::Push),
@@ -1282,6 +1322,7 @@ impl App {
                 widget::Pointer::Focus
                 | widget::Pointer::Definition { .. }
                 | widget::Pointer::Change { .. }
+                | widget::Pointer::Breakpoint { .. }
                 | widget::Pointer::Bulb => {
                     self.focus_pane(pane);
                 }
@@ -1301,6 +1342,10 @@ impl App {
                 self.clear_link();
                 self.execute(Command::SetCursor { pos, extend: false });
                 return self.goto_definition(pos);
+            }
+            widget::Pointer::Breakpoint { line } => {
+                self.hide_popup();
+                self.toggle_breakpoint(Some(line));
             }
             widget::Pointer::Change { index, line } => {
                 self.hide_popup();
@@ -1342,6 +1387,8 @@ impl App {
             diagnostics,
             hover: Vec::new(),
             hover_ticket: None,
+            value: None,
+            value_ticket: None,
         });
     }
 
@@ -1626,6 +1673,7 @@ impl App {
         if same {
             return focus;
         }
+        self.debug.folder_changed();
         self.session_folder_changed();
         Task::batch([self.terminals_folder_changed(), focus])
     }

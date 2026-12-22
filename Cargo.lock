@@ -1151,6 +1151,7 @@ dependencies = [
  "block2 0.6.2",
  "editor-config",
  "editor-core",
+ "editor-dap",
  "editor-git",
  "editor-log",
  "editor-lsp",

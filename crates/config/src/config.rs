@@ -19,6 +19,10 @@ pub struct Config {
     pub languages: BTreeMap<String, Language>,
     /// What the language servers receive, by server name.
     pub lsp: BTreeMap<String, Server>,
+    /// What can be debugged, by the name shown.
+    pub debug: BTreeMap<String, Debug>,
+    /// The programs of the debug adapters, by adapter name.
+    pub dap: BTreeMap<String, Lsp>,
     pub files: Files,
     pub terminal: Terminal,
     pub log: Log,
@@ -33,6 +37,8 @@ impl Default for Config {
             editor: Editor::default(),
             languages: BTreeMap::new(),
             lsp: BTreeMap::new(),
+            debug: BTreeMap::new(),
+            dap: BTreeMap::new(),
             files: Files::default(),
             terminal: Terminal::default(),
             log: Log::default(),
@@ -122,6 +128,26 @@ pub struct Lsp {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+}
+
+/// A program to debug.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Debug {
+    /// None: the one for what `cargo` builds or for `program`.
+    pub adapter: Option<String>,
+    /// The arguments of cargo that build the program (`["build", "--bin", "x"]`).
+    pub cargo: Option<Vec<String>>,
+    /// Without `cargo`: relative to the project; `${file}` is the active file.
+    pub program: Option<String>,
+    pub args: Vec<String>,
+    /// Relative to the project, which is the default.
+    pub cwd: Option<String>,
+    pub env: BTreeMap<String, String>,
+    /// To a program already running, which `options` says how to find.
+    pub attach: bool,
+    /// Other arguments for the adapter, as in the `launch.json` of VS Code.
+    pub options: toml::Table,
 }
 
 /// The settings of a language server, whatever they are: only the server

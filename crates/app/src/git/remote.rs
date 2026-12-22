@@ -376,7 +376,7 @@ impl App {
     }
 
     /// Open documents of the folder with changes not saved.
-    pub(super) fn unsaved_in_folder(&self) -> Vec<DocId> {
+    pub(crate) fn unsaved_in_folder(&self) -> Vec<DocId> {
         let Some(root) = self.ws.root() else {
             return Vec::new();
         };

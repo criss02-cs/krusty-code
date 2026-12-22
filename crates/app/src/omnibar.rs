@@ -100,6 +100,8 @@ pub enum Target {
     Branch(Option<editor_git::Switch>),
     /// Changes put aside, to take back.
     Stash(editor_git::Stash),
+    /// Something to debug.
+    Debug(crate::debug::Choice),
 }
 
 #[derive(Debug, Clone)]
@@ -955,6 +957,10 @@ impl App {
             let focus = self.give_focus_back();
             return Task::batch([close, focus, self.unstash(stash)]);
         }
+        if let Target::Debug(choice) = target {
+            let focus = self.give_focus_back();
+            return Task::batch([close, focus, self.debug_start(choice)]);
+        }
         if let Target::Cmd(cmd) = target {
             let focus = self.give_focus_back();
             return Task::batch([close, focus, self.run(cmd)]);
@@ -967,9 +973,11 @@ impl App {
                 self.ws.activate(doc);
                 self.go_to(pos)
             }
-            Target::Cmd(_) | Target::Theme(_) | Target::Branch(_) | Target::Stash(_) => {
-                Task::none()
-            }
+            Target::Cmd(_)
+            | Target::Theme(_)
+            | Target::Branch(_)
+            | Target::Stash(_)
+            | Target::Debug(_) => Task::none(),
         };
         // The new pane was born with the tab of the old one.
         if let Some(Some(doc)) = shown

@@ -40,7 +40,7 @@ pub async fn run(
     let mut command = Command::new(cargo);
     command
         .args(with_format(args))
-        .current_dir(crate::adapters::plain(&launch.cwd))
+        .current_dir(crate::adapters::plain(&launch.root))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

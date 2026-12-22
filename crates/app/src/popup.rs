@@ -23,6 +23,9 @@ pub struct Popup {
     pub hover: Vec<Block>,
     /// The hover request still waiting for this popup.
     pub hover_ticket: Option<Ticket>,
+    /// While debugging: an expression and its value.
+    pub value: Option<(String, String)>,
+    pub value_ticket: Option<Ticket>,
 }
 
 /// The words wrap here.
@@ -31,11 +34,20 @@ const DOCS_WIDTH: f32 = 480.0;
 impl Popup {
     /// Nothing to show (yet): no diagnostics and no hover.
     pub fn is_empty(&self) -> bool {
-        self.diagnostics.is_empty() && self.hover.is_empty()
+        self.diagnostics.is_empty() && self.hover.is_empty() && self.value.is_none()
     }
 
     pub fn view<'a, Message: 'a>(&'a self, theme: &AppTheme) -> Element<'a, Message> {
         let mut parts: Vec<Element<'a, Message>> = Vec::new();
+        if let Some((expression, value)) = &self.value {
+            let words = row![
+                text(expression.as_str()).color(color(theme.ui.secondary)),
+                text(value.as_str()),
+            ]
+            .spacing(2.0 * GRID);
+            let words = container(words).max_width(DOCS_WIDTH);
+            parts.push(container(words).padding([2.5 * GRID, 3.0 * GRID]).into());
+        }
         if !self.diagnostics.is_empty() {
             let items = self.diagnostics.iter().map(|d| diagnostic(d, theme));
             let items = Column::with_children(items).spacing(2.0 * GRID);

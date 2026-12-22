@@ -14,6 +14,7 @@ use iced::{Alignment, Element, Length, Padding, Task};
 
 use crate::diagnostics::Severity;
 use crate::goto::Jump;
+use crate::terminal::Cover;
 use crate::theme::color;
 use crate::ui::{self, GRID, Icon, RowState};
 use crate::{App, Message, widget};
@@ -118,12 +119,12 @@ impl App {
     /// Shows the tab, or hides the panel if it is already shown.
     pub(crate) fn toggle_problems(&mut self) -> Task<Message> {
         let t = &mut self.terminals;
-        if t.visible && t.problems {
+        if t.visible && t.cover == Some(Cover::Problems) {
             t.visible = false;
             return Task::none();
         }
         t.visible = true;
-        t.problems = true;
+        t.cover = Some(Cover::Problems);
         // The keyboard leaves the terminal, now covered.
         operation::focus(widget::EDITOR_ID)
     }
@@ -131,7 +132,7 @@ impl App {
     pub(crate) fn problem_message(&mut self, msg: Msg) -> Task<Message> {
         match msg {
             Msg::Show => {
-                self.terminals.problems = true;
+                self.terminals.cover = Some(Cover::Problems);
                 operation::focus(widget::EDITOR_ID)
             }
             Msg::Open(path, Place::Lsp(position, encoding)) => self.jump(Jump {
@@ -306,7 +307,7 @@ mod tests {
         // The counts of the status bar open it.
         let show = || Message::Status(crate::status_bar::Msg::Run(Cmd::Problems));
         ui.send(show());
-        assert!(ui.app.terminals.visible && ui.app.terminals.problems);
+        assert!(ui.app.terminals.visible && ui.app.terminals.cover == Some(Cover::Problems));
         ui.shot("problems");
         ui.send(Message::Problems(Msg::Open(path.clone(), Place::Char(8))));
         assert_eq!(ui.app.primary().head, 8);

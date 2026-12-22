@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use config::{
-    Config, DEFAULT_THEME, Editor, Files, Ignored, Language, Log, LogLevel, Lsp, Terminal,
+    Config, DEFAULT_THEME, Debug, Editor, Files, Ignored, Language, Log, LogLevel, Lsp, Terminal,
 };
 pub use last_folder::{
     backup_dir, instances_dir, last_folder, log_dir, recent_folders, save_last_folder, servers_dir,

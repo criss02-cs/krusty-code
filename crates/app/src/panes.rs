@@ -507,6 +507,8 @@ impl App {
             .diagnostics(self.diagnostics.of(id))
             .hints(self.inlay_hints.of(id))
             .bulb(self.bulb(pane))
+            .breakpoints(self.breakpoint_marks(id))
+            .stopped(self.execution_line(id))
             .tokens(self.semantic.of(id))
             .inline_messages(self.settings.config.editor.inline_diagnostics)
             .changes(self.git.changes(id, doc))

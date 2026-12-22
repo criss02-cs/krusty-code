@@ -608,10 +608,17 @@ impl App {
     /// Shuts the servers down, then quits.
     pub(crate) fn quit(&mut self) -> Task<Message> {
         self.quitting = true;
-        match &mut self.lsp.manager {
-            Some(manager) => Task::future(manager.shutdown_all()).then(|()| iced::exit()),
-            None => iced::exit(),
-        }
+        let debug = self.debug.stop();
+        let servers = self.lsp.manager.as_mut().map(Manager::shutdown_all);
+        let end = async move {
+            if let Some(debug) = debug {
+                debug.await;
+            }
+            if let Some(servers) = servers {
+                servers.await;
+            }
+        };
+        Task::future(end).then(|()| iced::exit())
     }
 }
 

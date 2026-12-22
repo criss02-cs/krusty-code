@@ -85,13 +85,20 @@ impl Tab {
     }
 }
 
+/// The tabs of the panel that are not terminals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cover {
+    Problems,
+    Debug,
+}
+
 pub struct Terminals {
     tabs: Vec<Tab>,
     /// Index in `tabs`.
     active: usize,
     pub visible: bool,
-    /// The panel shows the problems (`problems.rs`), not a terminal.
-    pub problems: bool,
+    /// What the panel shows instead of a terminal.
+    pub cover: Option<Cover>,
     /// The widget has the keyboard.
     focused: bool,
     /// The picker was opened from the terminal: closing it goes back there.
@@ -115,7 +122,7 @@ impl Default for Terminals {
             tabs: Vec::new(),
             active: 0,
             visible: false,
-            problems: false,
+            cover: None,
             focused: false,
             give_back: false,
             height: 260.0,
@@ -247,7 +254,7 @@ impl Terminals {
             self.active = self.active.saturating_sub(1);
         }
         let Some(tab) = self.current() else {
-            return if self.visible && !self.problems {
+            return if self.visible && self.cover.is_none() {
                 self.hide()
             } else {
                 Task::none()
@@ -263,11 +270,11 @@ impl App {
     /// the keyboard.
     pub(crate) fn toggle_terminal(&mut self) -> Task<Message> {
         let t = &mut self.terminals;
-        if t.visible && t.focused && !t.problems {
+        if t.visible && t.focused && t.cover.is_none() {
             return t.hide();
         }
         t.visible = true;
-        t.problems = false;
+        t.cover = None;
         if t.tabs.is_empty() {
             return self.new_terminal();
         }
@@ -286,7 +293,7 @@ impl App {
         }
         t.tabs.clear();
         t.active = 0;
-        if !t.visible || t.problems {
+        if !t.visible || t.cover.is_some() {
             return Task::none();
         }
         t.starting = true;
@@ -295,7 +302,7 @@ impl App {
 
     pub(crate) fn new_terminal(&mut self) -> Task<Message> {
         self.terminals.visible = true;
-        self.terminals.problems = false;
+        self.terminals.cover = None;
         self.terminals.starting = true;
         let start = self.start_terminal();
         Task::batch([start, operation::focus(TERMINAL_ID)])
@@ -357,7 +364,7 @@ impl App {
             Msg::Notice(id, notice) => return self.terminal_notice(id, notice),
             Msg::Event(event) => return self.terminal_event(event),
             Msg::Activate(id) => {
-                t.problems = false;
+                t.cover = None;
                 if let Some(i) = t.tabs.iter().position(|tab| tab.id == id) {
                     t.active = i;
                     t.tabs[i].refresh();
@@ -557,7 +564,7 @@ impl App {
         match closing {
             Closing::Tab(id) => {
                 let close = self.terminals.close(id);
-                if self.terminals.visible && !self.terminals.problems {
+                if self.terminals.visible && self.terminals.cover.is_none() {
                     return Task::batch([close, operation::focus(TERMINAL_ID)]);
                 }
                 close
@@ -602,7 +609,7 @@ impl App {
         let selected = self.terminals.current();
         let selected = selected.and_then(|tab| tab.terminal.selected_text());
         let t = &mut self.terminals;
-        if !t.visible || t.problems || t.tabs.is_empty() {
+        if !t.visible || t.cover.is_some() || t.tabs.is_empty() {
             return Task::none();
         }
         let old = t.find.take().map(|f| f.text);
@@ -699,11 +706,16 @@ impl App {
         ]
         .spacing(1.5 * GRID)
         .align_y(Alignment::Center);
-        let problems_tab = mouse_area(ui::tab(label, t.problems, false, theme))
-            .on_press(Message::Problems(problems::Msg::Show))
-            .interaction(mouse::Interaction::Pointer);
+        let problems_tab = mouse_area(ui::tab(
+            label,
+            t.cover == Some(Cover::Problems),
+            false,
+            theme,
+        ))
+        .on_press(Message::Problems(problems::Msg::Show))
+        .interaction(mouse::Interaction::Pointer);
         let tabs = t.tabs.iter().enumerate().map(|(i, tab)| {
-            let active = i == t.active && !t.problems;
+            let active = i == t.active && t.cover.is_none();
             let cover = if active {
                 theme.ui.tab_active
             } else {
@@ -735,10 +747,11 @@ impl App {
             |icon, msg| ui::small_icon_button(icon, false, theme).on_press(Message::Term(msg));
         let bar = row![
             problems_tab,
+            self.debug_tab(t.cover == Some(Cover::Debug)),
             row(tabs).spacing(GRID),
             button(Icon::Plus, Msg::New),
             space().width(Length::Fill),
-            t.find.as_ref().filter(|_| !t.problems).map(|find| {
+            t.find.as_ref().filter(|_| t.cover.is_none()).map(|find| {
                 let field = ui::field("Cerca nel terminale", &find.text, theme)
                     .id(FIND_ID)
                     .on_input(|text| Message::Term(Msg::FindInput(text)))
@@ -755,6 +768,7 @@ impl App {
                 .spacing(GRID)
                 .align_y(Alignment::Center)
             }),
+            (t.cover == Some(Cover::Debug)).then(|| self.debug_bar()),
             button(Icon::ChevronDown, Msg::Hide)
         ]
         .spacing(GRID)
@@ -775,9 +789,13 @@ impl App {
             .padding(iced::Padding::from([0.0, 2.0 * GRID]).bottom(ui::GAP));
         // Over the terminal, which keeps its state (and its size) below.
         let panel_color = color(theme.ui.panel);
-        let cover: Element<'_, Message> = if t.problems {
+        let cover: Element<'_, Message> = if let Some(cover) = t.cover {
+            let content = match cover {
+                Cover::Problems => self.problems_view(),
+                Cover::Debug => self.debug_view(),
+            };
             opaque(
-                container(self.problems_view())
+                container(content)
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .padding(iced::Padding::ZERO.bottom(ui::GAP))

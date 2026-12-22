@@ -209,6 +209,7 @@ impl App {
                     // Open documents follow the file (already done if the
                     // rename was ours).
                     self.ws.rename_path(&from, &to);
+                    self.debug.breakpoints.renamed(&from, &to);
                     lsp.push((from.clone(), FileChangeType::DELETED));
                     lsp.push((to.clone(), FileChangeType::CREATED));
                     check.push(to);

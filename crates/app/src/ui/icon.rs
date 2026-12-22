@@ -51,6 +51,11 @@ icons! {
     Archive => "archive",
     Refresh => "refresh-cw",
     Lightbulb => "lightbulb",
+    Play => "play",
+    Pause => "pause",
+    StepOver => "redo-dot",
+    StepInto => "arrow-down-to-dot",
+    StepOut => "arrow-up-from-dot",
 }
 
 impl Icon {

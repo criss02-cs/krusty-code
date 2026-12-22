@@ -100,6 +100,17 @@ pub enum Cmd {
     TerminalCopy,
     TerminalPaste,
     TerminalFind,
+    ToggleBreakpoint,
+    ClearBreakpoints,
+    DebugStart,
+    DebugSelect,
+    DebugStop,
+    DebugRestart,
+    DebugPause,
+    StepOver,
+    StepInto,
+    StepOut,
+    DebugPanel,
 }
 
 /// Where a command's keys are handled.
@@ -209,6 +220,62 @@ const NAV_FORWARD: &[&str] = if cfg!(target_os = "macos") {
 };
 
 pub static COMMANDS: &[Info] = &[
+    app(
+        Cmd::DebugStart,
+        "debug.start",
+        "Debug: avvia o continua",
+        &["f5"],
+    ),
+    app(
+        Cmd::DebugSelect,
+        "debug.select",
+        "Debug: scegli cosa avviare…",
+        &[],
+    ),
+    app(Cmd::DebugStop, "debug.stop", "Debug: ferma", &["shift+f5"]),
+    app(
+        Cmd::DebugRestart,
+        "debug.restart",
+        "Debug: riavvia",
+        &["mod+shift+f5"],
+    ),
+    app(Cmd::DebugPause, "debug.pause", "Debug: pausa", &["f6"]),
+    app(
+        Cmd::StepOver,
+        "debug.step_over",
+        "Debug: riga successiva",
+        &["f10"],
+    ),
+    app(
+        Cmd::StepInto,
+        "debug.step_into",
+        "Debug: entra nella funzione",
+        &["f11"],
+    ),
+    app(
+        Cmd::StepOut,
+        "debug.step_out",
+        "Debug: esci dalla funzione",
+        &["shift+f11"],
+    ),
+    app(
+        Cmd::DebugPanel,
+        "debug.panel",
+        "Debug: mostra/nascondi il pannello",
+        &["mod+shift+d"],
+    ),
+    app(
+        Cmd::ToggleBreakpoint,
+        "debug.breakpoint",
+        "Debug: metti/togli un breakpoint",
+        &["f9"],
+    ),
+    app(
+        Cmd::ClearBreakpoints,
+        "debug.clear_breakpoints",
+        "Debug: togli tutti i breakpoint",
+        &[],
+    ),
     app(
         Cmd::Omnibar,
         "omnibar.open",

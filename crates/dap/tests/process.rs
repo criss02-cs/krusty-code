@@ -189,7 +189,7 @@ impl Drop for Project {
 fn a_failed_build_shows_the_errors() {
     let project = Project::new("errore", "fn main() { let x: i32 = \"\"; }\n");
     let mut launch = fake(&[]);
-    launch.cwd = project.0.clone();
+    launch.root = project.0.clone();
     launch.cargo = Some(vec!["build".into()]);
     let (_session, events) = start(launch, &[]);
     let mut console = String::new();

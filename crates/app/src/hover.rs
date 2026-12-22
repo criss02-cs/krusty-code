@@ -38,14 +38,18 @@ impl App {
             diagnostics,
             hover: Vec::new(),
             hover_ticket: ticket,
+            value: None,
+            value_ticket: None,
         });
-        match (request, ticket) {
+        let value = self.ask_value(anchor);
+        let hover = match (request, ticket) {
             (Some((requests, answer)), Some(ticket)) => {
                 self.hover_request = requests;
                 Task::perform(answer, move |r| Message::Hover(ticket, Box::new(r)))
             }
             _ => Task::none(),
-        }
+        };
+        Task::batch([hover, value])
     }
 
     /// Sends the hover request for char `pos` of `doc`.

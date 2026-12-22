@@ -493,6 +493,8 @@ fn look() {
         diagnostics: vec![list[0].clone()],
         hover: crate::markdown::parse(hover, &ui.app.theme.syntax),
         hover_ticket: None,
+        value: None,
+        value_ticket: None,
     });
     ui.frame();
     ui.shot("hover");
@@ -551,6 +553,8 @@ fn the_hover_scrolls() {
             diagnostics: Vec::new(),
             hover: crate::markdown::parse(&text.join("\n\n"), &ui.app.theme.syntax),
             hover_ticket: None,
+            value: None,
+            value_ticket: None,
         });
         ui.frame();
     };

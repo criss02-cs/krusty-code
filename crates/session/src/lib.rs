@@ -32,6 +32,9 @@ pub struct Session {
     pub focused: usize,
     pub sidebar: Sidebar,
     pub terminal: Terminal,
+    /// By file, the lines (from 0).
+    #[serde(default)]
+    pub breakpoints: Vec<(PathBuf, Vec<usize>)>,
 }
 
 impl Session {
@@ -43,6 +46,7 @@ impl Session {
             focused: 0,
             sidebar: Sidebar::default(),
             terminal: Terminal::default(),
+            breakpoints: Vec::new(),
         }
     }
 }

@@ -58,6 +58,8 @@ const CURSOR_WIDTH: f32 = 2.0;
 /// The marks of the changes, at the right edge of the gutter.
 const CHANGE_WIDTH: f32 = 3.0;
 const BULB_SIZE: f32 = 12.0;
+/// Diameter of a breakpoint, in the same strip as the lightbulb.
+const BREAKPOINT_SIZE: f32 = 10.0;
 /// Colonne di margine lasciate a destra/sinistra del cursore nello scroll.
 const SCROLL_MARGIN_COLS: f32 = 4.0;
 /// Width of the vertical scrollbar, over the right edge of the text.
@@ -104,6 +106,8 @@ pub enum Pointer {
     Change { index: usize, line: usize },
     /// A click on the lightbulb.
     Bulb,
+    /// A click where the breakpoint of this line is, or would be.
+    Breakpoint { line: usize },
     /// A press that edits nothing (the scrollbar) in an inactive pane.
     Focus,
 }
@@ -160,6 +164,10 @@ pub struct EditorView<'a, Message> {
     inline_messages: bool,
     /// There is something to do at the cursor's line.
     bulb: Option<Bulb>,
+    /// Line and whether the program can stop there; `None`: it is not code.
+    breakpoints: Option<Vec<(usize, bool)>>,
+    /// The line the program is stopped at; false: it is a caller's.
+    stopped: Option<(usize, bool)>,
     /// Lines changed since the last commit, in order.
     changes: Vec<Change>,
     font: Option<&'a Font>,
@@ -215,6 +223,16 @@ impl<'a, Message> EditorView<'a, Message> {
 
     pub fn bulb(mut self, bulb: Option<Bulb>) -> Self {
         self.bulb = bulb;
+        self
+    }
+
+    pub fn breakpoints(mut self, breakpoints: Option<Vec<(usize, bool)>>) -> Self {
+        self.breakpoints = breakpoints;
+        self
+    }
+
+    pub fn stopped(mut self, line: Option<(usize, bool)>) -> Self {
+        self.stopped = line;
         self
     }
 
@@ -301,6 +319,8 @@ pub fn editor_view<'a, Message>(
         hints: Arc::default(),
         inline_messages: false,
         bulb: None,
+        breakpoints: None,
+        stopped: None,
         changes: Vec::new(),
         font: None,
         keymap: None,
@@ -429,6 +449,8 @@ struct State {
     thumb_grab: Option<(bool, f32)>,
     /// The mouse is over the scrollbar (drawn brighter).
     over_scrollbar: bool,
+    /// The line whose breakpoint is under the mouse.
+    over_strip: Option<usize>,
     /// Where the reachable popup was last drawn, in the window.
     reachable: Cell<Rectangle>,
 }
@@ -464,6 +486,7 @@ impl Default for State {
             link_pos: None,
             thumb_grab: None,
             over_scrollbar: false,
+            over_strip: None,
             reachable: Cell::default(),
             centered: 0,
         }
@@ -1388,6 +1411,12 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     state.over_scrollbar = over;
                     shell.request_redraw();
                 }
+                let strip = cursor.position_over(bounds);
+                let strip = strip.and_then(|p| self.breakpoint_at(state, bounds, p));
+                if strip != state.over_strip {
+                    state.over_strip = strip;
+                    shell.request_redraw();
+                }
                 self.update_link(state, shell, bounds, cursor);
                 let moved = state
                     .hover
@@ -1565,6 +1594,17 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 }),
                 color(ui.current_line),
             );
+        }
+
+        if let Some((line, innermost)) = self.stopped.filter(|s| visible.contains(&s.0)) {
+            let d = &self.theme.diagnostics;
+            let tint = if innermost { d.warning } else { d.success };
+            let bounds = Rectangle {
+                y: line_y(line),
+                height: style.line_height,
+                ..bounds
+            };
+            renderer.fill_quad(quad(bounds), color(tint).scale_alpha(0.2));
         }
 
         // The labels of the inlay hints: a patch says they are not text.
@@ -1747,6 +1787,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     clip_bounds: geo.gutter,
                 });
             }
+            self.draw_breakpoints(renderer, state, style, &geo, &visible, &line_y);
             if let Some((bulb, bounds)) = self.bulb.zip(self.bulb_bounds(state, &geo, style)) {
                 let tint = if bulb.fix {
                     self.theme.diagnostics.warning
@@ -1883,6 +1924,11 @@ impl<Message> EditorView<'_, Message> {
     /// The lightbulb: left of the line numbers.
     fn bulb_bounds(&self, state: &State, geo: &Geometry, style: &TextStyle) -> Option<Rectangle> {
         let bulb = self.bulb?;
+        // The breakpoint of the line has the place, or the arrow.
+        let stopped = self.stopped.is_some_and(|s| s.0 == bulb.line);
+        if stopped || self.breakpoint(bulb.line).is_some() {
+            return None;
+        }
         let y = geo.text.y + bulb.line as f32 * style.line_height - state.scroll.y;
         Some(Rectangle {
             x: geo.gutter.x + 1.0,
@@ -1900,7 +1946,84 @@ impl<Message> EditorView<'_, Message> {
         if bulb.is_some_and(|b| b.expand(2.0).contains(point)) {
             return Some(Pointer::Bulb);
         }
-        self.change_at(state, bounds, point)
+        self.breakpoint_at(state, bounds, point)
+            .map(|line| Pointer::Breakpoint { line })
+            .or_else(|| self.change_at(state, bounds, point))
+    }
+
+    /// The breakpoint of a line: whether it is good.
+    fn breakpoint(&self, line: usize) -> Option<bool> {
+        let all = self.breakpoints.as_deref()?;
+        let i = all.binary_search_by_key(&line, |b| b.0).ok()?;
+        Some(all[i].1)
+    }
+
+    /// The line whose breakpoint is, or would be, under `point`.
+    fn breakpoint_at(&self, state: &State, bounds: Rectangle, point: Point) -> Option<usize> {
+        self.breakpoints.as_ref()?;
+        let style = state.style()?;
+        let strip = bounds.x..bounds.x + BULB_SIZE + 2.0;
+        let line = (point.y - bounds.y + state.scroll.y) / style.line_height;
+        let line = line.floor().max(0.0) as usize;
+        (strip.contains(&point.x) && line < self.doc.rope().len_lines()).then_some(line)
+    }
+
+    fn draw_breakpoints(
+        &self,
+        renderer: &mut Renderer,
+        state: &State,
+        style: &TextStyle,
+        geo: &Geometry,
+        visible: &std::ops::Range<usize>,
+        line_y: &dyn Fn(usize) -> f32,
+    ) {
+        let ui = &self.theme.ui;
+        let red = color(self.theme.diagnostics.error);
+        let mut dot = |line, fill, edge| {
+            let y = line_y(line) + (style.line_height - BREAKPOINT_SIZE) / 2.0;
+            let quad = Quad {
+                bounds: Rectangle::new(
+                    Point::new(geo.gutter.x + 2.0, y.round()),
+                    Size::new(BREAKPOINT_SIZE, BREAKPOINT_SIZE),
+                ),
+                border: iced::Border {
+                    color: edge,
+                    width: 1.5,
+                    radius: (BREAKPOINT_SIZE / 2.0).into(),
+                },
+                ..Quad::default()
+            };
+            renderer.fill_quad(quad, fill);
+        };
+        for &(line, good) in self.breakpoints.iter().flatten() {
+            if visible.contains(&line) {
+                // Only the ring: the program does not stop there.
+                let edge = if good { red } else { color(ui.muted) };
+                dot(line, if good { red } else { color(ui.background) }, edge);
+            }
+        }
+        let arrow = self.stopped.filter(|s| visible.contains(&s.0));
+        if let Some((line, innermost)) = arrow.filter(|s| self.breakpoint(s.0).is_none()) {
+            let d = &self.theme.diagnostics;
+            let tint = if innermost { d.warning } else { d.success };
+            let y = line_y(line) + (style.line_height - BULB_SIZE) / 2.0;
+            let place = Rectangle::new(
+                Point::new(geo.gutter.x + 1.0, y.round()),
+                Size::new(BULB_SIZE, BULB_SIZE),
+            );
+            let icon = svg::Svg::new(Icon::Play.handle()).color(color(tint));
+            renderer.draw_svg(icon, place, geo.gutter);
+            return;
+        }
+        // What a click would do.
+        let bulb = self.bulb.map(|b| b.line);
+        if let Some(line) = state.over_strip
+            && bulb != Some(line)
+            && self.breakpoint(line).is_none()
+        {
+            let faint = red.scale_alpha(0.4);
+            dot(line, faint, faint);
+        }
     }
 
     /// The change whose mark is under `point`: the strip at the right edge

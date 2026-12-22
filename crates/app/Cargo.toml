@@ -13,6 +13,7 @@ path = "src/main.rs"
 arboard = { version = "3.7.0", default-features = false } # solo testo: niente supporto immagini
 editor-config = { version = "0.2.3", path = "../config" }
 editor-core = { version = "0.2.3", path = "../core" }
+editor-dap = { version = "0.2.3", path = "../dap" }
 editor-git = { version = "0.2.3", path = "../git" }
 editor-lsp = { version = "0.2.3", path = "../lsp" }
 editor-log = { version = "0.2.3", path = "../log" }

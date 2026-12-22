@@ -52,6 +52,8 @@ pub struct Launch {
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
     pub cwd: PathBuf,
+    /// Where cargo runs.
+    pub root: PathBuf,
     pub env: BTreeMap<String, String>,
     /// To a program already running, instead of starting one.
     pub attach: bool,
@@ -61,13 +63,15 @@ pub struct Launch {
 
 impl Launch {
     pub fn new(name: &str, adapter: Adapter, cwd: impl Into<PathBuf>) -> Self {
+        let cwd = cwd.into();
         Self {
             name: name.to_owned(),
             adapter,
+            root: cwd.clone(),
             cargo: None,
             program: None,
             args: Vec::new(),
-            cwd: cwd.into(),
+            cwd,
             env: BTreeMap::new(),
             attach: false,
             options: Map::new(),

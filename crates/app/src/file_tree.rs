@@ -950,6 +950,7 @@ impl App {
         tree.reveal(to);
         // Reopened under the new path by `sync_lsp` (didClose + didOpen).
         self.ws.rename_path(from, to);
+        self.debug.breakpoints.renamed(from, to);
         if let Some(manager) = self.lsp.manager() {
             manager.did_rename_files(&[(from.to_path_buf(), to.to_path_buf())]);
         }

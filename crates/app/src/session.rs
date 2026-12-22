@@ -237,6 +237,7 @@ impl App {
             view: self.sidebar.mode.id().to_owned(),
         };
         session.terminal = self.terminals.session();
+        session.breakpoints = self.saved_breakpoints();
         Snapshot { session, texts }
     }
 
@@ -265,7 +266,11 @@ impl App {
 
     /// Opens what `loaded` holds. With `keep` the open tabs stay, and of the
     /// session come only the documents not saved.
-    fn restore(&mut self, store: &Store, loaded: Loaded, keep: bool) {
+    fn restore(&mut self, store: &Store, mut loaded: Loaded, keep: bool) {
+        // Those of the folder before are in its session.
+        let session = loaded.session.as_mut();
+        let breakpoints = session.map(|s| std::mem::take(&mut s.breakpoints));
+        self.restore_breakpoints(breakpoints.unwrap_or_default());
         if loaded.is_empty() {
             return;
         }

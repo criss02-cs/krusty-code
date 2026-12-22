@@ -33,7 +33,7 @@ pub use encoding::Encoding;
 pub use history::SavedHistory;
 pub use line_ending::LineEnding;
 pub use movement::Movement;
-pub use ropey;
+pub use ropey::{self, Rope};
 pub use search::{SearchQuery, Searcher};
 pub use selection::{Range, Selection};
 pub use snippet::Snippet;
