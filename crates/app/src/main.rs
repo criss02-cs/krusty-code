@@ -55,6 +55,7 @@ mod settings;
 mod settings_ui;
 mod shell_command;
 mod signature;
+mod single;
 mod status_bar;
 #[cfg(target_os = "macos")]
 mod swipe;
@@ -72,6 +73,7 @@ mod workspace_edit;
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -276,6 +278,8 @@ enum Message {
     Git(git::Msg),
     /// Changes on disk (file watcher).
     Fs(Vec<editor_project::watcher::FsEvent>),
+    /// A path from a process that just started (see [`single`]).
+    HandedOver(single::Request),
     /// Something happened in a thread (see [`background::report`]).
     Report(String),
     /// The event loop runs.
@@ -416,6 +420,7 @@ impl App {
             | Message::OpenPicked(_)
             | Message::FolderPicked(_)
             | Message::Fs(_)
+            | Message::HandedOver(_)
             | Message::Started
             | Message::Report(_)
             | Message::SavePicked { .. }
@@ -628,6 +633,7 @@ impl App {
                 self.fs_events(events);
                 Task::none()
             }
+            Message::HandedOver(request) => self.handed_over(&request),
             Message::Key(..) | Message::Term(_) => Task::none(),
             Message::Report(text) => {
                 self.notice = Some(text);
@@ -826,6 +832,7 @@ impl App {
         {
             tracing::warn!("ultima cartella non salvata: {e}");
         }
+        single::folder_changed(self.ws.root());
         #[cfg(windows)]
         if !cfg!(test) {
             jump_list::update(editor_config::recent_folders());
@@ -1861,6 +1868,7 @@ impl App {
             self.lsp.subscription(),
             self.watch.subscription(),
             background::subscription(),
+            single::subscription(),
         ])
     }
 
@@ -1888,6 +1896,10 @@ impl App {
 fn global_event(event: Event, status: event::Status, window: window::Id) -> Option<Message> {
     match event {
         Event::Window(window::Event::CloseRequested) => Some(Message::CloseWindow),
+        Event::Window(window::Event::Focused) => {
+            single::focused();
+            None
+        }
         Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => {
             Some(Message::Window(titlebar::Msg::Resized(window, size)))
         }
@@ -1978,10 +1990,23 @@ fn start_root(current: Option<PathBuf>, last: impl FnOnce() -> Option<PathBuf>) 
     current.filter(usable).or_else(|| last().filter(usable))
 }
 
+/// `[-n | --new-window] [path]`: the path, and whether an open window may
+/// take it.
+fn parse_args(mut args: impl Iterator<Item = OsString>) -> (Option<PathBuf>, bool) {
+    let first = args.next();
+    if first
+        .as_ref()
+        .is_some_and(|a| a == "-n" || a == "--new-window")
+    {
+        return (args.next().map(PathBuf::from), false);
+    }
+    (first.map(PathBuf::from), true)
+}
+
 /// The workspace for the command line: `editor <folder>`, `editor <file>`
 /// (rooted at its git repository or folder) or `editor` (see [`start_root`]).
-fn workspace_from_args() -> Result<Workspace, String> {
-    let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
+fn workspace_from_args(path: Option<PathBuf>) -> Result<Workspace, String> {
+    let Some(path) = path else {
         let root = start_root(std::env::current_dir().ok(), editor_config::last_folder);
         return Ok(root.map_or_else(Workspace::without_root, Workspace::new));
     };
@@ -1997,13 +2022,28 @@ fn workspace_from_args() -> Result<Workspace, String> {
 fn main() -> ExitCode {
     logs::init();
     crash::install();
-    let ws = match workspace_from_args() {
+    let (path, shared) = parse_args(std::env::args_os().skip(1));
+    let instances = editor_config::instances_dir();
+    let starting = instances.as_deref().and_then(single::starting);
+    if let (Some(dir), Some(path), true) = (&instances, &path, shared)
+        && single::hand_over(dir, path)
+    {
+        tracing::info!("aperto in un'altra finestra: {}", path.display());
+        return ExitCode::SUCCESS;
+    }
+    let ws = match workspace_from_args(path) {
         Ok(ws) => ws,
         Err(e) => {
             eprintln!("krustycode: {e}");
             return ExitCode::FAILURE;
         }
     };
+
+    let registered = instances.map(|dir| single::register(&dir, ws.root()));
+    if let Some(Err(e)) = &registered {
+        tracing::warn!("finestra non registrata: {e}");
+    }
+    drop(starting);
 
     // `boot` must be `Fn`: hand the already-loaded workspace over once.
     let ws = Cell::new(Some(ws));
@@ -2090,6 +2130,16 @@ mod tests {
         assert_eq!(ui.app.status_info().language, Some("TOML"));
         assert_eq!(ui.app.syntaxes[&id].language, Some("TOML"));
         assert!(ui.app.syntaxes[&id].syntax.is_some());
+    }
+
+    #[test]
+    fn the_command_line_may_ask_for_a_new_window() {
+        let parse = |args: &[&str]| parse_args(args.iter().map(OsString::from));
+        let path = Some(PathBuf::from("a"));
+        assert_eq!(parse(&[]), (None, true));
+        assert_eq!(parse(&["a"]), (path.clone(), true));
+        assert_eq!(parse(&["-n", "a"]), (path, false));
+        assert_eq!(parse(&["--new-window"]), (None, false));
     }
 
     #[test]

@@ -48,7 +48,8 @@ fn bundle(exe: &Path) -> Option<PathBuf> {
 }
 
 /// The script that opens `app` with a file or folder (the current one without
-/// arguments), in a new window.
+/// arguments): in a window already open, or in a new one (see
+/// [`crate::single`]). `-n` asks for a new one.
 fn script(app: &Path) -> String {
     let app = app.display().to_string();
     let app = app
@@ -58,13 +59,17 @@ fn script(app: &Path) -> String {
         .replace('`', "\\`");
     format!(
         r#"#!/bin/sh
-# Krusty Code: krustycode [file o cartella]
+# Krusty Code: krustycode [-n] [file o cartella]
+new=""
+case "$1" in
+    -n|--new-window) new="-n"; shift ;;
+esac
 target="${{1:-.}}"
 case "$target" in
     /*) ;;
     *) target="$PWD/$target" ;;
 esac
-exec open -n -a "{app}" --args "$target"
+exec open -n -a "{app}" --args $new "$target"
 "#
     )
 }
@@ -139,9 +144,9 @@ mod tests {
     #[test]
     fn the_script_quotes_the_app() {
         let text = script(Path::new("/Applications/Krusty $Code.app"));
-        assert!(
-            text.contains(r#"exec open -n -a "/Applications/Krusty \$Code.app" --args "$target""#)
-        );
+        assert!(text.contains(
+            r#"exec open -n -a "/Applications/Krusty \$Code.app" --args $new "$target""#
+        ));
         assert!(text.contains(r#"target="${1:-.}""#));
         assert_eq!(quote("a'b"), r"'a'\''b'");
     }
@@ -170,6 +175,7 @@ mod tests {
         assert!(here.ends_with("/.|"), "{here}");
         assert!(run(&["a b.txt"]).ends_with("/a b.txt|"));
         assert_eq!(run(&["/x/y"]), "-n|-a|/A pp.app|--args|/x/y|");
+        assert_eq!(run(&["-n", "/x/y"]), "-n|-a|/A pp.app|--args|-n|/x/y|");
     }
 
     fn which_sh() -> Result<PathBuf, ()> {

@@ -27,6 +27,17 @@ pub fn log_dir() -> Option<PathBuf> {
     file().map(|f| f.with_file_name("log"))
 }
 
+/// Where the open windows are listed. A debug build has its own list: trying
+/// it must not open the files in the editor in use.
+pub fn instances_dir() -> Option<PathBuf> {
+    let name = if cfg!(debug_assertions) {
+        "windows-debug"
+    } else {
+        "windows"
+    };
+    file().map(|f| f.with_file_name(name))
+}
+
 /// The last folder opened, if it still exists.
 pub fn last_folder() -> Option<PathBuf> {
     read(&file()?)

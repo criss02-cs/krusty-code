@@ -16,7 +16,7 @@ pub use config::{
     Config, DEFAULT_THEME, Editor, Files, Ignored, Language, Log, LogLevel, Lsp, Terminal,
 };
 pub use last_folder::{
-    backup_dir, last_folder, log_dir, recent_folders, save_last_folder, servers_dir,
+    backup_dir, instances_dir, last_folder, log_dir, recent_folders, save_last_folder, servers_dir,
 };
 pub use load::{ConfigError, Loaded, from_sources, load};
 
