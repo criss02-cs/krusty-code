@@ -132,7 +132,7 @@ impl History {
                 let info = (file.path.as_path(), file.status, file.from.as_deref());
                 let selected = shown == Some((commit.oid, i));
                 let open = Msg::OpenPast(commit.oid, i);
-                let cell = file_row(info, root, selected, open, theme);
+                let cell = file_row(info, root, selected, open, None, theme);
                 rows = rows.push(below(commit, cell, theme));
             }
             if files.len() > MAX_FILES {

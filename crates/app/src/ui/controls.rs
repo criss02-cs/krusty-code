@@ -21,6 +21,22 @@ pub fn small<'a>(s: impl IntoFragment<'a>) -> Text<'a> {
     text(s).size(SMALL).wrapping(Wrapping::None)
 }
 
+/// A line that ends with "…" where it does not fit, in the color of what is
+/// around or in its own.
+pub fn elided(s: String, size: f32, tint: Option<Color>) -> crate::widget::row_tools::Elided {
+    crate::widget::row_tools::Elided::new(s, size, tint)
+}
+
+/// The content of a list row whose `tools` appear under the mouse, before
+/// `end`: the content makes room for them.
+pub fn row_tools<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    tools: impl Into<Element<'a, M>>,
+    end: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    crate::widget::row_tools::RowTools::new(content, tools, end).into()
+}
+
 /// What is under the mouse or pressed.
 fn hot(status: button::Status) -> bool {
     matches!(status, button::Status::Hovered | button::Status::Pressed)

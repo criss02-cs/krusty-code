@@ -7,6 +7,7 @@ pub mod fold;
 mod inlay;
 pub mod layout;
 mod long;
+pub mod row_tools;
 pub mod terminal;
 
 use std::cell::{Cell, RefCell};

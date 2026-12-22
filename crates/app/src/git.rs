@@ -22,7 +22,7 @@ use editor_git::{Against, CommitFiles, Head, Hunk, Oid, Snapshot, Status};
 use editor_syntax::{Syntax, language};
 use iced::widget::tooltip::Position;
 use iced::widget::{
-    Column, button, column, container, hover, mouse_area, opaque, row, scrollable, space, text,
+    Column, button, column, container, mouse_area, opaque, row, scrollable, space, text,
 };
 use iced::{Alignment, Color, Element, Length, Padding, Task};
 use past::{Past, PastDiff};
@@ -359,30 +359,22 @@ impl Git {
             rows = rows
                 .push(row![container(words).width(Length::Fill), tools].align_y(Alignment::Center));
             for (path, status) in files.iter().take(MAX_FILES) {
-                let row = file_row(
-                    (path, *status, None),
-                    root,
-                    active == Some(path.as_path()),
-                    Msg::Open(path.clone()),
-                    theme,
-                );
                 let (which, words) = if staged {
                     (Icon::Minimize, "Togli dallo staging")
                 } else {
                     (Icon::Plus, "Metti in staging")
                 };
-                let hover_color = color(theme.ui.row_hover);
                 let button = icon(which, Msg::Stage(path.clone(), !staged), words);
-                // Before the letter, over the end of the folder.
-                let button =
-                    container(container(button).style(move |_| container::background(hover_color)))
-                        .width(Length::Fill)
-                        .height(ui::ROW)
-                        .padding(Padding::ZERO.right(6.0 * GRID))
-                        .align_x(Alignment::End)
-                        .align_y(Alignment::Center);
+                let row = file_row(
+                    (path, *status, None),
+                    root,
+                    active == Some(path.as_path()),
+                    Msg::Open(path.clone()),
+                    Some(button),
+                    theme,
+                );
                 let menu = Msg::RightClick(path.clone(), *status, staged);
-                rows = rows.push(mouse_area(hover(row, button)).on_right_press(menu));
+                rows = rows.push(mouse_area(row).on_right_press(menu));
             }
             if files.len() > MAX_FILES {
                 rows = rows.push(note(format!("… altri {} file", files.len() - MAX_FILES)));
@@ -457,12 +449,13 @@ fn status_letter(status: Status) -> &'static str {
 }
 
 /// A changed file: name, folder and the letter of its status; with its old
-/// path, if it was renamed.
+/// path, if it was renamed. The `tools` are there under the mouse.
 fn file_row<'a>(
     (path, status, from): (&Path, Status, Option<&Path>),
     root: &Path,
     selected: bool,
     message: Msg,
+    tools: Option<Element<'a, Msg>>,
     theme: &AppTheme,
 ) -> Element<'a, Msg> {
     let letter = if from.is_some() {
@@ -480,8 +473,8 @@ fn file_row<'a>(
         folder = format!("{folder} (era {})", shown(from));
     }
     let label = row![
-        ui::label(name.into_owned()),
-        ui::small(folder).color(color(theme.ui.muted)),
+        ui::elided(name.into_owned(), ui::TEXT, None),
+        ui::elided(folder, ui::SMALL, Some(color(theme.ui.muted))),
     ]
     .spacing(2.0 * GRID)
     .align_y(Alignment::Center);
@@ -492,11 +485,18 @@ fn file_row<'a>(
     };
     let content = row![
         ui::file_mark(path, theme),
-        container(label).width(Length::Fill).clip(true),
-        ui::letter(letter, status_color(status, theme)),
+        container(label).width(Length::Fill),
     ]
     .spacing(2.0 * GRID)
     .align_y(Alignment::Center);
+    let letter = ui::letter(letter, status_color(status, theme));
+    let content: Element<'a, Msg> = match tools {
+        Some(tools) => ui::row_tools(content, tools, letter),
+        None => row![content, letter]
+            .spacing(2.0 * GRID)
+            .align_y(Alignment::Center)
+            .into(),
+    };
     ui::list_row(content, state, theme).on_press(message).into()
 }
 
@@ -1500,6 +1500,44 @@ mod tests {
             ui.app.sidebar.tree.selected.as_deref(),
             Some(other.as_path())
         );
+    }
+
+    /// The button of a row does not cover its text, which gets shorter.
+    #[test]
+    fn a_long_path_makes_room_for_the_button() {
+        let (dir, mut ui) = repo("git-long-path");
+        let long = "sub/una/cartella/molto/profonda/dentro/il/progetto";
+        let file = dir.write(&format!("{long}/documento.txt"), "x\n");
+        let name = "un-nome-di-file-che-da-solo-non-ci-sta-nella-barra.txt";
+        dir.write(&format!("{long}/{name}"), "x\n");
+        ui.send(Message::Fs(vec![FsEvent::Created(file)]));
+        ui.chord("g", MOD | Modifiers::SHIFT);
+        ui.wait("elenco", |app| app.git.files().len() == 2);
+        // Where the text of a row ends: the name, and the folder beside it.
+        let ends = |ui: &mut Ui, name: &str| {
+            let row = ui.find(name);
+            let folders = ui.find_all(long).into_iter();
+            let folder = folders.filter(|f| (f.center_y() - row.center_y()).abs() < 5.0);
+            let end = |b: iced::Rectangle| b.x + b.width;
+            (end(row), folder.map(end).fold(0.0, f32::max))
+        };
+        // 24 wide, before the letter.
+        let button = 8.0 + ui.app.sidebar.width - 54.0;
+        for what in ["documento.txt", name] {
+            ui.move_to(600.0, 500.0);
+            ui.frame();
+            let (_, folder) = ends(&mut ui, what);
+            assert!(folder > button, "{what}: all the room, without the mouse");
+            let row = ui.find(what);
+            ui.move_to(row.x + 5.0, row.center_y());
+            ui.frame();
+            let (name, folder) = ends(&mut ui, what);
+            assert!(
+                name <= button && folder <= button,
+                "{what}: {name} {folder}"
+            );
+            ui.shot(&format!("git-row-{}", what.len()));
+        }
     }
 
     #[test]
