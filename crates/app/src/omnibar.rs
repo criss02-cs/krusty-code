@@ -750,7 +750,7 @@ impl App {
             return Task::none();
         }
         let close = self.close_omnibar_silently();
-        Task::batch([close, self.terminals.take_back()])
+        Task::batch([close, self.give_focus_back()])
     }
 
     /// A key while it is open; `None`: not one of its own.
@@ -943,20 +943,20 @@ impl App {
             self.omnibar = None;
             self.apply_theme(&name);
             self.save_theme(&name);
-            return self.terminals.take_back();
+            return self.give_focus_back();
         }
         let close = self.close_omnibar_silently();
         if let Target::Branch(to) = target {
-            let focus = self.terminals.take_back();
+            let focus = self.give_focus_back();
             let switch = to.map_or_else(Task::none, |to| self.switch_branch(to));
             return Task::batch([close, focus, switch]);
         }
         if let Target::Stash(stash) = target {
-            let focus = self.terminals.take_back();
+            let focus = self.give_focus_back();
             return Task::batch([close, focus, self.unstash(stash)]);
         }
         if let Target::Cmd(cmd) = target {
-            let focus = self.terminals.take_back();
+            let focus = self.give_focus_back();
             return Task::batch([close, focus, self.run(cmd)]);
         }
         let shown = aside.then(|| self.go_aside());

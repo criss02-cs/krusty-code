@@ -1,6 +1,5 @@
-//! Le impostazioni con dei controlli (Ctrl+,): sopra l'editor del pannello
-//! attivo, come il confronto di git, così gli effetti si vedono subito negli
-//! altri pannelli. Ogni scelta scrive una chiave nel file della configurazione
+//! Le impostazioni con dei controlli (Ctrl+,): una finestra di dialogo sopra
+//! l'editor, che resta visibile dietro al velo. Ogni scelta scrive una chiave nel file della configurazione
 //! globale o del progetto con `toml_edit` (commenti e resto del file restano),
 //! dopo aver controllato che il file risultante sia valido; il resto
 //! (linguaggi, scorciatoie) si scrive ancora nel file.
@@ -9,8 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use editor_config::{Config, Ignored, LogLevel};
-use editor_core::PaneId;
-use iced::widget::{Column, column, container, opaque, row, scrollable, space};
+use iced::widget::{Column, Id, column, container, opaque, operation, row, scrollable, space};
 use iced::{Alignment, Element, Length, Task};
 use toml_edit::{DocumentMut, Value};
 
@@ -302,9 +300,14 @@ pub enum Msg {
     Theme,
 }
 
-/// The view, open over the editor of `pane`.
+/// No widget has it: the keyboard leaves what is behind the dialog.
+const DIALOG_ID: Id = Id::new("settings-dialog");
+/// The largest size of the dialog, and what stays free around it.
+const DIALOG: iced::Size = iced::Size::new(860.0, 680.0);
+const MARGIN: f32 = 8.0 * GRID;
+
+/// The dialog, while it is open.
 pub struct SettingsUi {
-    pub pane: PaneId,
     scope: Scope,
     /// The text typed in the fields, not applied yet.
     drafts: HashMap<Key, String>,
@@ -427,9 +430,8 @@ fn languages() -> Vec<&'static str> {
 }
 
 impl SettingsUi {
-    fn new(pane: PaneId, root: Option<&Path>) -> Self {
+    fn new(root: Option<&Path>) -> Self {
         let mut this = Self {
-            pane,
             scope: Scope::Global,
             drafts: HashMap::new(),
             errors: HashMap::new(),
@@ -461,24 +463,30 @@ impl SettingsUi {
 }
 
 impl App {
-    /// Ctrl+,: opens the view over the active editor, or closes it.
+    /// Ctrl+,: opens the dialog, or closes it.
     pub(crate) fn toggle_settings_ui(&mut self) -> Task<Message> {
-        // Open over another pane: it moves here.
-        if self
-            .settings_ui
-            .take()
-            .is_some_and(|v| v.pane == self.ws.pane())
-        {
-            return iced::widget::operation::focus(crate::widget::EDITOR_ID);
+        if self.settings_ui.is_some() {
+            return self.close_settings_ui();
         }
         self.close_popups();
-        self.settings_ui = Some(SettingsUi::new(self.ws.pane(), self.ws.root()));
-        Task::none()
+        self.settings_ui = Some(SettingsUi::new(self.ws.root()));
+        self.sidebar.focused = false;
+        self.terminals.lend_focus();
+        operation::focus(DIALOG_ID)
     }
 
-    /// The pane under the view (its editor takes no input).
-    pub(crate) fn settings_pane(&self) -> Option<PaneId> {
-        self.settings_ui.as_ref().map(|s| s.pane)
+    pub(crate) fn close_settings_ui(&mut self) -> Task<Message> {
+        self.settings_ui = None;
+        self.give_focus_back()
+    }
+
+    /// The omnibar or the dialog has closed: the keyboard goes back to who had
+    /// it, unless the dialog is still there.
+    pub(crate) fn give_focus_back(&mut self) -> Task<Message> {
+        if self.settings_ui.is_some() {
+            return operation::focus(DIALOG_ID);
+        }
+        self.terminals.take_back()
     }
 
     pub(crate) fn settings_ui_message(&mut self, msg: Msg) -> Task<Message> {
@@ -487,10 +495,7 @@ impl App {
             return Task::none();
         };
         match msg {
-            Msg::Close => {
-                self.settings_ui = None;
-                return iced::widget::operation::focus(crate::widget::EDITOR_ID);
-            }
+            Msg::Close => return self.close_settings_ui(),
             Msg::Scope(Scope::Project) if root.is_none() => return self.no_folder(),
             Msg::Scope(scope) => {
                 view.scope = scope;
@@ -535,8 +540,8 @@ impl App {
             Msg::Reset(key) => self.write_setting(key, None),
             Msg::OpenFile => {
                 let project = view.scope == Scope::Project;
-                self.settings_ui = None;
-                return self.open_settings(project);
+                let focus = self.close_settings_ui();
+                return Task::batch([focus, self.open_settings(project)]);
             }
             Msg::Theme => return self.open_themes(),
         }
@@ -586,9 +591,9 @@ impl App {
         }
     }
 
-    /// The view: always a child of the pane's stack (nothing when closed).
-    pub(crate) fn settings_ui_view(&self, pane: PaneId) -> Element<'_, Message> {
-        let Some(view) = self.settings_ui.as_ref().filter(|v| v.pane == pane) else {
+    /// Always a child of the window's stack (nothing when closed).
+    pub(crate) fn settings_ui_view(&self) -> Element<'_, Message> {
+        let Some(view) = &self.settings_ui else {
             return space().into();
         };
         let theme = &self.theme;
@@ -663,23 +668,20 @@ impl App {
         list = list.push(space().height(2.0 * GRID));
         list =
             list.push(ui::small("Linguaggi, server e scorciatoie: \"Apri il file\".").color(muted));
-        let body = scrollable(container(list).padding([0.0, 4.0 * GRID]).max_width(820))
+        let body = scrollable(container(list).padding([0.0, 5.0 * GRID]))
             .direction(ui::list_bar())
             .style(ui::scroll_style(ui))
             .height(Length::Fill);
         let content = column![
-            container(header).padding([2.0 * GRID, 4.0 * GRID]),
+            container(header).padding([3.0 * GRID, 5.0 * GRID]),
             ui::divider(theme),
             container(body).padding([2.0 * GRID, 0.0]),
         ];
-        let bg = color(ui.panel);
-        opaque(
-            container(content)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(move |_| container::background(bg)),
-        )
-        .map(Message::SettingsUi)
+        let card = ui::popover(content, theme)
+            .max_width(DIALOG.width)
+            .max_height(DIALOG.height);
+        let card = container(opaque(card)).center(Length::Fill).padding(MARGIN);
+        ui::scrim(card, Some(Msg::Close), theme).map(Message::SettingsUi)
     }
 
     /// The languages formatted on save, to turn on and off one by one.
@@ -908,7 +910,46 @@ mod tests {
             ui.send(opens.clone());
             assert!(ui.app.completion.is_none(), "{opens:?}");
         }
-        assert!(ui.app.settings_ui.is_some() && ui.app.omnibar.is_some());
+        // A command leaves the dialog: what it does would be hidden behind.
+        assert!(ui.app.settings_ui.is_none() && ui.app.omnibar.is_some());
+    }
+
+    #[test]
+    fn the_dialog_takes_the_keyboard_until_it_closes() {
+        use iced::keyboard::{Modifiers, key::Named};
+
+        use crate::ui_test::{MOD, TempDir, Ui};
+        let dir = TempDir::new("settings-dialog");
+        let path = dir.write("a.txt", "testo\n");
+        let mut ws = editor_core::Workspace::new(&dir.0);
+        ws.open(&path).unwrap();
+        let mut ui = Ui::new(ws);
+        // From the tree: its keys must not reach the file behind.
+        let row = ui.find("a.txt");
+        ui.click(row.center_x(), row.center_y());
+        ui.chord(",", MOD);
+        ui.shot("settings-dialog");
+        assert!(!ui.app.sidebar.focused);
+        ui.key(Named::Delete, Modifiers::empty());
+        ui.key(Named::Enter, Modifiers::empty());
+        ui.type_text("x");
+        assert!(path.exists() && ui.app.settings_ui.is_some());
+        assert_eq!(ui.app.doc().rope().to_string(), "testo\n");
+        // The themes open above; Esc closes only them.
+        ui.send(Message::SettingsUi(Msg::Theme));
+        assert!(ui.app.omnibar.is_some());
+        ui.key(Named::Escape, Modifiers::empty());
+        assert!(ui.app.omnibar.is_none() && ui.app.settings_ui.is_some());
+        ui.type_text("x");
+        assert_eq!(ui.app.doc().rope().to_string(), "testo\n");
+        // A click inside stays, one on the veil closes; the editor types again.
+        let title = ui.find("Impostazioni");
+        ui.click(title.center_x(), title.center_y());
+        assert!(ui.app.settings_ui.is_some());
+        ui.click(6.0, 300.0);
+        assert!(ui.app.settings_ui.is_none());
+        ui.type_text("x");
+        assert!(ui.app.doc().is_modified());
     }
 
     #[test]

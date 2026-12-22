@@ -529,10 +529,10 @@ impl App {
                 return Task::none();
             }
         }
-        // The editor under the settings or the welcome page, or of an empty
-        // pane, takes no input.
+        // The editors behind the settings, the one under the welcome page or
+        // of an empty pane take no input.
         if let Message::Edit(pane, _) | Message::Pointer(pane, _) = &message
-            && (self.settings_pane() == Some(*pane) || self.editor_hidden(*pane))
+            && (self.settings_ui.is_some() || self.editor_hidden(*pane))
         {
             return Task::none();
         }
@@ -702,7 +702,7 @@ impl App {
         };
         self.sync_panes();
         let tabs = self.reveal_tabs();
-        if self.omnibar.is_none() {
+        if self.omnibar.is_none() && self.settings_ui.is_none() {
             // Closed by a choice that moved the keyboard by itself.
             self.terminals.keep_focus();
         }
@@ -922,6 +922,14 @@ impl App {
         if let Some(task) = self.omnibar_key(key) {
             return task;
         }
+        // The settings have it; a command closes them (see `run`).
+        if self.settings_ui.is_some() {
+            match key {
+                Global::Escape => return self.close_settings_ui(),
+                Global::Run(_) => {}
+                _ => return Task::none(),
+            }
+        }
         // The file tree has the keyboard (Ignored: no field used the key).
         if self.omnibar.is_none() && status == event::Status::Ignored {
             let tree_key = match key {
@@ -946,9 +954,6 @@ impl App {
                 Task::none()
             }
             Global::Escape if self.rename_open() => self.close_rename(),
-            Global::Escape if self.settings_ui.is_some() => {
-                self.settings_ui_message(settings_ui::Msg::Close)
-            }
             Global::Escape if self.welcome_shown(self.ws.pane()) => {
                 self.welcome_message(welcome::Msg::Close)
             }
@@ -1004,6 +1009,11 @@ impl App {
 
     /// Runs a command of the registry (shortcut, palette, menu).
     fn run(&mut self, cmd: Cmd) -> Task<Message> {
+        // What it does would be hidden behind the dialog.
+        if self.settings_ui.is_some() && cmd != Cmd::Settings {
+            let focus = self.close_settings_ui();
+            return Task::batch([focus, self.run(cmd)]);
+        }
         // These move the keyboard elsewhere.
         let omnibar = matches!(
             cmd,
@@ -1839,6 +1849,7 @@ impl App {
         stack![
             main,
             side_layer,
+            self.settings_ui_view(),
             self.omnibar_view(),
             menu,
             modal,
