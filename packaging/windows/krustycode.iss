@@ -58,6 +58,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\..\target\release\{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
+; Creata da packaging/release/licenses.sh: in una prova locale può mancare.
+Source: "..\..\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\Krusty Code"; Filename: "{app}\{#Exe}"

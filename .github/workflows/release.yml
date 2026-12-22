@@ -1,9 +1,13 @@
 # Release: a ogni tag `v*` (es. `v0.2.0`) compila per macOS (Apple Silicon e Intel) e
 # Windows (zip e installer di Inno Setup, `packaging/windows`) e pubblica una release di
-# GitHub con i file da scaricare e le note generate dai
-# commit. Il tag deve coincidere con `version` del Cargo.toml del workspace.
-# Si può lanciare anche a mano (Actions → Release → Run workflow): compila e lascia i file
-# negli artifact del run, senza pubblicare niente.
+# GitHub con i file da scaricare, le note di CHANGELOG.md e `latest.json` firmato, da cui
+# l'editor sa che c'è una versione nuova (`crates/update`). Il tag deve coincidere con
+# `version` del Cargo.toml del workspace; uno come `v0.5.0-beta.1` è una pre-release, che
+# l'editor non propone.
+# La chiave della firma è nei segreti MINISIGN_KEY e MINISIGN_PASSWORD dell'environment
+# `release`; quelle pubbliche in `crates/update/keys`.
+# Si può lanciare anche a mano (Actions → Release → Run workflow): fa tutto, firma con una
+# chiave creata al momento, e lascia i file negli artifact senza pubblicare niente.
 
 name: Release
 
@@ -13,7 +17,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,22 +26,45 @@ jobs:
   check:
     name: Versione
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+      - id: version
+        run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
       - name: Il tag coincide con la versione del Cargo.toml
         if: startsWith(github.ref, 'refs/tags/')
+        env:
+          version: ${{ steps.version.outputs.version }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::il tag è $GITHUB_REF_NAME ma Cargo.toml dice $version"
             exit 1
           fi
+      - name: Le note della versione ci sono
+        run: python3 packaging/release/manifest.py notes "${{ steps.version.outputs.version }}"
+
+  licenses:
+    name: Licenze
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-about --version 0.9.3 --locked --features cli
+      - run: sh packaging/release/licenses.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: licenses
+          path: licenses/*
 
   macos:
     name: macOS ${{ matrix.arch }}
-    needs: check
+    needs: [check, licenses]
     # Apple Silicon; Intel si compila qui con --target (i runner Intel sono stati ritirati).
     runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -54,6 +81,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
+          path: licenses
       - name: cargo-bundle
         # Versione fissa: la 0.12 ha cambiato i nomi dei metadati in crates/app/Cargo.toml.
         run: cargo install cargo-bundle --version 0.12.0 --locked
@@ -62,7 +93,7 @@ jobs:
       - name: Pacchetti
         run: |
           bundle="target/${{ matrix.target }}/release/bundle"
-          name="KrustyCode-${GITHUB_REF_NAME}-macos-${{ matrix.arch }}"
+          name="KrustyCode-v${VERSION}-macos-${{ matrix.arch }}"
           mkdir dist
           ditto -c -k --keepParent "$bundle/osx/Krusty Code.app" "dist/$name.zip"
           cp "$bundle/dmg/Krusty Code.dmg" "dist/$name.dmg"
@@ -73,45 +104,102 @@ jobs:
 
   windows:
     name: Windows x64
-    needs: check
+    needs: [check, licenses]
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
+          path: licenses
       - name: Compila
         run: cargo build --release -p editor
       - name: Pacchetti (zip e installer)
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
-          Compress-Archive -Path target/release/krustycode.exe `
-            -DestinationPath "dist/KrustyCode-$env:GITHUB_REF_NAME-windows-x64.zip"
+          Compress-Archive -Path target/release/krustycode.exe, licenses `
+            -DestinationPath "dist/KrustyCode-v$env:VERSION-windows-x64.zip"
           # Inno Setup 6 è nell'immagine del runner; altrimenti da Chocolatey.
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
-          & $iscc /Q "/DAppVersion=$version" "/FKrustyCode-$env:GITHUB_REF_NAME-windows-x64-setup" packaging/windows/krustycode.iss
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/FKrustyCode-v$env:VERSION-windows-x64-setup" packaging/windows/krustycode.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with:
           name: windows-x64
           path: dist/*
 
-  release:
-    name: Pubblica
-    needs: [macos, windows]
-    if: startsWith(github.ref, 'refs/tags/')
+  # Come `release`, senza pubblicare e con una chiave che nessuno accetta.
+  rehearsal:
+    name: Prova della pubblicazione
+    needs: [check, macos, windows]
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: "{macos,windows}-*"
           merge-multiple: true
-      - uses: softprops/action-gh-release@v3
+      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Manifest e firma
+        run: |
+          mkdir keys
+          printf 'prova\nprova\n' | minisign -G -p keys/prova.pub -s "$RUNNER_TEMP/prova.key"
+          export MINISIGN_KEY="$(cat "$RUNNER_TEMP/prova.key")" MINISIGN_PASSWORD=prova
+          python3 packaging/release/manifest.py latest "$VERSION" dist
+          sh packaging/release/sign.sh dist/latest.json keys
+          cp keys/prova.pub dist/
+      - uses: actions/upload-artifact@v7
         with:
-          name: Krusty Code ${{ github.ref_name }}
-          generate_release_notes: true
-          files: dist/*
+          name: latest
+          path: |
+            dist/latest.json
+            dist/latest.json.minisig
+            dist/prova.pub
+
+  release:
+    name: Pubblica
+    needs: [check, macos, windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: "{macos,windows}-*"
+          merge-multiple: true
+      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Manifest e firma
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          python3 packaging/release/manifest.py latest "$VERSION" dist
+          sh packaging/release/sign.sh dist/latest.json crates/update/keys
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # In bozza finché non c'è tutto: chi cerca un aggiornamento non trova mai mezza release.
+        run: |
+          python3 packaging/release/manifest.py notes "$VERSION" > notes.md
+          case "$VERSION" in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "Krusty Code $VERSION" --notes-file notes.md dist/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false "$kind"

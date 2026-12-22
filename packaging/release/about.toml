@@ -1,0 +1,23 @@
+# Licenze accettate per le librerie Rust: una nuova ferma la release finché non la si guarda.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    # Solo per i file della libreria, che non modifichiamo: basta dire dove sono i sorgenti.
+    "MPL-2.0",
+]
+# I sistemi della release.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+private = { ignore = true }
