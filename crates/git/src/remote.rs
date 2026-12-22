@@ -159,6 +159,10 @@ pub(crate) fn run_with(
         // uses patterns itself, and would leave the new files on disk.
         command.env("GIT_LITERAL_PATHSPECS", "1");
     }
+    if args.contains(&"--continue") {
+        // The message is the one git prepared: nobody can write in an editor.
+        command.env("GIT_EDITOR", "true");
+    }
     if let Some(path) = path {
         command.env("PATH", path);
     }

@@ -12,6 +12,7 @@ mod commit;
 mod diff;
 mod index;
 mod log;
+mod operation;
 mod remote;
 mod stash;
 
@@ -30,6 +31,7 @@ pub use commit::{CommitFile, CommitFiles};
 pub use diff::{Hunk, Kind, Revert, hunks, revert};
 pub use index::{part, stage, stage_all, stage_hunks, unstage, unstage_all};
 pub use log::{Commit, Graph, Log, MAX_AWAY, RefKind};
+pub use operation::{Operation, Proceeded, abort, proceed};
 pub use remote::{Committed, commit, discard, fetch, fetch_quietly, pull, push};
 pub use stash::{Stash, drop_stash, stash, stash_files, stashes, unstash};
 
@@ -80,6 +82,8 @@ pub struct Snapshot {
     unstaged: Vec<(PathBuf, Status)>,
     /// The commits to push and to pull (None: no remote branch to follow).
     pub away: Option<(usize, usize)>,
+    /// Stopped halfway, usually by a conflict.
+    pub operation: Option<Operation>,
     /// There is one to fetch from.
     pub has_remote: bool,
     /// How many times changes were put aside (`git stash`).
@@ -107,6 +111,7 @@ impl Snapshot {
         let mut out = Self {
             head: head(&repo),
             away: log::away(&repo),
+            operation: Operation::of(&repo),
             has_remote: !repo.remote_names().is_empty(),
             stashes: stash_count(&repo),
             last: last(&repo),

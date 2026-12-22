@@ -9,6 +9,7 @@ mod branch;
 mod conflicts;
 mod log;
 mod menu;
+mod operation;
 mod past;
 mod remote;
 
@@ -116,6 +117,9 @@ pub enum Msg {
     Stashes,
     StashList(Option<Result<Vec<editor_git::Stash>, String>>),
     Conflict(conflicts::ConflictMsg),
+    /// The merge or rebase stopped halfway.
+    Continue,
+    Abort,
     /// Time for another (the generation of its timer).
     AutoFetch(u64),
     AutoFetched(u64, Option<Result<(), String>>),
@@ -770,6 +774,8 @@ impl App {
             }
             Msg::Stashes => return self.open_stashes(),
             Msg::StashList(result) => return self.stashes_read(result),
+            Msg::Continue => return self.continue_operation(),
+            Msg::Abort => return self.ask_abort(),
             Msg::Conflict(msg) => return self.conflict_message(msg),
             Msg::AutoFetch(generation) => return self.auto_fetch(generation),
             Msg::AutoFetched(generation, result) => return self.auto_fetched(generation, result),

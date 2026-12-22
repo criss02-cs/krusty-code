@@ -1127,6 +1127,8 @@ impl App {
             Cmd::GitStash => self.git_command(git::Op::Stash),
             Cmd::GitAmend => self.amend_command(),
             Cmd::GitUnstash => self.open_stashes(),
+            Cmd::GitContinue => self.continue_operation(),
+            Cmd::GitAbort => self.ask_abort(),
             Cmd::ConflictNext => self.step_conflict(true),
             Cmd::ConflictKeepFirst => self.keep_side(editor_core::conflict::Keep::First),
             Cmd::ConflictKeepSecond => self.keep_side(editor_core::conflict::Keep::Second),
@@ -1868,6 +1870,12 @@ impl App {
         if let Modal::ForceDeleteBranch { name, .. } = modal {
             return match choice {
                 Choice::Save => self.delete_branch(name, true),
+                _ => Task::none(),
+            };
+        }
+        if let Modal::ConfirmAbort { operation } = modal {
+            return match choice {
+                Choice::Save => self.abort_operation(operation),
                 _ => Task::none(),
             };
         }

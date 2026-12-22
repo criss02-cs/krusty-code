@@ -44,6 +44,10 @@ piccolo Zed/Lapce). Si lavora per milestone.
   scorre, rientro di ciò che si incolla, tab da riordinare e sempre in vista.
 - **Git completo (fatto):** staging di file e righe, amend, conteggi accanto alle frecce, stash,
   avviso al cambio di branch, blame della riga (vedi Git).
+- **Editor e git (fatto, branch `editor-e-git`):** blocchi da comprimere, occorrenze del simbolo,
+  ricerca su più righe, `</` che chiude il tag, fine riga e codifica da `.editorconfig`; conflitti,
+  merge e rebase da continuare o interrompere, fetch automatico, branch da eliminare e rinominare,
+  contenuto degli stash.
 - Da fare: debug (DAP).
 
 ## Comandi
@@ -119,6 +123,8 @@ crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segme
                   detect (dal testo)
   editorconfig.rs proprietà di .editorconfig per un file (sezioni, glob, root)
   search.rs       SearchQuery, Searcher: ricerca riga per riga sul rope (regex)
+  folding.rs      Folds (blocchi compressi di una vista), Rows (riga del testo ↔ riga che si vede)
+  conflict.rs     conflitti lasciati da git nel testo: trovarli, tenerne una parte
   command.rs      enum Command
   document.rs     Document::execute: unico punto con logica di editing
   document/view.rs  PaneId, View (selezione e tab stop di un pannello)
@@ -178,14 +184,16 @@ crates/terminal (editor-terminal) portable-pty 0.9, alacritty_terminal 0.26; nes
   frame.rs        Frame: istantanea dello schermo con i colori risolti, Palette
   keys.rs         tasti, mouse e incolla nel formato di xterm
 crates/git   (editor-git) gix 0.91 (sola lettura), similar; nessuna dipendenza di UI
-  branch.rs       Branches (locali e remoti, con gix), switch: `git switch` (il programma)
+  branch.rs       Branches (locali e remoti, con gix), switch: `git switch` (il programma),
+                  delete_branch, rename_branch
   lib.rs          Snapshot (branch, stato dei file), base (testo di riferimento), git_dirs
   diff.rs         Hunk: differenze per righe; revert
   log.rs          Log: ultimi commit con branch, tag e colonne del grafo
   remote.rs       commit (anche amend), push, pull, fetch, discard di un file, l'esecuzione
                   del programma `git` (run, run_with, turn)
   index.rs        staging di file, di tutto e di singole righe (part, stage_hunks)
-  stash.rs        modifiche messe da parte: stash, stashes, unstash
+  stash.rs        modifiche messe da parte: stash, stashes, stash_files, unstash, drop_stash
+  operation.rs    Operation (merge, rebase, cherry-pick, revert a metà): proceed, abort
   blame.rs        Blame: da che commit viene ogni riga (`git blame --porcelain`)
   commit.rs       CommitFiles: file cambiati da un commit e i loro due testi
 crates/session (editor-session) serde_json; nessuna dipendenza di UI
@@ -229,7 +237,10 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   git.rs          stato del repository, modifiche dei documenti, popup "Ripristina"
   git/log.rs      elenco dei commit nella vista GIT, con il grafo e i loro file
   git/past.rs     confronto di un file di un commit con il genitore
-  git/branch.rs   cambio di branch: elenco nell'omnibar, `git switch` in un thread
+  git/branch.rs   cambio di branch: elenco nell'omnibar, `git switch` in un thread; elimina, rinomina
+  git/conflicts.rs  file in conflitto: barra sopra l'editor, scelta della versione
+  git/operation.rs  merge o rebase a metà: Continua e Interrompi in cima alla vista GIT
+  git/auto_fetch.rs  fetch automatico (`[git] fetch_every`)
   git/remote.rs   commit e amend (in cima alla vista GIT), push, pull, fetch, stash; git_task
   git/blame.rs    autore della riga del cursore nella barra di stato, e il suo commit
   git/menu.rs     menu di un file modificato nella vista GIT (scarta, staging, HEAD...)
@@ -268,6 +279,7 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   format.rs       formattazione (Shift+Alt+F, al salvataggio)
   references.rs   riferimenti (Shift+F12) nell'elenco di posizioni
   rename.rs       rename (F2): campo in linea
+  occurrences.rs  altre occorrenze del simbolo sotto il cursore (LSP o parole uguali)
   code_action.rs  code action (Ctrl+.): elenco, resolve, comandi, workspace/applyEdit
   pull.rs         Pull: dati del server per documento visibile, richiesti quando cambiano
   inlay_hints.rs  inlay hint: etichette, spostate dalle modifiche
@@ -443,8 +455,11 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
 - Si cerca **riga per riga** senza il `\n` finale: `rope.line(i)` → `Cow<str>` (presa
   in prestito se la riga sta in un chunk, copiata solo se ne attraversa due). Mai una
   `String` dell'intero file. Byte → char contando i char della riga in modo incrementale.
-- Quindi un'occorrenza non attraversa mai un fine riga, e le query con `\n` non
-  trovano niente. Le occorrenze vuote (`^`, `a*`) sono ignorate.
+- Quindi un'occorrenza non attraversa un fine riga, tranne se la query lo contiene (`\n` in una
+  regex, o un testo su più righe: `is_multiline`): solo allora si cerca in una copia di tutto il
+  testo. `find_in_lines` in quel caso non trova niente: il widget disegna le occorrenze del
+  contatore (`search_marks`). `^` e `$` valgono per riga; in ciò che sostituisce una regex `\n`,
+  `\t` e `\\` si traducono. Le occorrenze vuote (`^`, `a*`) sono ignorate.
 - Parola intera = filtro a posteriori: l'occorrenza non deve continuare una parola
   (stesse classi di Ctrl+←/→, lettere accentate comprese) su nessuno dei due lati.
   Se un'occorrenza è scartata si riprova un char dopo, non dalla sua fine.
@@ -502,7 +517,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   selezioni non vuote la coppia le circonda. `[editor] auto_close_brackets`.
 - Tag (`Editing::tags`, HTML): `>` che chiude un tag di apertura inserisce anche quello di chiusura
   (non per `br`, `input`..., né se è già sulla riga); Invio dopo un tag rientra, e tra i due tag va
-  su tre righe. Dipende da `auto_close_brackets`, tranne il rientro.
+  su tre righe. Dipende da `auto_close_brackets`, tranne il rientro. `</` si completa con il
+  nome del tag più interno ancora aperto (`unclosed`).
 - `Tags::Jsx` (JavaScript, TSX): un `<` subito dopo un nome è un tipo o un confronto, non un tag;
   si saltano le `{}` e i valori degli attributi; `<>` si chiude con `</>`. Niente tag in stringhe e
   commenti (`Syntax::in_literal`, chiesto da `edit_in_language`). `a <b>` con lo spazio inganna.
@@ -520,6 +536,17 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   incollarlo (`PasteLines`) lo mette sopra la riga del cursore.
 - `SelectUnits { unit, origin, pos }`: doppio/triplo click e trascinamento per parole o righe.
   Dopo Ctrl+A il widget non segue il cursore (`State::hold`) finché tutto resta selezionato.
+
+### Blocchi compressi (`folding.rs`)
+- Un blocco è deciso dal **rientro**, quindi vale per ogni linguaggio: le righe più rientrate sotto
+  una riga; quella che chiude resta visibile, e una `{` da sola (C#) appartiene alla riga prima.
+- `Folds` sta nella `View` (range in char, seguono le modifiche): uno split lo copia, la sessione
+  no. `Document::rows(pane)` dà `Rows`: chi disegna o misura in verticale passa sempre da lì
+  (`row_of`, `line_of`), mai dal numero di riga.
+- I cursori saltano i blocchi compressi; tutto ciò che finisce dentro (salto, ricerca, undo) li
+  apre, tranne Ctrl+A. Spostare, duplicare o eliminare una riga compressa agisce solo su quella.
+- Freccia nel gutter (quelle aperte solo con il mouse sopra) e `…` dopo la riga compressa. Tasti:
+  Ctrl+Shift+[ / ], Ctrl+K Ctrl+L (alterna), Ctrl+K Ctrl+0 (tutti), Ctrl+K Ctrl+J (riapre tutti).
 
 ### Comportamenti scelti
 - Home "intelligente": primo carattere non blank, poi colonna 0 (alterna).
@@ -544,7 +571,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   l'alto fino a `root = true`, i più vicini vincono, nello stesso file l'ultima
   sezione; glob `*` `**` `?` `[..]` `[!..]` `{a,b}` `{1..3}` tradotti in `Regex`
   (senza `/` valgono a ogni livello; maiuscole ignorate su Windows); `unset`
-  toglie una proprietà. Letti solo all'apertura: modificarli vale per i file
+  toglie una proprietà. `end_of_line` vale al salvataggio; `charset` solo per i file nuovi o di soli
+  caratteri ASCII: gli altri tengono la loro codifica. Letti solo all'apertura: modificarli vale per i file
   aperti dopo.
 - `SetCursor` (click) riduce la selezione a un solo range e aggancia la posizione al
   confine di grafema.
@@ -917,7 +945,7 @@ iced non permette.
   un altro alla fine. Il diff è tra base e **testo in memoria**; nell'attesa i segni vecchi
   seguono il testo con `Document::map_line`. ~10 ms su 100.000 righe, stato ~3 ms qui.
 - Si rilegge lo stato a ogni evento del watcher; la base quando arriva `FsEvent::Git`:
-  `HEAD`, `index`, `refs/{heads,remotes,tags}/**`, `packed-refs`, `MERGE_HEAD`... (mai i `.lock`: git scrive
+  `HEAD`, `index`, `refs/{heads,remotes,tags}/**`, `packed-refs`, `MERGE_HEAD`, `rebase-merge`... (mai i `.lock`: git scrive
   lì e poi rinomina). Se `.git` è fuori dalla radice (worktree, sottocartella) si osservano
   anche quelle cartelle, senza `objects`.
 - Gutter: barre (aggiunte, modificate) e triangolo (rimosse) sul bordo destro. Click →
@@ -940,10 +968,30 @@ iced non permette.
   solo ciò che è in staging (mai `add -A`: può servire solo per il messaggio). Se è già sul remoto
   lo dice; il push forzato resta al terminale. Si spegne se l'ultimo commit cambia (`check_amend`).
 - **Conteggi** (`Snapshot::away`): commit da mandare e da prendere rispetto al branch remoto seguito,
-  com'era all'ultimo fetch, al più 999. Il fetch si fa solo a mano (⟳, `git.fetch`).
+  com'era all'ultimo fetch, al più 999. Il fetch si fa a mano (⟳, `git.fetch`) o da solo.
+- **Fetch automatico** (`git/auto_fetch.rs`, `[git] fetch_every` in minuti): di default 0, cioè spento,
+  perché usa la rete e le credenziali. Uno all'apertura e poi a intervalli, se c'è un remoto;
+  `fetch_quietly` non apre mai finestre per la password e un errore va solo nel log.
 - **Stash**: "Metti tutto da parte" (icona accanto a "Modifiche", `git.stash`; file nuovi compresi, il
-  messaggio è quello del campo) e "Da parte: n" (`git.unstash`), un elenco nell'omnibar; Invio = `pop`
-  di quella voce, ritrovata per id e non per posto. Se non ci sta, git lo dice e la tiene.
+  messaggio è quello del campo) e "Da parte: n" (`git.unstash`), un elenco nell'omnibar; Invio su
+  una voce mostra cosa farne (riprenderla con `pop`, eliminarla dopo una conferma) e i suoi file:
+  ognuno apre il confronto, come quelli di un commit (`Compare::past`; i file nuovi stanno nel terzo
+  genitore dello stash). La voce è ritrovata per id e non per posto. Se non ci sta, git lo dice e la
+  tiene.
+- **Conflitti** (`git/conflicts.rs`, `core/src/conflict.rs`): solo nei file che git dice in conflitto
+  (i marcatori in un Markdown qualsiasi non contano). Click nella vista GIT = il file al primo
+  conflitto, non il confronto. Le due versioni sono colorate nell'editor e una barra sopra il
+  pannello attivo ha ↑/↓, "Tieni <nome>" (il nome scritto da git nei marcatori: con un rebase le parti
+  sono scambiate) e "Tieni entrambe": una `ReplaceRanges`, un undo, e si va al prossimo. Senza più
+  marcatori, "Segna come risolto" salva e mette in staging. Comandi senza tasti:
+  `git.next_conflict`, `git.keep_first`, `git.keep_second`, `git.keep_both`.
+- **Merge o rebase a metà** (`git/operation.rs`, `Snapshot::operation`; anche cherry-pick e revert): un
+  riquadro in cima alla vista GIT. "Continua" (`git.continue`) solo senza file in conflitto, con il
+  messaggio preparato da git (`GIT_EDITOR=true`); un rebase che si ferma al conflitto dopo non è un
+  errore (`Proceeded::Stopped`). "Interrompi" (`git.abort`) chiede conferma e fa `--abort`.
+- **Eliminare e rinominare un branch** (`git.delete_branch`, `git.rename_branch`): solo locali. Se git
+  rifiuta `branch -d` (commit non uniti) si chiede prima di forzare; la barra di stato dice
+  l'ultimo commit del branch eliminato, per poterlo riprendere.
 - **Blame** (`git/blame.rs`, `[editor] blame`): una pillola nella barra di stato per la riga del cursore
   (autore, quanto tempo fa, messaggio; il resto nel tooltip). Un `git blame HEAD` per documento attivo
   e commit, uno alla volta; le righe di adesso si riportano a quelle con le differenze da HEAD
@@ -1542,6 +1590,12 @@ iced non permette.
   documento** (`format::Waiting`): salvare un altro file non annulla il primo. Chiudendo (Salva del
   modale) non si formatta.
 
+### Occorrenze (`occurrences.rs`)
+- `[editor] occurrences` (di default sì): cursore fermo da 200 ms su una parola, senza selezione →
+  `textDocument/documentHighlight`; senza un server che lo offra, le parole uguali tra le righe
+  visibili. Spostandosi da un'occorrenza all'altra restano; una modifica le toglie. Colore
+  `ui.occurrence`.
+
 ### Riferimenti e rename
 - Shift+F12 (`references.rs`): `includeDeclaration`, risultati ordinati per file e
   riga nell'elenco di posizioni (file, riga, anteprima; i file non aperti letti una
@@ -1725,9 +1779,9 @@ Da fare quando serve (non sono stub nel codice):
   formattazione della selezione guarda solo il range primario; rename senza annullamento unico tra più file (un undo per file);
   l'elenco delle posizioni non scorre fino alla riga selezionata con ↑/↓; con molti
   riferimenti tutte le anteprime sono costruite subito. Del `.editorconfig` si usano
-  solo rientro, `trim_trailing_whitespace` e `insert_final_newline` (questi due solo
-  verso il server, non al salvataggio); `end_of_line`, `charset`,
-  `max_line_length` sono ignorati. La larghezza visiva della tabulazione resta 4
+  rientro, `trim_trailing_whitespace` e `insert_final_newline` (questi due solo
+  verso il server, non al salvataggio), `end_of_line` e `charset`;
+  `max_line_length` è ignorato. La larghezza visiva della tabulazione resta 4
   (`TAB_WIDTH`) anche con `tab_width` diverso.
 - Installazione dei server: niente download diretti (senza Node.js, rustup o .NET SDK si
   spiega solo cosa installare), niente aggiornamenti né disinstallazione, niente scadenza
@@ -1781,8 +1835,9 @@ Da fare quando serve (non sono stub nel codice):
 - Righe molto lunghe: ogni modifica ricalcola le colonne di tutta la riga (~15 ms su 10 MB);
   su/giù e Tab la copiano in una `String` (`visual_col`, 30–50 ms su 10 MB), la ricerca
   anche. Appena sotto i 10.000 char una riga colorata costa ancora ~12 ms per tasto.
-- Ricerca: niente occorrenze su più righe (servirebbe `regex-automata` con un cursore
-  sui chunk del rope), occorrenze vuote ignorate.
+- Ricerca: su più righe si copia tutto il testo a ogni ricerca; occorrenze vuote ignorate.
+- Blocchi compressi: si decidono dal rientro, quindi una stringa su più righe poco rientrata spezza il
+  blocco; non tornano al riavvio.
 - Ricerca nel progetto: nessuna esclusione di singoli file o righe prima di
   sostituire; i risultati non si aggiornano quando i file cambiano (solo alla
   prossima modifica della query); nessuna navigazione da tastiera nell'elenco
@@ -1801,13 +1856,14 @@ Da fare quando serve (non sono stub nel codice):
   Nel confronto non si scrive, non si seleziona e non si cerca; niente barra di scroll
   orizzontale (trackpad, Shift+rotella, ←/→). Un file con modifiche solo in staging non ha
   segni nel gutter. Niente filtri (`working-tree-encoding`, LFS).
-  Su Windows e Linux mai provato. Del cambio di branch: niente
-  eliminazione o rinomina di branch. Del commit: niente firma
+  Su Windows e Linux mai provato. Dei branch: si eliminano
+  e rinominano solo quelli locali. Di merge e rebase: si iniziano dal terminale (tranne con un pull),
+  niente `--skip`; un file eliminato da una parte non ha marcatori e si risolve a mano. Del commit: niente firma
   interattiva; credenziali solo senza domande (`GIT_TERMINAL_PROMPT=0`: una chiave SSH con
   passphrase senza agent o HTTPS senza credential manager falliscono con un errore); i
-  conteggi valgono all'ultimo fetch, che non parte da solo. Dello staging: non si tolgono singole
+  conteggi valgono all'ultimo fetch, che di default non parte da solo. Dello staging: non si tolgono singole
   righe (solo il file), e il popup del gutter non mostra ciò che è già in staging. Dello stash:
-  non si vede cosa contiene, non si elimina senza riprenderlo; `pop` rimette tutto come non in
+  `pop` rimette tutto come non in
   staging. Del blame: solo la riga del cursore (niente colonna con tutto il file), niente
   `.git-blame-ignore-revs`. Provati a mano solo su macOS.
 - Le selezioni che si toccano si uniscono: Ctrl+Shift+L su `a` in `aaaa` dà **una**
@@ -1823,7 +1879,7 @@ Da fare quando serve (non sono stub nel codice):
 - Anteprima del Markdown: niente HTML (resta testo), note a piè di pagina, ancore (`#titolo`
   non fa niente), immagini remote; non si seleziona né si copia; lo scroll va solo
   dall'editor all'anteprima.
-- HTML: scrivere `</` non completa il tag; gli script sono sempre JavaScript (anche `lang="ts"`) e
+- HTML: gli script sono sempre JavaScript (anche `lang="ts"`) e
   senza typescript-language-server; il titolo nella struttura si ferma alla prima entità o al primo
   tag. Niente Less, Vue, Svelte, XML, Dockerfile. Server provati solo su macOS (test ignorati
   `web_servers_find_mistakes`, con `KRUSTY_SERVERS`, e `angular_works_beside_the_other_servers`,

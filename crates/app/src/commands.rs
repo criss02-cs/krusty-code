@@ -17,6 +17,8 @@ pub enum Cmd {
     DeleteBranch,
     RenameBranch,
     ConflictNext,
+    GitContinue,
+    GitAbort,
     ConflictKeepFirst,
     ConflictKeepSecond,
     ConflictKeepBoth,
@@ -413,6 +415,18 @@ pub static COMMANDS: &[Info] = &[
         Cmd::ConflictKeepBoth,
         "git.keep_both",
         "Git: conflitto, tieni entrambe le versioni",
+        &[],
+    ),
+    app(
+        Cmd::GitContinue,
+        "git.continue",
+        "Git: continua il merge o il rebase",
+        &[],
+    ),
+    app(
+        Cmd::GitAbort,
+        "git.abort",
+        "Git: interrompi il merge o il rebase",
         &[],
     ),
     app(

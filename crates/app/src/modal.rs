@@ -50,6 +50,10 @@ pub enum Modal {
         name: String,
         details: String,
     },
+    /// "Go back to before the merge?"
+    ConfirmAbort {
+        operation: editor_git::Operation,
+    },
     /// "Delete these changes put aside?"
     ConfirmDropStash {
         stash: editor_git::Stash,
@@ -120,6 +124,7 @@ impl Modal {
             | Self::SwitchBlocked { .. }
             | Self::ForceDeleteBranch { .. }
             | Self::ConfirmDropStash { .. }
+            | Self::ConfirmAbort { .. }
             | Self::DiskConflict { .. }
             | Self::Restore { .. }
             | Self::ConfirmReplace { .. }
@@ -343,6 +348,21 @@ impl Modal {
                     space::horizontal(),
                     action("Annulla", Choice::Dismiss, Kind::Secondary),
                     action("Elimina comunque", Choice::Save, Kind::Danger),
+                ]
+                .spacing(2.0 * GRID)
+                .into(),
+            ),
+            Self::ConfirmAbort { operation } => (
+                "Torna a prima",
+                format!(
+                    "Interrompere il {}? I file tornano com'erano prima di iniziarlo e i \
+                     conflitti già risolti si perdono.",
+                    operation.name()
+                ),
+                row![
+                    space::horizontal(),
+                    action("Annulla", Choice::Dismiss, Kind::Secondary),
+                    action("Interrompi", Choice::Save, Kind::Danger),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),

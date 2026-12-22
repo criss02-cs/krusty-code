@@ -33,6 +33,9 @@ pub enum Op {
     Switch,
     /// Renamed or deleted.
     Branch,
+    /// A merge or a rebase stopped halfway.
+    Continue,
+    Abort,
 }
 
 impl Op {
@@ -44,6 +47,8 @@ impl Op {
             Op::Fetch => "Controllo…",
             Op::Stash | Op::Unstash | Op::DropStash => "Stash in corso…",
             Op::Branch => "Branch…",
+            Op::Continue => "Continuo…",
+            Op::Abort => "Interrompo…",
             Op::Switch => "Cambio…",
         }
     }
@@ -58,6 +63,8 @@ impl Op {
             Op::Unstash => "Modifiche non riprese",
             Op::DropStash => "Modifiche non eliminate",
             Op::Branch => "Branch non modificato",
+            Op::Continue => "Impossibile continuare",
+            Op::Abort => "Impossibile interrompere",
             Op::Switch => "Impossibile cambiare branch",
         }
     }
@@ -173,9 +180,11 @@ impl Git {
                 .color(color(theme.diagnostics.warning))
         });
         let more = row![amend, stashes].spacing(1.5 * GRID);
-        container(column![field, buttons, more, warning].spacing(2.0 * GRID))
-            .padding([2.0 * GRID, 0.5 * GRID])
-            .into()
+        container(
+            column![self.operation_box(theme), field, buttons, more, warning].spacing(2.0 * GRID),
+        )
+        .padding([2.0 * GRID, 0.5 * GRID])
+        .into()
     }
 
     /// The next commit replaces the last, or not any more. Its message is
@@ -266,7 +275,12 @@ impl App {
                 Op::Stash => editor_git::stash(root, if amend { "" } else { &message }, path)
                     .map(|()| "Modifiche messe da parte".to_owned()),
                 // Not without saying which.
-                Op::Unstash | Op::DropStash | Op::Switch | Op::Branch => Ok(String::new()),
+                Op::Unstash
+                | Op::DropStash
+                | Op::Switch
+                | Op::Branch
+                | Op::Continue
+                | Op::Abort => Ok(String::new()),
             },
             move |result| Msg::Done(op, result),
         )
@@ -427,9 +441,11 @@ impl App {
         match result {
             Some(Ok(mut words)) => {
                 let unsaved = self.unsaved_in_folder().len();
-                if op == Op::Commit {
-                    self.git.message.clear();
-                    self.git.amend = None;
+                if matches!(op, Op::Commit | Op::Continue) {
+                    if op == Op::Commit {
+                        self.git.message.clear();
+                        self.git.amend = None;
+                    }
                     if unsaved > 0 {
                         words.push_str(&format!(
                             " ({unsaved} file con modifiche non salvate: è entrato il testo sul disco)"

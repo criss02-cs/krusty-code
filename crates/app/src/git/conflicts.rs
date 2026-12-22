@@ -276,6 +276,40 @@ mod tests {
         assert_eq!(git(&dir.0, &["status", "--porcelain"]), "M  a.txt");
         ui.send(run(Cmd::ConflictNext));
         assert!(ui.app.notice.is_some());
+
+        // Nothing left in conflict: the merge can end, or go back.
+        ui.frame();
+        ui.shot("merge-continue");
+        ui.click_on("Continua");
+        ui.wait("fine", |app| {
+            app.notice.as_deref() == Some("Fine del merge")
+        });
+        git(&dir.0, &["rev-parse", "--verify", "-q", "HEAD^2"]);
+        ui.wait("niente in corso", |app| {
+            app.git
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.operation.is_none())
+        });
+
+        git(&dir.0, &["reset", "-q", "--hard", "HEAD^1"]);
+        assert!(!merge(&dir.0));
+        ui.send(Message::Fs(vec![editor_project::watcher::FsEvent::Git]));
+        ui.wait("in corso", |app| {
+            app.git
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.operation.is_some())
+        });
+        ui.click_on("Interrompi");
+        ui.key(
+            iced::keyboard::key::Named::Enter,
+            iced::keyboard::Modifiers::empty(),
+        );
+        ui.wait("interrotto", |app| {
+            app.notice.as_deref() == Some("Interrotto il merge")
+        });
+        assert_eq!(git(&dir.0, &["status", "--porcelain"]), "");
     }
 
     /// Whether it went well.
