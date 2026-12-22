@@ -1164,6 +1164,9 @@ mod tests {
         let dir = TempDir::new("git-switch");
         let a = dir.write("a.txt", "main\n");
         git(&dir, &["init", "-q", "-b", "main"]);
+        // The app runs git with the configuration of the user: on Windows it
+        // often writes CRLF.
+        git(&dir, &["config", "core.autocrlf", "false"]);
         git(&dir, &["add", "-A"]);
         git(&dir, &["commit", "-q", "-m", "x"]);
         git(&dir, &["checkout", "-q", "-b", "altro"]);

@@ -443,7 +443,8 @@ mod tests {
     fn typing_and_shortcuts() {
         let text = |s: &str| Some(Action::Edit(Command::InsertText(s.into())));
         assert_eq!(edit(&ch("a"), NONE, Some("a")), text("a"));
-        assert_eq!(edit(&ch("a"), Modifiers::CTRL, Some("\u{1}")), None);
+        // No shortcut has it: its control character is not text.
+        assert_eq!(edit(&ch("u"), Modifiers::CTRL, Some("\u{15}")), None);
         // AltGr on Windows = Ctrl+Alt: still text.
         let altgr = Modifiers::CTRL | Modifiers::ALT;
         assert_eq!(edit(&ch("["), altgr, Some("[")), text("["));

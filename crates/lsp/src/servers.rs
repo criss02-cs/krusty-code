@@ -291,7 +291,14 @@ pub fn find_program(command: &str, search: Option<&str>) -> Option<PathBuf> {
     let dirs = search.map_or_else(|| std::env::var_os("PATH"), |p| Some(p.into()))?;
     for dir in std::env::split_paths(&dirs) {
         let candidate = dir.join(command);
-        if !cfg!(windows) && candidate.is_file() {
+        // On Windows only a name that already ends like a program (`x.exe`):
+        // next to the `.cmd` of npm there is a script for Unix without it.
+        let whole = !cfg!(windows)
+            || candidate.extension().is_some_and(|e| {
+                let mut exts = exts.iter().filter_map(|x| x.strip_prefix('.'));
+                exts.any(|x| e.eq_ignore_ascii_case(x))
+            });
+        if whole && candidate.is_file() {
             return Some(candidate);
         }
         for ext in &exts {

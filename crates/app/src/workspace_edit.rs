@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use editor_core::DocId;
+use editor_core::{DocId, Workspace};
 use editor_lsp::lsp_types::{
     AnnotatedTextEdit, DocumentChangeOperation, DocumentChanges, OneOf, TextEdit, Uri,
     WorkspaceEdit,
@@ -158,9 +158,12 @@ impl App {
     }
 }
 
-/// Whether `edit` changes the file at `path`, and no other.
-pub(crate) fn only_changes(edit: &WorkspaceEdit, path: &Path) -> bool {
-    file_edits(edit.clone()).is_ok_and(|files| files.iter().all(|f| f.path == path))
+/// Whether `edit` changes the document `doc`, and no other file. Found by
+/// path in the workspace: the server may spell it in another way (on Windows
+/// the drive letter, or a `\\?\` prefix).
+pub(crate) fn only_changes(edit: &WorkspaceEdit, ws: &Workspace, doc: DocId) -> bool {
+    file_edits(edit.clone())
+        .is_ok_and(|files| files.iter().all(|f| ws.find_path(&f.path) == Some(doc)))
 }
 
 /// The edits per file, in the server's order; resource operations (create,

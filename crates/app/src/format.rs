@@ -388,7 +388,7 @@ impl App {
         if doc.revision() != pending.revision {
             return Ok(());
         }
-        if !doc.buffer().path().is_some_and(|p| only_changes(&edit, p)) {
+        if !only_changes(&edit, &self.ws, pending.doc) {
             return Err("il server vuole cambiare altri file".into());
         }
         let encoding = self.lsp.manager().and_then(|m| m.server_of(pending.doc));
