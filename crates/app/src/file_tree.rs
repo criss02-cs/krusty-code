@@ -477,6 +477,7 @@ impl App {
                 sidebar.editing = None;
                 sidebar.focused = false;
                 if mode == Mode::Search {
+                    sidebar.focused = true;
                     return operation::focus(crate::project_search::QUERY_ID);
                 }
                 Task::none()

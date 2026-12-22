@@ -85,6 +85,8 @@ pub enum Cmd {
     ToggleInlayHints,
     ShowExplorer,
     ProjectSearch,
+    NextResult,
+    PrevResult,
     ShowChanges,
     SplitRight,
     SplitDown,
@@ -398,6 +400,18 @@ pub static COMMANDS: &[Info] = &[
         "search.project",
         "Cerca nel progetto",
         &["mod+shift+f"],
+    ),
+    app(
+        Cmd::NextResult,
+        "search.next_result",
+        "Cerca nel progetto: risultato successivo",
+        &["f4"],
+    ),
+    app(
+        Cmd::PrevResult,
+        "search.previous_result",
+        "Cerca nel progetto: risultato precedente",
+        &["shift+f4"],
     ),
     app(
         Cmd::ShowChanges,

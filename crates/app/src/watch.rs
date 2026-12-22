@@ -186,6 +186,10 @@ impl App {
                 .filter_map(|id| self.ws.get(id)?.buffer().path().map(Path::to_path_buf))
                 .collect();
         }
+        // Not for what happens only in `.git`.
+        if rescan || !check.is_empty() {
+            self.project_search.files_changed();
+        }
         self.check_docs(&check);
         if let Some(manager) = self.lsp.manager() {
             manager.did_change_watched_files(&lsp);

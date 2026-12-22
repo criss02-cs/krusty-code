@@ -404,7 +404,12 @@ impl App {
             | Message::Welcome(_)
             | Message::CloseWindow => true,
             Message::Tree(msg) => !matches!(msg, file_tree::Msg::Scrolled { .. }),
-            Message::ProjectSearch(msg) => !matches!(msg, project_search::Msg::Results(..)),
+            Message::ProjectSearch(msg) => !matches!(
+                msg,
+                project_search::Msg::Results(..)
+                    | project_search::Msg::Refresh(_)
+                    | project_search::Msg::Scrolled { .. }
+            ),
             Message::Term(msg) => match msg {
                 terminal::Msg::Event(event) => !matches!(
                     event,
@@ -758,6 +763,7 @@ impl App {
             if changes.is_empty() {
                 continue;
             }
+            self.project_search.files_changed();
             // A syntax of another language is replaced by `sync_syntax`.
             if let Some(entry) = self.syntaxes.get_mut(&id)
                 && let Some(syntax) = &mut entry.syntax
@@ -777,7 +783,8 @@ impl App {
         let lsp = self.sync_lsp();
         let (syntax, git) = (self.sync_syntax(), self.sync_git());
         let hints = Task::batch([self.sync_inlay_hints(), self.sync_semantic()]);
-        Task::batch([lsp, syntax, git, hints, self.sync_outline()])
+        let (outline, search) = (self.sync_outline(), self.sync_project_search());
+        Task::batch([lsp, syntax, git, hints, outline, search])
     }
 
     fn sync_syntax(&mut self) -> Task<Message> {
@@ -884,6 +891,7 @@ impl App {
             // Ctrl+Z is the editor's, but with the tree it undoes a deletion.
             Resolved::None
                 if self.sidebar.focused
+                    && self.sidebar.mode == file_tree::Mode::Files
                     && self.keymap.editor_command(&chord) == Some(Cmd::Undo) =>
             {
                 Some(Global::Run(Cmd::Undo))
@@ -942,7 +950,9 @@ impl App {
                 Global::Run(Cmd::Undo) => Some(file_tree::TreeKey::Undo),
                 _ => None,
             };
-            if let Some(task) = tree_key.and_then(|k| self.tree_key(k)) {
+            if let Some(task) =
+                tree_key.and_then(|k| self.tree_key(k).or_else(|| self.results_key(k)))
+            {
                 return task;
             }
         }
@@ -1078,6 +1088,7 @@ impl App {
             }
             Cmd::ToggleSidebar => self.toggle_sidebar(),
             Cmd::ProjectSearch => self.open_project_search(),
+            Cmd::NextResult | Cmd::PrevResult => self.step_result(cmd == Cmd::NextResult),
             Cmd::ShowChanges => {
                 self.sidebar.visible = true;
                 self.tree_message(file_tree::Msg::Mode(file_tree::Mode::Git))

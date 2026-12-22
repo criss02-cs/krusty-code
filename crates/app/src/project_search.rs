@@ -3,12 +3,14 @@
 //! arrivano a gruppi mentre procede; una nuova query annulla la precedente.
 //! Sostituisci tutto: anteprima nell'elenco, conferma, poi una transazione per
 //! file (i file non aperti si aprono in background e restano da salvare).
+//! I risultati seguono i file: dopo una modifica si cerca di nuovo e l'elenco
+//! cambia solo alla fine. Quelli esclusi (×, Canc) non si sostituiscono.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use editor_core::ropey::Rope;
 use editor_core::search::{SearchQuery, Searcher};
@@ -19,16 +21,22 @@ use iced::futures::channel::mpsc::unbounded;
 use iced::task::Handle;
 use iced::widget::text::Span;
 use iced::widget::{
-    Column, Id, column, container, operation, rich_text, row, scrollable, text, tooltip,
+    Column, Id, column, container, operation, rich_text, row, scrollable, space, text, tooltip,
 };
 use iced::{Alignment, Element, Font, Length, Padding, Task};
 
+use crate::file_tree::TreeKey;
 use crate::modal::Modal;
 use crate::theme::{AppTheme, color};
 use crate::ui::{self, GRID, Icon, Kind, RowState};
 use crate::{App, Message, background, widget};
 
 pub const QUERY_ID: Id = Id::new("project-search");
+const LIST_ID: Id = Id::new("project-search-list");
+/// No widget has it: the keyboard is on the list.
+const KEYBOARD_ID: Id = Id::new("project-search-keyboard");
+/// After the last change of a file, before searching again.
+const DELAY: Duration = Duration::from_millis(500);
 /// Lines shown at most (the search itself stops at `MAX_MATCHES`).
 const MAX_ROWS: usize = 1000;
 
@@ -56,7 +64,45 @@ pub enum Msg {
         to: usize,
     },
     ToggleFile(PathBuf),
+    /// Leaves out a line, or a whole file.
+    Dismiss(PathBuf, Option<usize>),
+    /// The excluded ones come back.
+    Restore,
     ReplaceAll,
+    /// The files were still after this change, `DELAY` ago.
+    Refresh(u64),
+    Scrolled {
+        offset: f32,
+        height: f32,
+    },
+}
+
+/// What was left out of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Excluded {
+    All,
+    /// Lines, with their text: they are recognized when they move.
+    Lines(Vec<(usize, String)>),
+}
+
+impl Excluded {
+    fn apply(&mut self, file: &mut FileMatches) {
+        match self {
+            Self::All => file.lines.clear(),
+            Self::Lines(lines) => {
+                for (at, text) in lines {
+                    let same = file
+                        .lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, l)| l.text == *text);
+                    if let Some((i, _)) = same.min_by_key(|(_, l)| l.line.abs_diff(*at)) {
+                        *at = file.lines.remove(i).line;
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,7 +119,18 @@ pub struct ProjectSearch {
     include: String,
     exclude: String,
     results: Vec<FileMatches>,
+    /// The results of a search made again, until it ends.
+    incoming: Option<Vec<FileMatches>>,
+    excluded: HashMap<PathBuf, Excluded>,
     collapsed: HashSet<PathBuf>,
+    /// The row of the keyboard: a file or one of its lines.
+    selected: Option<(PathBuf, Option<usize>)>,
+    /// Offset and height of the list.
+    scroll: (f32, f32),
+    /// Counts the changes of the files, and the last one searched.
+    changes: (u64, u64),
+    /// Waiting for `DELAY`.
+    waiting: bool,
     state: State,
     generation: u64,
     cancel: Option<(Arc<AtomicBool>, Handle)>,
@@ -87,7 +144,13 @@ impl Default for ProjectSearch {
             include: String::new(),
             exclude: String::new(),
             results: Vec::new(),
+            incoming: None,
+            excluded: HashMap::new(),
             collapsed: HashSet::new(),
+            selected: None,
+            scroll: (0.0, 0.0),
+            changes: (0, 0),
+            waiting: false,
             state: State::Idle,
             generation: 0,
             cancel: None,
@@ -103,16 +166,77 @@ impl ProjectSearch {
         }
     }
 
-    /// Starts the search again (the previous one is cancelled).
-    fn start(&mut self, root: &Path, open: HashMap<PathBuf, Rope>) -> Task<Message> {
+    /// The files may have other matches now.
+    pub fn files_changed(&mut self) {
+        self.changes.0 += 1;
+    }
+
+    /// The rows shown: a file, or one of its lines (indices in `results`).
+    fn rows(&self) -> impl Iterator<Item = (&FileMatches, Option<&LineMatch>)> {
+        let rows = self.results.iter().flat_map(|file| {
+            let open = !self.collapsed.contains(&file.path);
+            let lines = file.lines.iter().filter(move |_| open);
+            std::iter::once((file, None)).chain(lines.map(move |l| (file, Some(l))))
+        });
+        rows.take(MAX_ROWS)
+    }
+
+    fn row_ids(&self) -> Vec<(PathBuf, Option<usize>)> {
+        self.rows()
+            .map(|(f, l)| (f.path.clone(), l.map(|l| l.line)))
+            .collect()
+    }
+
+    /// Scrolls so that the selected row is visible.
+    fn scroll_to_selected(&self) -> Task<Message> {
+        let Some(selected) = &self.selected else {
+            return Task::none();
+        };
+        let Some(i) = self.row_ids().iter().position(|r| r == selected) else {
+            return Task::none();
+        };
+        let y = i as f32 * ui::ROW;
+        let (offset, height) = self.scroll;
+        let target = if y < offset {
+            y
+        } else if y + ui::ROW > offset + height && height > 0.0 {
+            y + ui::ROW - height
+        } else {
+            return Task::none();
+        };
+        let y = Some(target);
+        operation::scroll_to(LIST_ID, operation::AbsoluteOffset { x: None, y })
+    }
+
+    /// Removes the excluded lines of the results.
+    fn exclude(&mut self) {
+        for file in &mut self.results {
+            if let Some(excluded) = self.excluded.get_mut(&file.path) {
+                excluded.apply(file);
+            }
+        }
+        self.results.retain(|f| !f.lines.is_empty());
+    }
+
+    /// Another search (the previous one is cancelled); `again`: the same one,
+    /// whose results stay until it ends.
+    fn start(&mut self, root: &Path, open: HashMap<PathBuf, Rope>, again: bool) -> Task<Message> {
         self.stop();
         self.generation += 1;
-        self.results.clear();
+        self.changes.1 = self.changes.0;
+        self.incoming = again.then(Vec::new);
+        if !again {
+            self.results.clear();
+            self.excluded.clear();
+            self.selected = None;
+        }
         if self.query.text.is_empty() {
             self.state = State::Idle;
             return Task::none();
         }
-        self.state = State::Running;
+        if !again {
+            self.state = State::Running;
+        }
         let query = Query {
             search: self.query.clone(),
             include: self.include.clone(),
@@ -227,7 +351,18 @@ impl ProjectSearch {
                 Msg::Include
             ),
             input("File da escludere", &self.exclude, Msg::Exclude),
-            text(self.status()).size(ui::SMALL).color(muted),
+            row![
+                text(self.status())
+                    .size(ui::SMALL)
+                    .color(muted)
+                    .width(Length::Fill),
+                (!self.excluded.is_empty()).then(|| {
+                    let back = ui::action("Mostra gli esclusi", Kind::Secondary, theme)
+                        .padding([0.5 * GRID, 2.0 * GRID]);
+                    back.on_press(Msg::Restore)
+                }),
+            ]
+            .align_y(Alignment::Center),
         ]
         .spacing(1.5 * GRID)
         .padding(Padding::from([0.0, 2.5 * GRID]).bottom(1.5 * GRID));
@@ -237,87 +372,93 @@ impl ProjectSearch {
         let searcher = (!self.replace.is_empty())
             .then(|| Searcher::new(self.query.clone()).ok())
             .flatten();
+        let state_of = |path: &Path, line: Option<usize>| match &self.selected {
+            Some((p, l)) if p == path && *l == line => RowState::Active,
+            _ => RowState::Normal,
+        };
+        let exclude = |path: &Path, line| {
+            let button = ui::small_icon_button(Icon::Close, false, theme)
+                .on_press(Msg::Dismiss(path.to_path_buf(), line));
+            ui::tip(button, "Escludi", tooltip::Position::Bottom, theme)
+        };
         let mut list = Column::new();
-        let mut rows = 0;
-        for file in &self.results {
-            if rows >= MAX_ROWS {
-                list = list.push(
-                    container(ui::small("Altri risultati non mostrati").color(muted))
-                        .padding([GRID, 2.0 * GRID]),
-                );
-                break;
-            }
-            let collapsed = self.collapsed.contains(&file.path);
-            let rel = file.path.strip_prefix(root).unwrap_or(&file.path);
-            let name = rel
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            let dir = rel
-                .parent()
-                .map(|d| d.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
-            let chevron = if collapsed {
-                Icon::ChevronRight
-            } else {
-                Icon::ChevronDown
-            };
-            let names = row![
-                ui::label(name).color(color(ui.foreground)),
-                ui::small(dir).color(muted)
-            ]
-            .spacing(1.5 * GRID)
-            .align_y(Alignment::Center);
-            let header = row![
-                ui::icon(chevron, 12.0, muted),
-                ui::file_mark(&file.path, theme),
-                container(names).width(Length::Fill).clip(true),
-                ui::small(file.count().to_string()).color(muted),
-            ]
-            .spacing(1.5 * GRID)
-            .align_y(Alignment::Center);
-            list = list.push(
-                ui::list_row(header, RowState::Normal, theme)
-                    .on_press(Msg::ToggleFile(file.path.clone())),
-            );
-            rows += 1;
-            if collapsed {
-                continue;
-            }
-            for line in &file.lines {
-                if rows >= MAX_ROWS {
-                    break;
-                }
-                rows += 1;
-                let spans = preview(line, searcher.as_ref(), &self.replace, accent, removed);
-                let (from, to) = line.ranges.first().copied().unwrap_or((0, 0));
-                let content = row![
-                    ui::small((line.line + 1).to_string())
-                        .font(ui::MONO)
-                        .color(muted)
-                        .width(9.0 * GRID)
-                        .align_x(Alignment::End),
-                    ui::clipped(
-                        rich_text(spans)
-                            .size(ui::SMALL)
-                            .font(ui::MONO)
-                            .wrapping(text::Wrapping::None)
-                    ),
+        for (file, line) in self.rows() {
+            let Some(line) = line else {
+                let rel = file.path.strip_prefix(root).unwrap_or(&file.path);
+                let name = rel
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let dir = rel
+                    .parent()
+                    .map(|d| d.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let chevron = if self.collapsed.contains(&file.path) {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronDown
+                };
+                let names = row![
+                    ui::elided(name, ui::TEXT, Some(color(ui.foreground))),
+                    ui::elided(dir, ui::SMALL, Some(muted))
                 ]
-                .spacing(2.0 * GRID)
+                .spacing(1.5 * GRID)
                 .align_y(Alignment::Center);
-                list = list.push(ui::list_row(content, RowState::Normal, theme).on_press(
-                    Msg::Open {
-                        path: file.path.clone(),
-                        line: line.line,
-                        from,
-                        to,
-                    },
-                ));
-            }
+                let header = row![
+                    ui::icon(chevron, 12.0, muted),
+                    ui::file_mark(&file.path, theme),
+                    container(names).width(Length::Fill),
+                ]
+                .spacing(1.5 * GRID)
+                .align_y(Alignment::Center);
+                let count = ui::small(file.count().to_string()).color(muted);
+                let header = ui::row_tools(header, exclude(&file.path, None), count);
+                list = list.push(
+                    ui::list_row(header, state_of(&file.path, None), theme)
+                        .on_press(Msg::ToggleFile(file.path.clone())),
+                );
+                continue;
+            };
+            let spans = preview(line, searcher.as_ref(), &self.replace, accent, removed);
+            let (from, to) = line.ranges.first().copied().unwrap_or((0, 0));
+            let content = row![
+                ui::small((line.line + 1).to_string())
+                    .font(ui::MONO)
+                    .color(muted)
+                    .width(9.0 * GRID)
+                    .align_x(Alignment::End),
+                ui::clipped(
+                    rich_text(spans)
+                        .size(ui::SMALL)
+                        .font(ui::MONO)
+                        .wrapping(text::Wrapping::None)
+                ),
+            ]
+            .spacing(2.0 * GRID)
+            .align_y(Alignment::Center);
+            let tool = exclude(&file.path, Some(line.line));
+            let content = ui::row_tools(content, tool, space().width(0));
+            let state = state_of(&file.path, Some(line.line));
+            list = list.push(ui::list_row(content, state, theme).on_press(Msg::Open {
+                path: file.path.clone(),
+                line: line.line,
+                from,
+                to,
+            }));
+        }
+        if self.rows().count() == MAX_ROWS {
+            list = list.push(
+                container(ui::small("Altri risultati non mostrati").color(muted))
+                    .padding([GRID, 2.0 * GRID]),
+            );
         }
         let list = scrollable(container(list).padding([0.0, 1.5 * GRID]))
+            .id(LIST_ID)
             .direction(ui::list_bar())
             .style(ui::scroll_style(ui))
+            .on_scroll(|v| Msg::Scrolled {
+                offset: v.absolute_offset().y,
+                height: v.bounds().height,
+            })
             .height(Length::Fill);
         column![form, list].into()
     }
@@ -402,18 +543,127 @@ impl App {
             .collect()
     }
 
-    fn restart_project_search(&mut self) -> Task<Message> {
+    fn restart_project_search(&mut self, again: bool) -> Task<Message> {
         let Some(root) = self.ws.root().map(Path::to_path_buf) else {
             return Task::none();
         };
         let open = self.open_texts();
-        self.project_search.start(&root, open)
+        self.project_search.start(&root, open, again)
+    }
+
+    /// After every message: searches again when the files have been still for
+    /// a while, if the results are on screen.
+    pub(crate) fn sync_project_search(&mut self) -> Task<Message> {
+        let shown = self.sidebar.visible && self.sidebar.mode == crate::file_tree::Mode::Search;
+        let s = &mut self.project_search;
+        let (now, searched) = s.changes;
+        let idle = !s.waiting && s.cancel.is_none() && matches!(s.state, State::Done(_));
+        if !shown || now == searched || !idle {
+            return Task::none();
+        }
+        let Some(manager) = self.lsp.manager() else {
+            return Task::none();
+        };
+        s.waiting = true;
+        Task::perform(manager.sleep(DELAY), move |()| {
+            Message::ProjectSearch(Msg::Refresh(now))
+        })
+    }
+
+    /// F4, Shift+F4: the next (previous) line of the results, from the
+    /// selected one.
+    pub(crate) fn step_result(&mut self, forward: bool) -> Task<Message> {
+        let s = &mut self.project_search;
+        let lines = || s.rows().filter_map(|(f, l)| Some((f, l?)));
+        let key = |(f, l): &(&FileMatches, &LineMatch)| (f.path.clone(), Some(l.line));
+        let found = match &s.selected {
+            None if forward => lines().next(),
+            None => lines().last(),
+            // By place: the selected one may be gone.
+            Some(at) if forward => lines().find(|l| key(l) > *at).or_else(|| lines().next()),
+            Some(at) => {
+                let before = lines().take_while(|l| key(l) < *at).last();
+                before.or_else(|| lines().last())
+            }
+        };
+        let Some((file, line)) = found else {
+            if s.query.text.is_empty() {
+                return self.open_project_search();
+            }
+            self.notice = Some("Ricerca nel progetto: nessun risultato".to_owned());
+            return Task::none();
+        };
+        let (from, to) = line.ranges.first().copied().unwrap_or((0, 0));
+        let (path, line) = (file.path.clone(), line.line);
+        self.open_match(&path, line, from, to)
+    }
+
+    /// A key while the "Search" view has the keyboard. From its fields only
+    /// the ones they do not use arrive.
+    pub(crate) fn results_key(&mut self, key: TreeKey) -> Option<Task<Message>> {
+        let sidebar = &self.sidebar;
+        if !sidebar.visible || sidebar.mode != crate::file_tree::Mode::Search || !sidebar.focused {
+            return None;
+        }
+        let s = &mut self.project_search;
+        let rows = s.row_ids();
+        let at = s.selected.as_ref();
+        let at = at.and_then(|at| rows.iter().position(|r| r == at));
+        let selected = at.map(|i| rows[i].clone());
+        Some(match (key, selected) {
+            (TreeKey::Step { down: false }, _) if at.is_none_or(|i| i == 0) => {
+                s.selected = None;
+                operation::focus(QUERY_ID)
+            }
+            (TreeKey::Step { down }, _) => {
+                let next = match at {
+                    Some(i) if down => (i + 1).min(rows.len().saturating_sub(1)),
+                    Some(i) => i - 1,
+                    None => 0,
+                };
+                s.selected = rows.into_iter().nth(next);
+                if s.selected.is_none() {
+                    return Some(Task::none());
+                }
+                Task::batch([operation::focus(KEYBOARD_ID), s.scroll_to_selected()])
+            }
+            // The first result, from the fields.
+            (TreeKey::Enter, None) => self.step_result(true),
+            (TreeKey::Enter, Some((path, None))) => {
+                self.project_search_message(Msg::ToggleFile(path))
+            }
+            (TreeKey::Enter, Some((path, Some(line)))) => {
+                let file = s.results.iter().find(|f| f.path == path);
+                let found = file.and_then(|f| f.lines.iter().find(|l| l.line == line));
+                let range = found.and_then(|l| l.ranges.first().copied());
+                let (from, to) = range.unwrap_or((0, 0));
+                self.open_match(&path, line, from, to)
+            }
+            (TreeKey::Side { right }, Some((path, line))) => {
+                if right {
+                    s.collapsed.remove(&path);
+                } else if line.is_some() {
+                    s.selected = Some((path, None));
+                } else {
+                    s.collapsed.insert(path);
+                }
+                s.scroll_to_selected()
+            }
+            (TreeKey::Delete, Some((path, line))) => {
+                self.project_search_message(Msg::Dismiss(path, line))
+            }
+            (TreeKey::Escape, _) => {
+                self.sidebar.focused = false;
+                operation::focus(widget::EDITOR_ID)
+            }
+            _ => return None,
+        })
     }
 
     /// Ctrl+Shift+F: the "Search" view, with the selected text (one line).
     pub(crate) fn open_project_search(&mut self) -> Task<Message> {
         self.sidebar.visible = true;
-        self.sidebar.focused = false;
+        self.sidebar.focused = true;
         self.sidebar.mode = crate::file_tree::Mode::Search;
         let doc = self.doc();
         let primary = self.primary();
@@ -424,7 +674,7 @@ impl App {
             && selected != self.project_search.query.text
         {
             self.project_search.query.text = selected;
-            task = self.restart_project_search();
+            task = self.restart_project_search(false);
         }
         Task::batch([
             task,
@@ -435,6 +685,12 @@ impl App {
 
     pub(crate) fn project_search_message(&mut self, msg: Msg) -> Task<Message> {
         let s = &mut self.project_search;
+        // A field or the list was used: the keyboard is here.
+        let quiet = matches!(
+            msg,
+            Msg::Results(..) | Msg::Refresh(_) | Msg::Scrolled { .. } | Msg::Open { .. }
+        );
+        self.sidebar.focused |= !quiet;
         match msg {
             Msg::Query(q) => s.query.text = q,
             Msg::Include(g) => s.include = g,
@@ -452,10 +708,14 @@ impl App {
                 }
                 for item in items {
                     match item {
-                        Item::File(f) => s.results.push(f),
+                        Item::File(f) => s.incoming.as_mut().unwrap_or(&mut s.results).push(f),
                         Item::Done(Ok(outcome)) => {
                             s.state = State::Done(outcome);
                             s.cancel = None;
+                            if let Some(new) = s.incoming.take() {
+                                s.results = new;
+                                s.exclude();
+                            }
                         }
                         Item::Done(Err(e)) => {
                             s.state = State::Error(e);
@@ -471,6 +731,54 @@ impl App {
                 if !s.collapsed.remove(&path) {
                     s.collapsed.insert(path);
                 }
+                return Task::none();
+            }
+            Msg::Dismiss(path, line) => {
+                let rows = s.row_ids();
+                let at = rows.iter().position(|r| *r == (path.clone(), line));
+                let file = s.results.iter().find(|f| f.path == path);
+                let found = file.and_then(|f| f.lines.iter().find(|l| Some(l.line) == line));
+                match (found, line) {
+                    (Some(l), _) => {
+                        let left_out = (l.line, l.text.clone());
+                        let lines = Excluded::Lines(Vec::new());
+                        let lines = s.excluded.entry(path.clone()).or_insert(lines);
+                        if let Excluded::Lines(lines) = lines {
+                            lines.push(left_out);
+                        }
+                    }
+                    (None, None) => {
+                        s.excluded.insert(path.clone(), Excluded::All);
+                    }
+                    (None, Some(_)) => return Task::none(),
+                }
+                for file in s.results.iter_mut().filter(|f| f.path == path) {
+                    file.lines
+                        .retain(|l| line.is_some_and(|line| l.line != line));
+                }
+                s.results.retain(|f| !f.lines.is_empty());
+                // The one that takes its place, if it had the keyboard.
+                if s.selected == Some((path, line)) {
+                    let rows = s.row_ids();
+                    let next = at.unwrap_or(0).min(rows.len().saturating_sub(1));
+                    s.selected = rows.into_iter().nth(next);
+                }
+                return Task::batch([operation::focus(KEYBOARD_ID), s.scroll_to_selected()]);
+            }
+            Msg::Restore => {
+                s.excluded.clear();
+                return self.restart_project_search(true);
+            }
+            Msg::Refresh(change) => {
+                s.waiting = false;
+                // Changed again meanwhile: `sync_project_search` waits more.
+                if s.changes.0 != change {
+                    return Task::none();
+                }
+                return self.restart_project_search(true);
+            }
+            Msg::Scrolled { offset, height } => {
+                s.scroll = (offset, height);
                 return Task::none();
             }
             Msg::Open {
@@ -491,10 +799,10 @@ impl App {
                 return Task::none();
             }
         }
-        self.restart_project_search()
+        self.restart_project_search(false)
     }
 
-    /// A result was clicked: the file, the match selected and centered.
+    /// A result was chosen: the file, the match selected and centered.
     fn open_match(&mut self, path: &Path, line: usize, from: usize, to: usize) -> Task<Message> {
         let place = self.place();
         let id = match self.ws.open(path) {
@@ -509,6 +817,9 @@ impl App {
         };
         self.ws.activate(id);
         self.nav.push(place);
+        self.sidebar.focused = false;
+        self.project_search.selected = Some((path.to_path_buf(), Some(line)));
+        let scroll = self.project_search.scroll_to_selected();
         let rope = self.doc().rope();
         let line = line.min(rope.len_lines().saturating_sub(1));
         let start = rope.line_to_char(line);
@@ -516,7 +827,7 @@ impl App {
         let range = Range::new(start + from.min(len), start + to.min(len));
         self.execute(Command::SetSelection(Selection::single(range)));
         self.center += 1;
-        operation::focus(widget::EDITOR_ID)
+        Task::batch([scroll, operation::focus(widget::EDITOR_ID)])
     }
 
     /// The replace was confirmed: every file of the results, one
@@ -527,9 +838,14 @@ impl App {
             return Task::none();
         };
         let replacement = s.replace.clone();
-        let paths: Vec<PathBuf> = s.results.iter().map(|f| f.path.clone()).collect();
+        // Where something is excluded, only the lines still shown.
+        let found = s.results.iter().map(|f| {
+            let some = s.excluded.contains_key(&f.path);
+            (f.path.clone(), some.then(|| f.lines.clone()))
+        });
+        let found: Vec<_> = found.collect();
         let (mut count, mut files, mut errors) = (0, 0, Vec::new());
-        for path in paths {
+        for (path, only) in found {
             let id = match self.ws.open_background(&path) {
                 Ok(id) => id,
                 Err(e) => {
@@ -540,7 +856,17 @@ impl App {
             let Some(doc) = self.ws.get_mut(id) else {
                 continue;
             };
-            let edits = searcher.replace_all_edits(doc.rope(), &replacement);
+            let mut edits = searcher.replace_all_edits(doc.rope(), &replacement);
+            if let Some(only) = only {
+                let rope = doc.rope();
+                edits.retain(|(from, ..)| {
+                    let at = rope.char_to_line(*from);
+                    let text = editor_core::grapheme::line_text(rope, at);
+                    // The preview of a very long line is cut.
+                    only.iter()
+                        .any(|l| l.line == at && text.starts_with(l.text.as_str()))
+                });
+            }
             if edits.is_empty() {
                 continue;
             }
@@ -560,7 +886,7 @@ impl App {
             title: "Sostituisci nei file".to_owned(),
             details,
         });
-        self.restart_project_search()
+        self.restart_project_search(true)
     }
 }
 
@@ -580,6 +906,95 @@ mod tests {
             .iter()
             .map(|s| s.text.as_ref())
             .collect()
+    }
+
+    #[test]
+    fn results_are_walked_excluded_and_follow_the_files() {
+        use editor_core::Workspace;
+        use editor_project::watcher::FsEvent;
+        use iced::keyboard::{Modifiers, key::Named};
+
+        use crate::modal::Choice;
+        use crate::ui_test::{MOD, TempDir, Ui};
+        const NONE: Modifiers = Modifiers::empty();
+        let dir = TempDir::new("cerca");
+        let a = dir.write("a.txt", "uno foo\ndue\ntre foo\n");
+        let b = dir.write("b.txt", "foo\nfoo\n");
+        let mut ws = Workspace::new(&dir.0);
+        ws.open(dir.write("z.txt", "niente\n")).unwrap();
+        let mut ui = Ui::new(ws);
+        let done = |app: &App| {
+            let s = &app.project_search;
+            matches!(s.state, State::Done(_)) && s.cancel.is_none() && s.changes.0 == s.changes.1
+        };
+        let total = |ui: &Ui| ui.app.project_search.total();
+        let line = |ui: &Ui| {
+            let doc = ui.app.doc();
+            let head = doc.selection(ui.app.ws.pane()).primary().from();
+            (doc.buffer().display_name(), doc.rope().char_to_line(head))
+        };
+        let at = |name: &str, line| (name.to_owned(), line);
+        ui.chord("f", MOD | Modifiers::SHIFT);
+        ui.type_text("foo");
+        ui.wait("ricerca", done);
+        assert_eq!(total(&ui), 4);
+
+        // From the field to the list, and Enter.
+        for _ in 0..3 {
+            ui.key(Named::ArrowDown, NONE);
+        }
+        ui.key(Named::Enter, NONE);
+        assert_eq!(line(&ui), at("a.txt", 2));
+        // F4 goes on, across the files and around.
+        for want in [at("b.txt", 0), at("b.txt", 1), at("a.txt", 0)] {
+            ui.key(Named::F4, NONE);
+            assert_eq!(line(&ui), want);
+        }
+        ui.key(Named::F4, Modifiers::SHIFT);
+        assert_eq!(line(&ui), at("b.txt", 1));
+        // Nothing typed in the documents so far.
+        assert!(
+            ui.app
+                .ws
+                .ids()
+                .all(|id| !ui.app.ws.get(id).unwrap().is_modified())
+        );
+
+        // The second line of a.txt is left out, also when it moves.
+        ui.send(Message::ProjectSearch(Msg::Dismiss(a.clone(), Some(2))));
+        assert_eq!(total(&ui), 3);
+        std::fs::write(&a, "foo nuovo\nuno foo\ndue\ntre foo\n").unwrap();
+        ui.send(Message::Fs(vec![FsEvent::Changed(a.clone())]));
+        ui.wait("aggiornata", done);
+        assert_eq!(total(&ui), 4);
+        ui.shot("project-search");
+
+        // Canc on the list: a whole file.
+        ui.send(Message::ProjectSearch(Msg::Dismiss(b.clone(), Some(0))));
+        ui.app.project_search.selected = Some((b.clone(), None));
+        ui.key(Named::Delete, NONE);
+        assert_eq!(total(&ui), 2);
+        assert!(b.exists());
+
+        // The replacement leaves the excluded ones alone.
+        ui.send(Message::ProjectSearch(Msg::Replace("bar".to_owned())));
+        ui.send(Message::ProjectSearch(Msg::ReplaceAll));
+        ui.send(Message::Modal(Choice::Save));
+        let text = |ui: &Ui, path: &Path| {
+            let app = &ui.app;
+            let mut docs = app.ws.ids().filter_map(|id| app.ws.get(id));
+            let doc = docs.find(|d| d.buffer().path() == Some(path)).unwrap();
+            doc.rope().to_string()
+        };
+        assert_eq!(text(&ui, &a), "bar nuovo\nuno bar\ndue\ntre foo\n");
+        assert_eq!(text(&ui, &b), "foo\nfoo\n");
+        ui.send(Message::Modal(Choice::Dismiss));
+        ui.wait("dopo la sostituzione", done);
+        assert_eq!(total(&ui), 0);
+        // They come back.
+        ui.send(Message::ProjectSearch(Msg::Restore));
+        ui.wait("tutti", done);
+        assert_eq!(total(&ui), 3);
     }
 
     #[test]
