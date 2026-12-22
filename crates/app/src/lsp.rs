@@ -41,6 +41,8 @@ pub struct Lsp {
     /// The shell was asked for the `PATH`: no server starts until it
     /// answers.
     waiting_path: bool,
+    /// The `PATH` follows the system's (not in the tests, which set one).
+    system_path: bool,
     /// What each document was opened as on the servers (to see "save as"
     /// and a language that changes).
     paths: HashMap<DocId, (Option<PathBuf>, Option<&'static str>)>,
@@ -120,6 +122,7 @@ impl Lsp {
             manager,
             events: Events(Arc::new(Mutex::new(receiver))),
             waiting_path: false,
+            system_path: false,
             paths: HashMap::new(),
             prepared: None,
             progress: HashMap::new(),
@@ -290,11 +293,16 @@ impl App {
     }
 
     /// At the start: started from the Finder the app has only the system's
-    /// `PATH`, so it asks the shell for the user's.
+    /// `PATH`, so it asks the shell for the user's; on Windows see `shell_env`.
     pub(crate) fn load_shell_path(&mut self) -> Task<Message> {
-        let Some(manager) = self.lsp.manager.as_ref().filter(|_| shell_env::needed()) else {
+        let Some(manager) = &mut self.lsp.manager else {
             return Task::none();
         };
+        self.lsp.system_path = true;
+        manager.refresh_path();
+        if !shell_env::needed(manager.path()) {
+            return Task::none();
+        }
         self.lsp.waiting_path = true;
         Task::perform(manager.shell_path(), |path| {
             Message::Lsp(Msg::ShellPath(path))
@@ -504,9 +512,12 @@ impl App {
             self.notice = Some(format!("Installazione di {command} in corso"));
             return Task::none();
         }
-        let Some(manager) = self.lsp.manager() else {
+        let Some(manager) = &mut self.lsp.manager else {
             return Task::none();
         };
+        if self.lsp.system_path {
+            manager.refresh_path();
+        }
         let Some(server) = manager.server(id) else {
             return Task::none();
         };
@@ -525,8 +536,13 @@ impl App {
                     title: format!("Serve {provider}"),
                     details: format!(
                         "{name} si installa con {tool}, che non è nel PATH. Installa {provider} \
-                         da {url}, poi riavvia Krusty Code e riprova.",
-                        tool = recipe.tool()
+                         da {url}, poi {retry}.",
+                        tool = recipe.tool(),
+                        retry = if cfg!(windows) {
+                            "riprova"
+                        } else {
+                            "riavvia Krusty Code e riprova"
+                        }
                     ),
                 }
             }

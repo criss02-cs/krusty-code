@@ -220,8 +220,20 @@ impl Manager {
     ///
     /// [`set_path`]: Self::set_path
     pub fn shell_path(&self) -> impl Future<Output = Option<String>> + Send + 'static + use<> {
-        let path = self.timeout(shell_env::TIMEOUT, shell_env::path_of(shell_env::shell()));
+        #[cfg(windows)]
+        let path = shell_env::path_of_powershell(self.path.clone());
+        #[cfg(not(windows))]
+        let path = shell_env::path_of(shell_env::shell());
+        let path = self.timeout(shell_env::TIMEOUT, path);
         async move { path.await.flatten() }
+    }
+
+    /// Adds the folders that the registry has now (Windows): something may
+    /// have been installed after the app started, or just before.
+    pub fn refresh_path(&mut self) {
+        if let Some(path) = shell_env::with_registry(self.path.as_deref()) {
+            self.path = Some(path);
+        }
     }
 
     /// The `PATH` of the servers started from now on.
