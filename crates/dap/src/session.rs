@@ -146,6 +146,8 @@ struct State {
     turn: u64,
     /// The thread that stopped last: steps are its.
     thread: i64,
+    /// The adapter can say more about an exception.
+    exception_info: bool,
 }
 
 struct Shared {
@@ -181,6 +183,7 @@ impl Session {
                 ready: false,
                 turn: 0,
                 thread: 0,
+                exception_info: false,
             }),
             emit: Box::new(emit),
             stop: Notify::new(),
@@ -382,6 +385,22 @@ async fn threads(client: &Client) -> Vec<Thread> {
         .unwrap_or_default()
 }
 
+/// `text` (debugpy: only the type) with the message of the exception.
+async fn exception(client: &Client, thread: i64, text: Option<String>) -> Option<String> {
+    let answer = client.request("exceptionInfo", json!({ "threadId": thread }));
+    let answer = answer.await.unwrap_or_default();
+    let message = answer["description"].as_str().map(str::trim);
+    let Some(message) = message.filter(|m| !m.is_empty()) else {
+        return text;
+    };
+    match text {
+        Some(text) if message.contains(&text) => Some(message.to_owned()),
+        Some(text) if !text.contains(message) => Some(format!("{text}: {message}")),
+        Some(text) => Some(text),
+        None => Some(message.to_owned()),
+    }
+}
+
 async fn frames(client: &Client, thread: i64) -> Result<Vec<Frame>, String> {
     let args = json!({ "threadId": thread, "startFrame": 0, "levels": MAX_FRAMES });
     decode(client.request("stackTrace", args).await?, "stackFrames")
@@ -451,7 +470,11 @@ impl Shared {
             () = self.stop.notified() => return Ok(None),
         };
         let mut capabilities: Capabilities = serde_json::from_value(init).unwrap_or_default();
-        self.state().client = Some(client.clone());
+        {
+            let mut state = self.state();
+            state.client = Some(client.clone());
+            state.exception_info = capabilities.supports_exception_info_request;
+        }
         // Some answer only after `configurationDone`: the events go on.
         let arguments = adapters::arguments(&launch.adapter, launch, program);
         let started = client.request(launch.request(), arguments);
@@ -586,19 +609,24 @@ impl Shared {
 
     /// The program stopped: where, before telling it.
     async fn stopped(&self, body: &Value) {
-        let (client, turn) = {
+        let (client, turn, ask) = {
             let mut state = self.state();
             let Some(client) = state.client.clone() else {
                 return;
             };
             state.turn += 1;
-            (client, state.turn)
+            (client, state.turn, state.exception_info)
         };
         let threads = threads(&client).await;
         let thread = body["threadId"].as_i64();
         let thread = thread.or_else(|| threads.first().map(|t| t.id));
         let thread = thread.unwrap_or_default();
         let frames = frames(&client, thread).await;
+        let word = |key: &str| body[key].as_str().map(str::to_owned);
+        let mut text = word("text").or_else(|| word("description"));
+        if ask && body["reason"] == "exception" {
+            text = exception(&client, thread, text).await;
+        }
         {
             let mut state = self.state();
             // It went on in the meantime.
@@ -607,13 +635,12 @@ impl Shared {
             }
             state.thread = thread;
         }
-        let word = |key: &str| body[key].as_str().map(str::to_owned);
         if let Err(e) = &frames {
             self.emit(Event::Output(Output::Console, format!("{e}\n")));
         }
         self.emit(Event::Stopped(Stop {
             reason: word("reason").unwrap_or_default(),
-            text: word("text").or_else(|| word("description")),
+            text,
             thread,
             threads,
             frames: frames.unwrap_or_default(),

@@ -10,7 +10,7 @@ use iced::Task;
 use iced::futures::StreamExt;
 use iced::futures::channel::mpsc::unbounded;
 
-use super::{Msg, Running, State, code_path};
+use super::{Msg, NOTICE, Running, State, code_path};
 use crate::modal::Modal;
 use crate::omnibar::{Item, Target};
 use crate::{App, Message, background, doc_language};
@@ -195,6 +195,8 @@ impl App {
         };
         self.debug.running = Some(Running::new(session, id, name, state, kind));
         self.debug.console.clear();
+        // Of the attempt before this one.
+        self.notice.take_if(|n| n.starts_with(NOTICE));
         self.debug.variables.clear();
         self.show_debug_panel();
         // Together: a program that prints a lot is one message, not many.

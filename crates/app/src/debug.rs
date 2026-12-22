@@ -34,6 +34,9 @@ pub use launch::Choice;
 /// Languages where no program stops.
 const DATA: &[&str] = &["Markdown", "TOML", "JSON", "YAML", "HTML", "CSS", "SCSS"];
 
+/// How the message in the status bar starts, when a session fails.
+const NOTICE: &str = "Debug: ";
+
 #[derive(Default)]
 pub struct Debug {
     pub breakpoints: Breakpoints,
@@ -444,7 +447,7 @@ impl App {
             Err(e) => {
                 debug.console.push(Source::Error, &format!("{e}\n"));
                 let first = e.lines().next().unwrap_or_default();
-                self.notice = Some(format!("Debug: {first}"));
+                self.notice = Some(format!("{NOTICE}{first}"));
             }
         }
         Task::none()
@@ -919,5 +922,91 @@ fn main() {
             console.contains("somma 3\n") && console.ends_with("codice 0\n"),
             "{console}"
         );
+    }
+
+    /// `cargo test -p editor debugpy -- --ignored`, with `KRUSTY_PYTHON` = a
+    /// Python that has debugpy.
+    #[test]
+    #[ignore = "vuole KRUSTY_PYTHON"]
+    fn debugpy_runs_the_active_file() {
+        let python = std::env::var("KRUSTY_PYTHON").unwrap();
+        let run = |python: &Path, args: &[&str]| {
+            let out = std::process::Command::new(python)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let dir = TempDir::new("debug-python");
+        let env = dir.0.join(".venv");
+        run(
+            Path::new(&python),
+            &["-m", "venv", "--without-pip", env.to_str().unwrap()],
+        );
+        let text = "def somma(voci):\n    totale = sum(voci)\n    return totale\n\n\nprint('somma', somma([1, 2]))\nraise ValueError('apposta')\n";
+        let file = dir.write("prova.py", text);
+        let mut ws = Workspace::new(&dir.0);
+        ws.open(file).unwrap();
+        let mut ui = Ui::new(ws);
+        ui.send(Message::Pointer(
+            ui.app.ws.pane(),
+            widget::Pointer::Breakpoint { line: 1 },
+        ));
+        // Without debugpy it says what to do.
+        ui.key(Named::F5, NONE);
+        ui.wait("manca", |app| {
+            app.debug.running.is_none() && app.notice.is_some()
+        });
+        let console = ui.app.debug.console.text();
+        assert!(console.contains("pip install debugpy"), "{console}");
+
+        let place = "import site; print(site.getsitepackages()[-1])";
+        let packages = run(Path::new(&python), &["-c", place]);
+        let inside = if cfg!(windows) {
+            "Scripts/python.exe"
+        } else {
+            "bin/python"
+        };
+        let own = run(&env.join(inside), &["-c", place]);
+        std::fs::write(Path::new(&own).join("debugpy.pth"), packages).unwrap();
+        ui.key(Named::F5, NONE);
+        ui.wait("fermo", |app| stopped_at(app) == Some((1, true)));
+        ui.wait("variabili", |app| {
+            values(app).contains(&"voci=[1, 2]".to_owned())
+        });
+        ui.key(Named::F10, NONE);
+        ui.wait("passo", |app| {
+            stopped_at(app) == Some((2, true)) && values(app).contains(&"totale=3".to_owned())
+        });
+        ui.send(Message::Debug(Msg::Input("totale + 39".into())));
+        ui.send(Message::Debug(Msg::Evaluate));
+        ui.wait("espressione", |app| {
+            app.debug.console.text().contains("\n42\n")
+        });
+        let pos = text.find("totale\n\n").unwrap();
+        let pane = ui.app.ws.pane();
+        ui.send(Message::Pointer(pane, widget::Pointer::Rest { pos }));
+        ui.wait("valore", |app| {
+            app.popup.as_ref().is_some_and(|p| p.value.is_some())
+        });
+        let value = ui.app.popup.as_ref().unwrap().value.clone();
+        assert_eq!(value, Some(("totale".to_owned(), "3".to_owned())));
+        ui.shot("debug-python");
+        // The error nobody catches.
+        ui.key(Named::F5, NONE);
+        ui.wait("errore", |app| stopped_at(app) == Some((6, true)));
+        let console = ui.app.debug.console.text();
+        assert!(console.ends_with("ValueError: apposta\n"), "{console}");
+        assert_eq!(ui.app.notice, None);
+        ui.shot("debug-python-errore");
+        ui.key(Named::F5, NONE);
+        ui.wait("fine", |app| app.debug.running.is_none());
+        let console = ui.app.debug.console.text();
+        assert!(
+            console.contains("somma 3\n") && console.contains("apposta"),
+            "{console}"
+        );
+        assert!(console.ends_with("codice 1\n"), "{console}");
     }
 }

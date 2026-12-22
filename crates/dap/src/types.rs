@@ -9,6 +9,7 @@ use serde::Deserialize;
 #[serde(default, rename_all = "camelCase")]
 pub struct Capabilities {
     pub supports_configuration_done_request: bool,
+    pub supports_exception_info_request: bool,
     pub exception_breakpoint_filters: Vec<ExceptionFilter>,
 }
 
