@@ -254,3 +254,56 @@ fn the_other_occurrences_of_a_word_are_shown() {
     ui.type_text(" +");
     assert!(!shown(&ui));
 }
+
+#[test]
+fn blocks_are_folded_from_the_gutter_and_the_keyboard() {
+    let mut code = String::from("prima {\n    if x {\n        uno\n    }\n    due\n}\n");
+    for i in 0..200 {
+        code += &format!("[t{i}]\n");
+    }
+    code += "fine {\n    dentro\n}\n";
+    let (_dir, _path, mut ui) = open("fold", &code);
+    let rows = |ui: &Ui| ui.app.doc().rows(ui.app.ws.pane());
+    let line = |ui: &Ui| {
+        let doc = ui.app.doc();
+        let head = doc.selection(ui.app.ws.pane()).primary().head;
+        doc.rope().char_to_line(head)
+    };
+    // The arrow beside the number of the first line.
+    let (arrow, text_x, first, height) = (325.0, 400.0, 137.0, 22.0);
+    ui.move_to(arrow, first + height);
+    ui.shot("fold-open");
+    ui.click(arrow, first);
+    assert_eq!(rows(&ui).folded_under(0), Some(1..5));
+    assert_eq!(line(&ui), 0);
+    ui.shot("fold-closed");
+    // What is below moved up: a click goes to the line that is seen.
+    ui.click(text_x, first + height);
+    assert_eq!(line(&ui), 5);
+    ui.key(Named::ArrowDown, NONE);
+    assert_eq!(line(&ui), 6);
+    // The `…` opens it again.
+    let end = 346.0 + 7.0 * 8.1;
+    ui.click(end + 14.0, first);
+    assert!(rows(&ui).is_empty());
+
+    ui.click(text_x, first + 2.0 * height);
+    ui.chord("k", MOD);
+    ui.chord("l", MOD);
+    assert_eq!(rows(&ui).folded_under(1), Some(2..3));
+    ui.chord("k", MOD);
+    ui.chord("l", MOD);
+    assert!(rows(&ui).is_empty());
+    ui.chord("k", MOD);
+    ui.chord("0", MOD);
+    assert_eq!(rows(&ui).folded_under(0), Some(1..5));
+    // At the end of the text, with everything folded, the view follows.
+    ui.key(Named::End, MOD);
+    ui.key(Named::ArrowUp, NONE);
+    ui.key(Named::ArrowUp, NONE);
+    assert_eq!(line(&ui), 206);
+    ui.shot("fold-end");
+    ui.chord("k", MOD);
+    ui.chord("j", MOD);
+    assert!(rows(&ui).is_empty());
+}

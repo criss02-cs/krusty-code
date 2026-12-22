@@ -15,9 +15,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use editor_core::folding;
 use editor_core::grapheme::{line_end, line_start, line_text, visual_col};
 use editor_core::ropey::Rope;
-use editor_core::{Command, DocId, Document, Movement, PaneId, Range, Searcher, Selection, Unit};
+use editor_core::{
+    Command, DocId, Document, Movement, PaneId, Range, Rows, Searcher, Selection, Unit,
+};
 use editor_git::Kind;
 use editor_syntax::{Span, Syntax};
 use iced::advanced::graphics::text::cosmic_text::FontSystem;
@@ -61,6 +64,10 @@ const CHANGE_WIDTH: f32 = 3.0;
 const BULB_SIZE: f32 = 12.0;
 /// Diameter of a breakpoint, in the same strip as the lightbulb.
 const BREAKPOINT_SIZE: f32 = 10.0;
+/// The arrow of a block, between the numbers and the marks of the changes.
+const FOLD_SIZE: f32 = 12.0;
+/// The `…` after a folded line.
+const FOLD_PATCH: Size = Size::new(20.0, 14.0);
 /// Colonne di margine lasciate a destra/sinistra del cursore nello scroll.
 const SCROLL_MARGIN_COLS: f32 = 4.0;
 /// Width of the vertical scrollbar, over the right edge of the text.
@@ -109,6 +116,8 @@ pub enum Pointer {
     Bulb,
     /// A click where the breakpoint of this line is, or would be.
     Breakpoint { line: usize },
+    /// A click on the arrow of a block, or on the `…` of a folded one.
+    Fold { line: usize },
     /// A press that edits nothing (the scrollbar) in an inactive pane.
     Focus,
 }
@@ -349,57 +358,112 @@ pub fn editor_view<'a, Message>(
 struct HighlightCache {
     key: Option<(DocId, u64, u64)>,
     tokens: Arc<Vec<Token>>,
-    first: usize,
-    lines: Vec<Vec<Span>>,
+    /// The first line of each block, and its lines.
+    blocks: Vec<(usize, Vec<Vec<Span>>)>,
+}
+
+/// The lines on screen, in order: not all adjacent if something is folded.
+#[derive(Debug, Clone, Default)]
+struct Visible(Vec<usize>);
+
+impl Visible {
+    fn contains(&self, line: usize) -> bool {
+        self.index(line).is_some()
+    }
+
+    fn index(&self, line: usize) -> Option<usize> {
+        self.0.binary_search(&line).ok()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().copied()
+    }
+
+    /// The first and the last.
+    fn ends(&self) -> Option<(usize, usize)> {
+        Some((*self.0.first()?, *self.0.last()?))
+    }
+
+    /// Those on screen among `from..to`.
+    fn among(&self, from: usize, to: usize) -> &[usize] {
+        let start = self.0.partition_point(|l| *l < from);
+        let end = self.0.partition_point(|l| *l < to);
+        &self.0[start..end.max(start)]
+    }
+
+    /// The adjacent ones together.
+    fn runs(&self) -> Vec<std::ops::Range<usize>> {
+        let adjacent = self.0.chunk_by(|a, b| a + 1 == *b);
+        adjacent.map(|run| run[0]..run[0] + run.len()).collect()
+    }
 }
 
 impl HighlightCache {
-    /// Spans of the lines in `visible`.
-    fn lines(
+    /// Finds the spans of the lines in `visible`, for [`Self::spans`].
+    fn prepare(
         &mut self,
         id: DocId,
         doc: &Document,
         syntax: &Syntax,
         tokens: &Arc<Vec<Token>>,
-        visible: std::ops::Range<usize>,
-    ) -> &[Vec<Span>] {
+        visible: &Visible,
+    ) {
         let key = Some((id, doc.revision(), syntax.generation()));
-        let covered = self.key == key
-            && Arc::ptr_eq(&self.tokens, tokens)
-            && self.first <= visible.start
-            && visible.end <= self.first + self.lines.len();
-        if !covered {
-            let first = visible.start.saturating_sub(HIGHLIGHT_MARGIN_LINES);
-            let end = visible.end + HIGHLIGHT_MARGIN_LINES;
+        let runs = visible.runs();
+        if self.key != key
+            || !Arc::ptr_eq(&self.tokens, tokens)
+            || self.blocks.len() > 2 * runs.len() + 8
+        {
+            self.blocks.clear();
+            self.key = key;
+            self.tokens = tokens.clone();
+        }
+        // Between folded blocks a margin would be mostly hidden lines.
+        let margin = if runs.len() == 1 {
+            HIGHLIGHT_MARGIN_LINES
+        } else {
+            0
+        };
+        for run in runs {
+            let covers = |(first, lines): &(usize, Vec<_>)| {
+                *first <= run.start && run.end <= first + lines.len()
+            };
+            if self.blocks.iter().any(covers) {
+                continue;
+            }
+            let first = run.start.saturating_sub(margin);
             let rope = doc.rope();
-            let end = end.min(rope.len_lines());
-            self.lines.clear();
+            let end = (run.end + margin).min(rope.len_lines());
+            let mut lines: Vec<Vec<Span>> = Vec::new();
             // Long lines are not colored: asking for them would take too long.
             let mut from = first;
             while from < end {
                 let to = (from..end).find(|l| is_long(rope, *l)).unwrap_or(end);
                 if from < to {
-                    self.lines.extend(syntax.highlight_lines(rope, from..to));
+                    lines.extend(syntax.highlight_lines(rope, from..to));
                 }
-                self.lines.resize(to - first, Vec::new());
+                lines.resize(to - first, Vec::new());
                 if to < end {
-                    self.lines.push(Vec::new());
+                    lines.push(Vec::new());
                 }
                 from = to + 1;
             }
-            for (line, spans) in (first..).zip(&mut self.lines) {
+            for (line, spans) in (first..).zip(&mut lines) {
                 let tokens = token_spans(rope, line, tokens);
                 if !tokens.is_empty() {
                     *spans = semantic::over(spans, &tokens);
                 }
             }
-            self.first = first;
-            self.key = key;
-            self.tokens = tokens.clone();
+            self.blocks.push((first, lines));
         }
-        let from = (visible.start - self.first).min(self.lines.len());
-        let to = (visible.end - self.first).min(self.lines.len());
-        &self.lines[from..to]
+    }
+
+    fn spans(&self, line: usize) -> &[Span] {
+        let of = |(first, lines): &(usize, Vec<Vec<Span>>)| {
+            line.checked_sub(*first).filter(|i| *i < lines.len())
+        };
+        let found = self.blocks.iter().find_map(|b| Some(&b.1[of(b)?]));
+        found.map_or(&[], Vec::as_slice)
     }
 }
 
@@ -414,6 +478,11 @@ struct State {
     long_lines: RefCell<LongLines>,
     /// Those of the view, for whoever measures a line.
     hints: Arc<Vec<Hint>>,
+    /// Where each line is, with the folded blocks of the view.
+    rows: Rows,
+    /// The rows just changed: the line that was the first on screen, and how
+    /// much of it was above, to put it back there.
+    first_line: Option<(usize, f32)>,
     /// The width of the widget: how much of a long line is shaped.
     width: f32,
     /// Scroll in pixels (logical).
@@ -460,6 +529,8 @@ struct State {
     over_scrollbar: bool,
     /// The line whose breakpoint is under the mouse.
     over_strip: Option<usize>,
+    /// The mouse is over the gutter: it shows what can be folded.
+    over_gutter: bool,
     /// Where the reachable popup was last drawn, in the window.
     reachable: Cell<Rectangle>,
 }
@@ -474,6 +545,8 @@ impl Default for State {
             highlights: RefCell::default(),
             long_lines: RefCell::default(),
             hints: Arc::default(),
+            rows: Rows::default(),
+            first_line: None,
             width: 0.0,
             scroll: Vector::ZERO,
             modifiers: keyboard::Modifiers::default(),
@@ -496,6 +569,7 @@ impl Default for State {
             thumb_grab: None,
             over_scrollbar: false,
             over_strip: None,
+            over_gutter: false,
             reachable: Cell::default(),
             centered: 0,
         }
@@ -639,7 +713,8 @@ impl State {
         (self.scroll, self.last_seen) = self.views.remove(&id).unwrap_or_else(|| {
             let line_height = self.style().map_or(0.0, |s| s.line_height);
             let (line, x) = first.unwrap_or_default();
-            (Vector::new(x, line * line_height), None)
+            let row = self.rows.row_of(line as usize) as f32 + line.fract();
+            (Vector::new(x, row * line_height), None)
         });
         self.doc_id = Some(id);
         self.is_dragging = false;
@@ -647,14 +722,16 @@ impl State {
         self.preedit = None;
     }
 
-    /// Range of lines intersecting the viewport.
-    fn visible_lines(&self, height: f32, line_count: usize) -> std::ops::Range<usize> {
+    /// The lines intersecting the viewport.
+    fn visible_lines(&self, height: f32, line_count: usize) -> Visible {
         let Some(style) = self.style() else {
-            return 0..0;
+            return Visible::default();
         };
+        let count = self.rows.count(line_count);
         let first = (self.scroll.y / style.line_height).floor().max(0.0) as usize;
         let last = ((self.scroll.y + height) / style.line_height).ceil() as usize + 1;
-        first.min(line_count)..last.min(line_count)
+        let rows = first.min(count)..last.min(count);
+        Visible(rows.map(|row| self.rows.line_of(row)).collect())
     }
 
     fn page_lines(&self, height: f32) -> usize {
@@ -717,10 +794,12 @@ impl State {
         let rope = doc.rope();
         let geo = Geometry::new(bounds, style, rope.len_lines());
         let y = point.y - bounds.y + self.scroll.y;
-        let line = (y / style.line_height).floor().max(0.0) as usize;
-        if line >= rope.len_lines() {
-            return rope.len_chars();
+        let row = (y / style.line_height).floor().max(0.0) as usize;
+        let last = self.rows.count(rope.len_lines()) - 1;
+        if row > last {
+            return line_end(rope, self.rows.line_of(last));
         }
+        let line = self.rows.line_of(row);
         let mut fonts = lock_fonts();
         let mut cache = self.cache.borrow_mut();
         let piece = self.piece(fonts.raw(), &mut cache, style, doc, line);
@@ -739,7 +818,8 @@ impl State {
         let rope = doc.rope();
         let geo = Geometry::new(bounds, style, rope.len_lines());
         let y = ((point.y - bounds.y + self.scroll.y) / style.line_height).max(0.0);
-        let line = (y as usize).min(rope.len_lines() - 1);
+        let row = (y as usize).min(self.rows.count(rope.len_lines()) - 1);
+        let line = self.rows.line_of(row);
         let past = {
             let mut fonts = lock_fonts();
             let mut cache = self.cache.borrow_mut();
@@ -751,9 +831,16 @@ impl State {
             return (line, visual_col(rope, line_end(rope, line)) + more);
         }
         // On the line, not below the last one.
-        let y = bounds.y - self.scroll.y + (line as f32 + 0.5) * style.line_height;
+        let y = bounds.y - self.scroll.y + (row as f32 + 0.5) * style.line_height;
         let pos = self.pos_at(doc, bounds, Point::new(point.x, y));
         (line, visual_col(rope, pos))
+    }
+
+    /// The line at the height of `point`, if there is one.
+    fn line_at(&self, doc: &Document, bounds: Rectangle, point: Point) -> Option<usize> {
+        let row = ((point.y - bounds.y + self.scroll.y) / self.style()?.line_height).floor();
+        (row >= 0.0 && (row as usize) < self.rows.count(doc.rope().len_lines()))
+            .then(|| self.rows.line_of(row as usize))
     }
 
     /// The char under `point` if it is on the text of a line (not past its
@@ -762,14 +849,11 @@ impl State {
         let style = self.style()?;
         let rope = doc.rope();
         let geo = Geometry::new(bounds, style, rope.len_lines());
-        let line = ((point.y - bounds.y + self.scroll.y) / style.line_height).floor();
-        if line < 0.0 || line as usize >= rope.len_lines() {
-            return None;
-        }
+        let line = self.line_at(doc, bounds, point)?;
         {
             let mut fonts = lock_fonts();
             let mut cache = self.cache.borrow_mut();
-            let piece = self.piece(fonts.raw(), &mut cache, style, doc, line as usize);
+            let piece = self.piece(fonts.raw(), &mut cache, style, doc, line);
             let x = point.x - piece.left(geo.origin_x, self.scroll.x);
             let start = -piece.start() as f32;
             if x < start || x >= piece.end() {
@@ -792,8 +876,10 @@ impl State {
         let style = self.style()?;
         let rope = doc.rope();
         let geo = Geometry::new(bounds, style, rope.len_lines());
-        let line = rope.char_to_line(pos.min(rope.len_chars()));
-        let y = bounds.y + line as f32 * style.line_height - self.scroll.y;
+        let row = self
+            .rows
+            .row_of(rope.char_to_line(pos.min(rope.len_chars())));
+        let y = bounds.y + row as f32 * style.line_height - self.scroll.y;
         let x = self.caret_x(doc, pos, geo.origin_x);
         (y + style.line_height >= bounds.y && y <= bounds.y + bounds.height)
             .then(|| Point::new(x.clamp(geo.text.x, geo.text.x + geo.text.width), y))
@@ -811,6 +897,7 @@ impl State {
         let mut cache = self.cache.borrow_mut();
         let widest = self
             .visible_lines(bounds.height, rope.len_lines())
+            .iter()
             .map(|line| {
                 if is_long(rope, line) {
                     let columns = self.long_lines.borrow_mut().get(self.doc_id, doc, line);
@@ -831,8 +918,9 @@ impl State {
             return [None, None];
         };
         let lines = doc.rope().len_lines();
-        let max_y = lines.saturating_sub(1) as f32 * style.line_height;
-        let tall = lines as f32 * style.line_height > bounds.height || self.scroll.y > 0.0;
+        let rows = self.rows.count(lines);
+        let max_y = (rows - 1) as f32 * style.line_height;
+        let tall = rows as f32 * style.line_height > bounds.height || self.scroll.y > 0.0;
         let vertical = (tall && max_y > 0.0 && bounds.height >= THUMB_MIN).then(|| {
             let track = Rectangle {
                 x: bounds.x + bounds.width - SCROLLBAR_WIDTH,
@@ -881,7 +969,7 @@ impl State {
         let Some(style) = self.style() else { return };
         let rope = doc.rope();
         let geo = Geometry::new(bounds, style, rope.len_lines());
-        let max_y = (rope.len_lines().saturating_sub(1)) as f32 * style.line_height;
+        let max_y = (self.rows.count(rope.len_lines()) - 1) as f32 * style.line_height;
         let scroll_y = self.scroll.y.clamp(0.0, max_y);
         let max_x = (self.content_width(doc, bounds) - geo.text.width).max(0.0);
         self.scroll = Vector::new(self.scroll.x.clamp(0.0, max_x), scroll_y);
@@ -895,17 +983,34 @@ impl State {
         };
         let top = (self.scroll.y / lh).floor();
         if top > 0.0 {
-            self.scroll.y += (doc.map_line(revision, top as usize) as f32 - top) * lh;
+            let line = doc.map_line(revision, self.rows.line_of(top as usize));
+            self.scroll.y += (self.rows.row_of(line) as f32 - top) * lh;
         }
         self.clamp_scroll(doc, bounds);
+    }
+
+    /// Something was folded or opened: the first line on screen stays there.
+    /// Says whether it was so.
+    fn stay_after_folding(&mut self, doc: &Document, bounds: Rectangle) -> bool {
+        let Some((line, above)) = self.first_line.take() else {
+            return false;
+        };
+        let line = match self.last_seen {
+            Some((revision, _)) if line > 0 => doc.map_line(revision, line),
+            _ => line,
+        };
+        let lh = self.style().map_or(0.0, |s| s.line_height);
+        self.scroll.y = self.rows.row_of(line) as f32 * lh + above;
+        self.clamp_scroll(doc, bounds);
+        true
     }
 
     /// Puts the primary cursor's line in the middle of the view.
     fn center_on_cursor(&mut self, doc: &Document, head: usize, bounds: Rectangle) {
         let Some(style) = self.style() else { return };
-        let line = doc.rope().char_to_line(head);
+        let row = self.rows.row_of(doc.rope().char_to_line(head));
         let lh = style.line_height;
-        self.scroll.y = line as f32 * lh - ((bounds.height - lh) / 2.0).max(0.0);
+        self.scroll.y = row as f32 * lh - ((bounds.height - lh) / 2.0).max(0.0);
         // Horizontally: the minimum, as when following the cursor.
         self.scroll_to_cursor(doc, head, bounds);
     }
@@ -916,7 +1021,7 @@ impl State {
         let (lh, cw) = (style.line_height, style.char_width);
         let geo = Geometry::new(bounds, style, doc.rope().len_lines());
 
-        let top = doc.rope().char_to_line(head) as f32 * lh;
+        let top = self.rows.row_of(doc.rope().char_to_line(head)) as f32 * lh;
         // The bottom edge stays free: the horizontal scrollbar may be there.
         let height = (bounds.height - SCROLLBAR_WIDTH).max(lh);
         if top < self.scroll.y {
@@ -950,9 +1055,9 @@ impl State {
             return InputMethod::Disabled;
         }
         let geo = Geometry::new(bounds, style, doc.rope().len_lines());
-        let line = doc.rope().char_to_line(head);
+        let row = self.rows.row_of(doc.rope().char_to_line(head));
         let x = self.caret_x(doc, head, geo.origin_x);
-        let y = bounds.y + line as f32 * style.line_height - self.scroll.y;
+        let y = bounds.y + row as f32 * style.line_height - self.scroll.y;
         InputMethod::Enabled {
             cursor: Rectangle::new(Point::new(x, y), Size::new(CURSOR_WIDTH, style.line_height)),
             purpose: input_method::Purpose::Normal,
@@ -1107,6 +1212,15 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             *state.cache.borrow_mut() = LineCache::default();
         }
         // `layout` runs after every rebuild of the view, before `update` and `draw`.
+        let rows = self.doc.rows(self.pane);
+        if state.doc_id != Some(self.id) {
+            state.first_line = None;
+        } else if rows != state.rows && state.first_line.is_none() {
+            let lh = state.style().map_or(1.0, |s| s.line_height);
+            let line = state.rows.line_of((state.scroll.y / lh) as usize);
+            state.first_line = Some((line, state.scroll.y % lh));
+        }
+        state.rows = rows;
         let first = self.scrolls.and_then(|s| s.get(self.pane, self.id));
         state.show_doc(self.id, first);
         state.width = limits.max().width;
@@ -1151,6 +1265,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             Event::Window(window::Event::RedrawRequested(now)) => {
                 state.now = *now;
                 let seen = (self.doc.revision(), self.selection().primary().head);
+                let stayed = state.stay_after_folding(self.doc, bounds);
                 if state.last_seen.is_none() {
                     // A scroll of the last session: the file may be shorter.
                     state.clamp_scroll(self.doc, bounds);
@@ -1159,6 +1274,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     state.centered = self.center;
                     if let Some((revision, _)) = state.last_seen
                         && revision != seen.0
+                        && !stayed
                     {
                         state.stay_on_lines(self.doc, bounds, revision);
                     }
@@ -1179,13 +1295,14 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     state.last_seen = Some(seen);
                     state.blink_start = *now;
                 }
+                let row = state.scroll.y / line_height;
+                let line = state.rows.line_of(row as usize) as f32 + row.fract();
                 if let Some(scrolls) = self.scrolls {
-                    let line = state.scroll.y / line_height;
                     scrolls.set(self.pane, self.id, (line, state.scroll.x));
                 }
                 if let Some(on_scroll) = &self.on_scroll {
                     let last = self.doc.rope().len_lines().saturating_sub(1).max(1) as f32;
-                    let fraction = (state.scroll.y / line_height / last).clamp(0.0, 1.0);
+                    let fraction = (line / last).clamp(0.0, 1.0);
                     if state.told_scroll != Some(fraction) {
                         state.told_scroll = Some(fraction);
                         shell.publish(on_scroll(fraction));
@@ -1426,6 +1543,15 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     state.over_strip = strip;
                     shell.request_redraw();
                 }
+                let gutter = Rectangle {
+                    width: text_area.x - bounds.x,
+                    ..bounds
+                };
+                let over = cursor.is_over(gutter);
+                if over != state.over_gutter {
+                    state.over_gutter = over;
+                    shell.request_redraw();
+                }
                 self.update_link(state, shell, bounds, cursor);
                 let moved = state
                     .hover
@@ -1453,8 +1579,9 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 }
             }
             Event::Mouse(mouse::Event::CursorLeft) => {
-                if state.over_scrollbar {
+                if state.over_scrollbar || state.over_gutter {
                     state.over_scrollbar = false;
+                    state.over_gutter = false;
                     shell.request_redraw();
                 }
                 self.update_link(state, shell, bounds, mouse::Cursor::Unavailable);
@@ -1542,24 +1669,22 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         // cursors) then find them in the cache instead of shaping again.
         let layouts: Vec<Piece> = {
             let mut highlights = state.highlights.borrow_mut();
-            let spans = match self.syntax {
-                Some(syntax) => {
-                    highlights.lines(self.id, self.doc, syntax, &self.tokens, visible.clone())
-                }
-                None => &[],
-            };
+            if let Some(syntax) = self.syntax {
+                highlights.prepare(self.id, self.doc, syntax, &self.tokens, &visible);
+            }
             let theme = self.syntax.map(|_| &self.theme.syntax);
             let mut fonts = lock_fonts();
             let mut cache = state.cache.borrow_mut();
             visible
-                .clone()
+                .iter()
                 .map(|line| {
                     if is_long(rope, line) {
                         return state.piece(fonts.raw(), &mut cache, style, self.doc, line);
                     }
-                    let line_spans = spans
-                        .get(line - visible.start)
-                        .map_or(&[][..], Vec::as_slice);
+                    let line_spans = match self.syntax {
+                        Some(_) => highlights.spans(line),
+                        None => &[],
+                    };
                     let text = line_text(rope, line);
                     let link = self.link.filter(|_| state.link_pos.is_some());
                     let linked =
@@ -1574,8 +1699,8 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 })
                 .collect()
         };
-        let ranges = match (visible.start, visible.end.checked_sub(1)) {
-            (first, Some(last)) if first <= last => visible_ranges(
+        let ranges = match visible.ends() {
+            Some((first, last)) => visible_ranges(
                 self.selection().ranges(),
                 line_start(rope, first),
                 line_end(rope, last),
@@ -1586,12 +1711,14 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         let mut cursor_lines: Vec<usize> = ranges
             .iter()
             .map(|r| rope.char_to_line(r.head))
-            .filter(|l| visible.contains(l))
+            .filter(|l| visible.contains(*l))
             .collect();
         cursor_lines.dedup();
         // Whole pixels: fractional positions make glyphs blurry.
-        let line_y =
-            |line: usize| (bounds.y + line as f32 * style.line_height - state.scroll.y).round();
+        let line_y = |line: usize| {
+            let row = state.rows.row_of(line) as f32;
+            (bounds.y + row * style.line_height - state.scroll.y).round()
+        };
         let left = |piece: &Piece| piece.left(geo.origin_x, state.scroll.x);
 
         for &line in &cursor_lines {
@@ -1605,7 +1732,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             );
         }
 
-        if let Some((line, innermost)) = self.stopped.filter(|s| visible.contains(&s.0)) {
+        if let Some((line, innermost)) = self.stopped.filter(|s| visible.contains(s.0)) {
             let d = &self.theme.diagnostics;
             let tint = if innermost { d.warning } else { d.success };
             let bounds = Rectangle {
@@ -1617,7 +1744,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         }
 
         // The labels of the inlay hints: a patch says they are not text.
-        for (line, layout) in visible.clone().zip(&layouts) {
+        for (line, layout) in visible.iter().zip(&layouts) {
             for (x1, x2) in layout.hints() {
                 let rect = Rectangle::new(
                     Point::new(left(layout) + x1 - 1.0, line_y(line) + 2.0),
@@ -1635,7 +1762,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         if state.link_pos.is_some() {
             let mut fonts = lock_fonts();
             let mut cache = state.cache.borrow_mut();
-            for line in visible.clone() {
+            for line in visible.iter() {
                 let Some((from, to)) = link_bytes(rope, line, self.link) else {
                     continue;
                 };
@@ -1655,24 +1782,27 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         {
             let match_color = color(ui.search_match);
             let selection_color = color(ui.selection);
-            let shown = visible.start.min(rope.len_lines() - 1)..visible.end;
-            let first = line_start(rope, shown.start);
-            let last = line_end(rope, shown.end.saturating_sub(1).max(shown.start));
+            let (first, last) = visible.ends().unwrap_or_default();
+            let (first, last) = (line_start(rope, first), line_end(rope, last));
             // Sorted and disjoint: those that touch the lines on screen.
             let among = |all: &[(usize, usize)]| {
                 let from = all.partition_point(|m| m.1 < first);
                 let to = all.partition_point(|m| m.0 <= last);
                 all[from..to.max(from)].to_vec()
             };
+            let find = |s: &Searcher| -> Vec<(usize, usize)> {
+                let runs = visible.runs().into_iter();
+                runs.flat_map(|run| s.find_in_lines(rope, run)).collect()
+            };
             let matches = match self.search {
                 // The ones already found in the whole text.
                 Some(s) if s.is_multiline() => among(self.search_marks),
-                Some(s) => s.find_in_lines(rope, visible.clone()),
+                Some(s) => find(s),
                 None => Vec::new(),
             };
             let occurrences = match self.occurrences {
                 Some(Shown::Ranges(all)) => among(all),
-                Some(Shown::Word(s)) => s.find_in_lines(rope, visible.clone()),
+                Some(Shown::Word(s)) => find(s),
                 None => Vec::new(),
             };
             let spans: Vec<(usize, usize, Color)> = occurrences
@@ -1688,13 +1818,13 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 .collect();
             let mut fonts = lock_fonts();
             let mut cache = state.cache.borrow_mut();
-            for line in visible.clone() {
+            for (line, piece) in visible.iter().zip(&layouts) {
                 let (start, end) = (line_start(rope, line), line_end(rope, line));
                 let line_byte = rope.line_to_byte(line);
                 let mut layout = None;
                 // Of a long line only what is near the view: it may have
                 // thousands of matches.
-                let near = layouts[line - visible.start].bytes().map(|b| {
+                let near = piece.bytes().map(|b| {
                     let char = |byte| rope.byte_to_char(line_byte + byte);
                     (char(b.start), char(b.end))
                 });
@@ -1734,8 +1864,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         {
             for byte in [a, b] {
                 let line = rope.byte_to_line(byte.min(rope.len_bytes()));
-                let Some(layout) = line.checked_sub(visible.start).and_then(|i| layouts.get(i))
-                else {
+                let Some(layout) = visible.index(line).and_then(|i| layouts.get(i)) else {
                     continue;
                 };
                 // Brackets are ASCII: one byte.
@@ -1762,13 +1891,13 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             }
         }
 
-        let severities = self.draw_diagnostics(renderer, state, &geo, visible.clone(), &line_y);
-        self.draw_changes(renderer, style, &geo, &visible, &line_y);
+        let severities = self.draw_diagnostics(renderer, state, &geo, &visible, &line_y);
+        self.draw_changes(renderer, state, style, &geo, &visible);
 
         if state.cursor_visible() {
             for r in ranges {
                 let line = rope.char_to_line(r.head);
-                if !visible.contains(&line) {
+                if !visible.contains(line) {
                     continue;
                 }
                 let x = state.caret_x(self.doc, r.head, geo.origin_x).round();
@@ -1786,7 +1915,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         // In layers of their own: the software renderer of iced ignores
         // `clip_bounds` for raw text.
         renderer.with_layer(geo.text, |renderer| {
-            for (line, text) in visible.clone().zip(&layouts) {
+            for (line, text) in visible.iter().zip(&layouts) {
                 renderer.fill_raw(Raw {
                     buffer: Arc::downgrade(&text.layout.buffer),
                     position: Point::new(left(text), line_y(line)),
@@ -1798,7 +1927,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         let mut fonts = lock_fonts();
         let mut cache = state.cache.borrow_mut();
         renderer.with_layer(geo.gutter, |renderer| {
-            for line in visible.clone() {
+            for line in visible.iter() {
                 let number = cache.get(fonts.raw(), style, &(line + 1).to_string());
                 let x = (geo.gutter.x + geo.gutter.width - 3.0 * style.char_width - number.width)
                     .round();
@@ -1814,6 +1943,26 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 });
             }
             self.draw_breakpoints(renderer, state, style, &geo, &visible, &line_y);
+            for line in visible.iter() {
+                let folded = state.rows.folded_under(line).is_some();
+                if !folded && !(state.over_gutter && folding::is_foldable(rope, line)) {
+                    continue;
+                }
+                let icon = if folded {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronDown
+                };
+                let place = Rectangle::new(
+                    Point::new(
+                        fold_x(&geo, style),
+                        (line_y(line) + (style.line_height - FOLD_SIZE) / 2.0).round(),
+                    ),
+                    Size::new(FOLD_SIZE, FOLD_SIZE),
+                );
+                let icon = svg::Svg::new(icon.handle()).color(color(ui.muted));
+                renderer.draw_svg(icon, place, geo.gutter);
+            }
             if let Some((bulb, bounds)) = self.bulb.zip(self.bulb_bounds(state, &geo, style)) {
                 let tint = if bulb.fix {
                     self.theme.diagnostics.warning
@@ -1826,9 +1975,34 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         });
         cache.end_frame();
         drop((fonts, cache));
+        // What is folded: a patch after the line that stays.
+        let patch = |line, text: &Piece| {
+            state.rows.folded_under(line)?;
+            Some(fold_patch(style, left(text) + text.end(), line_y(line)))
+        };
+        renderer.with_layer(geo.text, |renderer| {
+            for (line, text) in visible.iter().zip(&layouts) {
+                let Some(bounds) = patch(line, text) else {
+                    continue;
+                };
+                let mut back = quad(bounds);
+                back.border = iced::border::rounded(ui::GRID);
+                renderer.fill_quad(back, color(ui.tab_active));
+                let icon = Rectangle::new(
+                    Point::new(
+                        bounds.x + (bounds.width - FOLD_SIZE) / 2.0,
+                        bounds.y + (bounds.height - FOLD_SIZE) / 2.0,
+                    ),
+                    Size::new(FOLD_SIZE, FOLD_SIZE),
+                );
+                let more = svg::Svg::new(Icon::More.handle()).color(color(ui.muted));
+                renderer.draw_svg(more, icon, geo.text);
+            }
+        });
         if self.inline_messages {
-            let ends = visible.zip(&layouts).map(|(line, text)| {
-                let end = (!is_long(rope, line)).then(|| left(text) + text.end());
+            let ends = visible.iter().zip(&layouts).map(|(line, text)| {
+                let end = (!is_long(rope, line))
+                    .then(|| patch(line, text).map_or(left(text) + text.end(), |p| p.x + p.width));
                 (line, line_y(line), end)
             });
             self.draw_messages(renderer, &geo, style, ends);
@@ -1839,7 +2013,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         let [vertical, horizontal] = state.scrollbars(self.doc, bounds);
         if let Some(bar) = &vertical {
             renderer.with_layer(bar.track, |renderer| {
-                self.draw_marks(renderer, bar.track);
+                self.draw_marks(renderer, &state.rows, bar.track);
             });
         }
         for bar in [vertical, horizontal].into_iter().flatten() {
@@ -1882,13 +2056,13 @@ impl<Message> EditorView<'_, Message> {
     /// On the vertical scrollbar's track: search matches on the left,
     /// diagnostics on the right (the most severe on top), each where its
     /// line is in the whole document.
-    fn draw_marks(&self, renderer: &mut Renderer, track: Rectangle) {
+    fn draw_marks(&self, renderer: &mut Renderer, rows: &Rows, track: Rectangle) {
         let rope = self.doc.rope();
-        let lines = rope.len_lines().max(1);
+        let lines = rows.count(rope.len_lines());
         let height = track.height;
         let mark_h = (height / lines as f32).clamp(2.0, 6.0);
         let y_of = |line: usize| {
-            (track.y + line as f32 / lines as f32 * height)
+            (track.y + rows.row_of(line) as f32 / lines as f32 * height)
                 .min(track.y + height - mark_h)
                 .round()
         };
@@ -1915,6 +2089,7 @@ impl<Message> EditorView<'_, Message> {
             let marks = self.search_marks;
             for i in 0..slots {
                 let (lo, hi) = (i * lines / slots, (i + 1) * lines / slots);
+                let (lo, hi) = (rows.line_of(lo), rows.line_of(hi));
                 let from = rope.line_to_char(lo.min(rope.len_lines()));
                 let to = if hi >= rope.len_lines() {
                     usize::MAX
@@ -1955,7 +2130,8 @@ impl<Message> EditorView<'_, Message> {
         if stopped || self.breakpoint(bulb.line).is_some() {
             return None;
         }
-        let y = geo.text.y + bulb.line as f32 * style.line_height - state.scroll.y;
+        let y =
+            geo.text.y + state.rows.row_of(bulb.line) as f32 * style.line_height - state.scroll.y;
         Some(Rectangle {
             x: geo.gutter.x + 1.0,
             y: (y + (style.line_height - BULB_SIZE) / 2.0).round(),
@@ -1974,7 +2150,32 @@ impl<Message> EditorView<'_, Message> {
         }
         self.breakpoint_at(state, bounds, point)
             .map(|line| Pointer::Breakpoint { line })
+            .or_else(|| self.fold_at(state, bounds, point))
             .or_else(|| self.change_at(state, bounds, point))
+    }
+
+    /// The arrow of a block, or the `…` of a folded one, under `point`.
+    fn fold_at(&self, state: &State, bounds: Rectangle, point: Point) -> Option<Pointer> {
+        let style = state.style()?;
+        let rope = self.doc.rope();
+        let line = state.line_at(self.doc, bounds, point)?;
+        let geo = Geometry::new(bounds, style, rope.len_lines());
+        let folded = state.rows.folded_under(line).is_some();
+        let x = fold_x(&geo, style);
+        let on_arrow = (x..x + FOLD_SIZE).contains(&point.x);
+        let on = if on_arrow {
+            folded || folding::is_foldable(rope, line)
+        } else {
+            folded && geo.text.contains(point) && {
+                let mut fonts = lock_fonts();
+                let mut cache = state.cache.borrow_mut();
+                let piece = state.piece(fonts.raw(), &mut cache, style, self.doc, line);
+                let end = piece.left(geo.origin_x, state.scroll.x) + piece.end();
+                let patch = fold_patch(style, end, point.y);
+                (patch.x..patch.x + patch.width).contains(&point.x)
+            }
+        };
+        on.then_some(Pointer::Fold { line })
     }
 
     /// The breakpoint of a line: whether it is good.
@@ -1987,11 +2188,9 @@ impl<Message> EditorView<'_, Message> {
     /// The line whose breakpoint is, or would be, under `point`.
     fn breakpoint_at(&self, state: &State, bounds: Rectangle, point: Point) -> Option<usize> {
         self.breakpoints.as_ref()?;
-        let style = state.style()?;
         let strip = bounds.x..bounds.x + BULB_SIZE + 2.0;
-        let line = (point.y - bounds.y + state.scroll.y) / style.line_height;
-        let line = line.floor().max(0.0) as usize;
-        (strip.contains(&point.x) && line < self.doc.rope().len_lines()).then_some(line)
+        let line = state.line_at(self.doc, bounds, point)?;
+        strip.contains(&point.x).then_some(line)
     }
 
     fn draw_breakpoints(
@@ -2000,7 +2199,7 @@ impl<Message> EditorView<'_, Message> {
         state: &State,
         style: &TextStyle,
         geo: &Geometry,
-        visible: &std::ops::Range<usize>,
+        visible: &Visible,
         line_y: &dyn Fn(usize) -> f32,
     ) {
         let ui = &self.theme.ui;
@@ -2022,13 +2221,13 @@ impl<Message> EditorView<'_, Message> {
             renderer.fill_quad(quad, fill);
         };
         for &(line, good) in self.breakpoints.iter().flatten() {
-            if visible.contains(&line) {
+            if visible.contains(line) {
                 // Only the ring: the program does not stop there.
                 let edge = if good { red } else { color(ui.muted) };
                 dot(line, if good { red } else { color(ui.background) }, edge);
             }
         }
-        let arrow = self.stopped.filter(|s| visible.contains(&s.0));
+        let arrow = self.stopped.filter(|s| visible.contains(s.0));
         if let Some((line, innermost)) = arrow.filter(|s| self.breakpoint(s.0).is_none()) {
             let d = &self.theme.diagnostics;
             let tint = if innermost { d.warning } else { d.success };
@@ -2061,11 +2260,11 @@ impl<Message> EditorView<'_, Message> {
             return None;
         }
         let at = (point.y - bounds.y + state.scroll.y) / style.line_height;
-        let line = at.floor().max(0.0) as usize;
+        let line = state.rows.line_of(at.floor().max(0.0) as usize);
         let on_lines = self.changes.iter().position(|c| c.lines.contains(&line));
         // A removal has no lines: half a line around its place.
         let index = on_lines.or_else(|| {
-            let place = at.round().max(0.0) as usize;
+            let place = state.rows.line_of(at.round().max(0.0) as usize);
             self.changes
                 .iter()
                 .position(|c| c.lines.is_empty() && c.lines.start == place)
@@ -2076,11 +2275,17 @@ impl<Message> EditorView<'_, Message> {
     fn draw_changes(
         &self,
         renderer: &mut Renderer,
+        state: &State,
         style: &TextStyle,
         geo: &Geometry,
-        visible: &std::ops::Range<usize>,
-        line_y: &dyn Fn(usize) -> f32,
+        visible: &Visible,
     ) {
+        let Some((top, bottom)) = visible.ends() else {
+            return;
+        };
+        // Also of the line after the last.
+        let row_y =
+            |row: usize| (geo.gutter.y + row as f32 * style.line_height - state.scroll.y).round();
         let x = geo.text.x - CHANGE_WIDTH - 7.0;
         let mut fill = |bounds, radius: f32, c| {
             let quad = Quad {
@@ -2091,11 +2296,9 @@ impl<Message> EditorView<'_, Message> {
             renderer.fill_quad(quad, c);
         };
         // In order: the first that reaches the view, up to those below it.
-        let first = self
-            .changes
-            .partition_point(|c| c.lines.end < visible.start);
+        let first = self.changes.partition_point(|c| c.lines.end < top);
         for change in &self.changes[first..] {
-            if change.lines.start > visible.end {
+            if change.lines.start > bottom + 1 {
                 break;
             }
             let git = &self.theme.git;
@@ -2105,7 +2308,10 @@ impl<Message> EditorView<'_, Message> {
                 Kind::Modified => git.modified,
                 Kind::Removed => {
                     // A triangle between two lines, in columns of one pixel.
-                    let y = line_y(start);
+                    if state.rows.is_hidden(start) {
+                        continue;
+                    }
+                    let y = row_y(state.rows.row_of(start));
                     for i in 0..5_u8 {
                         let half = f32::from(5 - i);
                         let column = Rectangle::new(
@@ -2120,11 +2326,11 @@ impl<Message> EditorView<'_, Message> {
                     continue;
                 }
             };
-            let (from, to) = (start.max(visible.start), end.min(visible.end));
-            if from < to {
-                let height = (to - from) as f32 * style.line_height;
-                let bar =
-                    Rectangle::new(Point::new(x, line_y(from)), Size::new(CHANGE_WIDTH, height));
+            let shown = visible.among(start, end);
+            if let Some(first) = shown.first() {
+                let height = shown.len() as f32 * style.line_height;
+                let y = row_y(state.rows.row_of(*first));
+                let bar = Rectangle::new(Point::new(x, y), Size::new(CHANGE_WIDTH, height));
                 fill(bar, CHANGE_WIDTH / 2.0, color(mark));
             }
         }
@@ -2209,14 +2415,14 @@ impl<Message> EditorView<'_, Message> {
         renderer: &mut Renderer,
         state: &State,
         geo: &Geometry,
-        visible: std::ops::Range<usize>,
+        visible: &Visible,
         line_y: &dyn Fn(usize) -> f32,
     ) -> Vec<(usize, Severity)> {
-        let (Some(style), Some(last)) = (state.style(), visible.end.checked_sub(1)) else {
+        let (Some(style), Some((first, last))) = (state.style(), visible.ends()) else {
             return Vec::new();
         };
         let rope = self.doc.rope();
-        let (first_char, last_char) = (line_start(rope, visible.start), line_end(rope, last));
+        let (first_char, last_char) = (line_start(rope, first), line_end(rope, last));
         // Sorted by start: everything past the view is skipped at once.
         let end = self.diagnostics.partition_point(|d| d.start <= last_char);
         let shown = self.diagnostics[..end]
@@ -2228,7 +2434,7 @@ impl<Message> EditorView<'_, Message> {
         for d in shown {
             let color = self.theme.severity(d.severity);
             let first_line = rope.char_to_line(d.start);
-            if visible.contains(&first_line) && d.severity != Severity::Hint {
+            if visible.contains(first_line) && d.severity != Severity::Hint {
                 match gutter.iter_mut().find(|(l, _)| *l == first_line) {
                     Some((_, s)) => *s = (*s).min(d.severity),
                     None => gutter.push((first_line, d.severity)),
@@ -2237,8 +2443,7 @@ impl<Message> EditorView<'_, Message> {
             if d.severity == Severity::Hint {
                 continue;
             }
-            let lines = first_line.max(visible.start)..=rope.char_to_line(d.end).min(last);
-            for line in lines {
+            for &line in visible.among(first_line, rope.char_to_line(d.end) + 1) {
                 let (start, end) = (line_start(rope, line), line_end(rope, line));
                 let (from, to) = (d.start.max(start), d.end.min(end));
                 let layout = state.piece(fonts.raw(), &mut cache, style, self.doc, line);
@@ -2256,6 +2461,18 @@ impl<Message> EditorView<'_, Message> {
         }
         gutter
     }
+}
+
+/// Where the arrows of the blocks are.
+fn fold_x(geo: &Geometry, style: &TextStyle) -> f32 {
+    (geo.text.x - 3.0 * style.char_width).round() + 1.0
+}
+
+/// The `…` of a folded line whose text ends at `end`, in the row at `y`.
+fn fold_patch(style: &TextStyle, end: f32, y: f32) -> Rectangle {
+    let y = y + (style.line_height - FOLD_PATCH.height) / 2.0;
+    let x = end + style.char_width / 2.0;
+    Rectangle::new(Point::new(x.round(), y.round()), FOLD_PATCH)
 }
 
 /// The tokens on `line`, in bytes of the line (none on a long one).

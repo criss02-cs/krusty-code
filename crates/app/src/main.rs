@@ -1283,6 +1283,11 @@ impl App {
                     down: cmd == Cmd::DuplicateLinesDown,
                 }))
             }
+            Cmd::Fold => self.edit(Action::Edit(Command::Fold)),
+            Cmd::Unfold => self.edit(Action::Edit(Command::Unfold)),
+            Cmd::ToggleFold => self.edit(Action::Edit(Command::ToggleFoldHere)),
+            Cmd::FoldAll => self.edit(Action::Edit(Command::FoldAll)),
+            Cmd::UnfoldAll => self.edit(Action::Edit(Command::UnfoldAll)),
             Cmd::DeleteLines => self.edit(Action::Edit(Command::DeleteLines)),
             Cmd::CursorAbove | Cmd::CursorBelow => {
                 self.edit(Action::Edit(Command::AddCursorVertical {
@@ -1328,6 +1333,7 @@ impl App {
                 | widget::Pointer::Definition { .. }
                 | widget::Pointer::Change { .. }
                 | widget::Pointer::Breakpoint { .. }
+                | widget::Pointer::Fold { .. }
                 | widget::Pointer::Bulb => {
                     self.focus_pane(pane);
                 }
@@ -1336,6 +1342,9 @@ impl App {
         }
         match pointer {
             widget::Pointer::Focus => {}
+            widget::Pointer::Fold { line } => {
+                return self.edit(Action::Edit(Command::ToggleFold { line }));
+            }
             widget::Pointer::Moved => self.hide_popup(),
             widget::Pointer::Bulb => {
                 self.hide_popup();

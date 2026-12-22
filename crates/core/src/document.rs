@@ -345,8 +345,12 @@ impl Document {
         if !keeps_snippet {
             v.tab_stops = None;
         }
+        let everything = cmd == Command::SelectAll;
         self.run(v, cmd, ctx);
         v.sync_auto_closed(self.buffer.rope());
+        if !everything {
+            v.reveal_cursors();
+        }
         // Leaving the inserted text ends the snippet.
         if let Some(t) = &v.tab_stops {
             let head = v.selection.primary().head;
@@ -416,6 +420,29 @@ impl Document {
             Command::DuplicateLines { down } => self.duplicate_lines(v, down, ctx.now),
             Command::DeleteLines => self.delete_lines(v, ctx.now),
             Command::LeaveSnippet => v.tab_stops = None,
+            Command::ToggleFold { line } => {
+                let rope = self.buffer.rope();
+                if !v.folds.unfold(rope, line) {
+                    v.folds.fold(rope, line);
+                    v.leave_folds();
+                }
+            }
+            Command::Fold | Command::Unfold | Command::ToggleFoldHere => {
+                let rope = self.buffer.rope();
+                for r in v.selection.ranges() {
+                    let line = rope.char_to_line(r.head);
+                    let opened = cmd != Command::Fold && v.folds.unfold(rope, line);
+                    if !opened && cmd != Command::Unfold {
+                        v.folds.fold_around(rope, line);
+                    }
+                }
+                v.leave_folds();
+            }
+            Command::FoldAll => {
+                v.folds.fold_all(self.buffer.rope());
+                v.leave_folds();
+            }
+            Command::UnfoldAll => v.folds.clear(),
             Command::Complete(c) => self.complete(v, c, ctx.now),
             Command::DeleteBackward => self.delete(v, false, ctx.now),
             Command::DeleteForward => self.delete(v, true, ctx.now),
@@ -452,6 +479,8 @@ impl Document {
     fn move_selection(&mut self, v: &mut View, m: Movement, extend: bool, page_lines: usize) {
         self.history.break_group();
         let rope = self.buffer.rope();
+        let rows = v.folds.rows(rope);
+        let folds = &v.folds;
         v.selection = v.selection.transform(|r| {
             // Left/Right without Shift collapse a selection to its edge.
             if !extend && !r.is_empty() {
@@ -462,7 +491,19 @@ impl Document {
                 }
             }
             let horiz = if m.is_vertical() { r.horiz } else { None };
-            let (head, horiz) = movement::move_head(rope, r.head, horiz, m, page_lines);
+            let (head, horiz) = movement::move_head(rope, &rows, r.head, horiz, m, page_lines);
+            // Over a folded block, not into it.
+            let head = match (m, folds.around(head)) {
+                (Movement::Left | Movement::WordLeft, Some((line, _))) => line,
+                (Movement::Right | Movement::WordRight, Some((_, after))) => {
+                    if after > rope.len_chars() {
+                        r.head
+                    } else {
+                        after
+                    }
+                }
+                _ => head,
+            };
             Range {
                 anchor: if extend { r.anchor } else { head },
                 head,
@@ -508,7 +549,9 @@ impl Document {
         let last = rope.len_lines() - 1;
         let (first, end) = (from.0.min(last), to.0.min(last));
         let left = from.1.min(to.1);
+        let rows = v.folds.rows(rope);
         let mut ranges: Vec<Range> = (first.min(end)..=first.max(end))
+            .filter(|&line| !rows.is_hidden(line))
             .filter(|&line| left == 0 || visual_col(rope, line_end(rope, line)) >= left)
             .map(|line| {
                 Range::new(
@@ -536,12 +579,13 @@ impl Document {
         // Ranges are sorted: the first is the topmost, the last the bottommost.
         let edge = if down { ranges.last() } else { ranges.first() };
         let Some(&edge) = edge else { return };
-        let line = rope.char_to_line(edge.head);
-        if (!down && line == 0) || (down && line + 1 >= rope.len_lines()) {
+        let rows = v.folds.rows(rope);
+        let row = rows.row_of(rope.char_to_line(edge.head));
+        if (!down && row == 0) || (down && row + 1 >= rows.count(rope.len_lines())) {
             return;
         }
         let m = if down { Movement::Down } else { Movement::Up };
-        let (head, horiz) = movement::move_head(rope, edge.head, edge.horiz, m, 1);
+        let (head, horiz) = movement::move_head(rope, &rows, edge.head, edge.horiz, m, 1);
         // The new cursor keeps the desired column: further steps stay aligned.
         v.selection = v.selection.with_primary(Range {
             anchor: head,

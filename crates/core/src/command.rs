@@ -114,6 +114,18 @@ pub enum Command {
     BackTab,
     /// Esc in uno snippet: i tab stop non servono più, la selezione resta.
     LeaveSnippet,
+    /// Comprime il blocco che inizia a questa riga, o lo riapre.
+    ToggleFold {
+        line: usize,
+    },
+    /// Comprime il blocco più interno ancora aperto intorno a ogni cursore.
+    Fold,
+    /// Riapre il blocco compresso alla riga di ogni cursore.
+    Unfold,
+    /// Riapre quello alla riga del cursore, altrimenti comprime.
+    ToggleFoldHere,
+    FoldAll,
+    UnfoldAll,
 }
 
 /// Cosa seleziona un click ripetuto.

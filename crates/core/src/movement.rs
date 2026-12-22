@@ -3,6 +3,7 @@
 use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::folding::Rows;
 use crate::grapheme::{
     line_end, line_start, line_text, next_grapheme_boundary, pos_at_visual_col,
     prev_grapheme_boundary, visual_col,
@@ -34,9 +35,11 @@ impl Movement {
 }
 
 /// New head position (and desired column) after moving `head` by `m`.
-/// `horiz` is the desired visual column kept by vertical moves.
+/// `horiz` is the desired visual column kept by vertical moves, which go by
+/// the `rows` on screen.
 pub fn move_head(
     rope: &Rope,
+    rows: &Rows,
     head: usize,
     horiz: Option<usize>,
     m: Movement,
@@ -47,10 +50,10 @@ pub fn move_head(
     let pos = match m {
         Movement::Left => prev_grapheme_boundary(rope.slice(..), head),
         Movement::Right => next_grapheme_boundary(rope.slice(..), head),
-        Movement::Up => return vertical(rope, head, horiz, -1),
-        Movement::Down => return vertical(rope, head, horiz, 1),
-        Movement::PageUp => return vertical(rope, head, horiz, -page),
-        Movement::PageDown => return vertical(rope, head, horiz, page),
+        Movement::Up => return vertical(rope, rows, head, horiz, -1),
+        Movement::Down => return vertical(rope, rows, head, horiz, 1),
+        Movement::PageUp => return vertical(rope, rows, head, horiz, -page),
+        Movement::PageDown => return vertical(rope, rows, head, horiz, page),
         Movement::WordLeft => word_left(rope, head),
         Movement::WordRight => word_right(rope, head),
         Movement::LineStart => smart_line_start(rope, head),
@@ -63,21 +66,23 @@ pub fn move_head(
 
 fn vertical(
     rope: &Rope,
+    rows: &Rows,
     head: usize,
     horiz: Option<usize>,
     delta: isize,
 ) -> (usize, Option<usize>) {
     let col = horiz.unwrap_or_else(|| visual_col(rope, head));
-    let line = rope.char_to_line(head) as isize;
-    let last = rope.len_lines() as isize - 1;
+    let line = rows.row_of(rope.char_to_line(head)) as isize;
+    let last = rows.count(rope.len_lines()) as isize - 1;
     let target = line + delta;
     // Past the first/last line: go to the document edge, keeping the column.
     let pos = if target < 0 {
         0
     } else if target > last {
-        rope.len_chars()
+        // The end of the text, or of the last line shown.
+        line_end(rope, rows.line_of(last as usize))
     } else {
-        pos_at_visual_col(rope, target as usize, col)
+        pos_at_visual_col(rope, rows.line_of(target as usize), col)
     };
     (pos, Some(col))
 }
@@ -210,7 +215,7 @@ mod tests {
     use super::*;
 
     fn mv(text: &str, head: usize, m: Movement) -> usize {
-        move_head(&Rope::from_str(text), head, None, m, 10).0
+        move_head(&Rope::from_str(text), &Rows::default(), head, None, m, 10).0
     }
 
     #[test]
@@ -251,11 +256,11 @@ mod tests {
     fn vertical_keeps_desired_column() {
         let rope = Rope::from_str("long line here\nab\nanother long line");
         // From col 10 on line 0, down to the short line, then down again.
-        let (p, h) = move_head(&rope, 10, None, Movement::Down, 10);
+        let (p, h) = move_head(&rope, &Rows::default(), 10, None, Movement::Down, 10);
         assert_eq!((p, h), (17, Some(10))); // end of "ab"
-        let (p, h) = move_head(&rope, p, h, Movement::Down, 10);
+        let (p, h) = move_head(&rope, &Rows::default(), p, h, Movement::Down, 10);
         assert_eq!(p, 18 + 10);
-        let (p, _) = move_head(&rope, p, h, Movement::Up, 10);
+        let (p, _) = move_head(&rope, &Rows::default(), p, h, Movement::Up, 10);
         assert_eq!(p, 17);
     }
 
@@ -263,7 +268,7 @@ mod tests {
     fn vertical_uses_visual_columns() {
         // "日本" is 4 cells: col 2 on line 1 lands after "日".
         let rope = Rope::from_str("abcd\n日本");
-        let (p, _) = move_head(&rope, 2, None, Movement::Down, 10);
+        let (p, _) = move_head(&rope, &Rows::default(), 2, None, Movement::Down, 10);
         assert_eq!(p, 6);
     }
 
@@ -278,9 +283,9 @@ mod tests {
     fn page_moves() {
         let text: String = (0..30).map(|i| format!("{i:02}\n")).collect();
         let rope = Rope::from_str(&text);
-        let (p, _) = move_head(&rope, 1, None, Movement::PageDown, 10);
+        let (p, _) = move_head(&rope, &Rows::default(), 1, None, Movement::PageDown, 10);
         assert_eq!((rope.char_to_line(p), p - rope.line_to_char(10)), (10, 1));
-        let (p, _) = move_head(&rope, p, None, Movement::PageUp, 25);
+        let (p, _) = move_head(&rope, &Rows::default(), p, None, Movement::PageUp, 25);
         assert_eq!(p, 0);
     }
 

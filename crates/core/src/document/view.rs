@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use ropey::Rope;
 
 use super::Document;
+use crate::folding::{Folds, Rows};
 use crate::selection::{Range, Selection};
 use crate::transaction::{Assoc, Change, Transaction};
 
@@ -22,6 +23,7 @@ pub(super) struct View {
     /// Where the closing brackets and quotes inserted by the editor are,
     /// while the cursor is before them: typing one skips it.
     pub auto_closed: Vec<usize>,
+    pub folds: Folds,
 }
 
 /// A cursor at the start: the view of a pane that never showed the document.
@@ -29,6 +31,7 @@ static START: LazyLock<View> = LazyLock::new(|| View {
     selection: Selection::point(0),
     tab_stops: None,
     auto_closed: Vec::new(),
+    folds: Folds::default(),
 });
 
 impl Default for View {
@@ -61,6 +64,27 @@ impl View {
         }
         if let Some(t) = &mut self.tab_stops {
             t.map(txn);
+        }
+        self.folds.map(txn);
+    }
+
+    /// The selections leave what was just folded, for the end of the line
+    /// that stays.
+    pub fn leave_folds(&mut self) {
+        let out = |pos| self.folds.around(pos).map_or(pos, |(line, _)| line);
+        self.selection = self.selection.transform(|r| Range {
+            anchor: out(r.anchor),
+            head: out(r.head),
+            horiz: r.horiz,
+        });
+    }
+
+    /// Whatever hides a cursor opens.
+    pub fn reveal_cursors(&mut self) {
+        if !self.folds.is_empty() {
+            for r in self.selection.ranges() {
+                self.folds.reveal(r.head);
+            }
         }
     }
 }
@@ -108,6 +132,12 @@ impl Document {
         &self.views.get(&pane).unwrap_or(&START).selection
     }
 
+    /// Which lines `pane` shows, and where: some may be folded.
+    pub fn rows(&self, pane: PaneId) -> Rows {
+        let view = self.views.get(&pane).unwrap_or(&START);
+        view.folds.rows(self.rope())
+    }
+
     /// Inside a snippet: Tab goes to its next tab stop.
     pub fn in_snippet(&self, pane: PaneId) -> bool {
         self.views.get(&pane).is_some_and(|v| v.tab_stops.is_some())
@@ -115,24 +145,22 @@ impl Document {
 
     /// `to` starts where `from` is (a split).
     pub(crate) fn copy_view(&mut self, from: PaneId, to: PaneId) {
-        let selection = self.selection(from).clone();
-        self.views.insert(
-            to,
-            View {
-                selection,
-                // Two views filling the same placeholders would fight.
-                tab_stops: None,
-                auto_closed: Vec::new(),
-            },
-        );
+        let view = self.views.get(&from).unwrap_or(&START);
+        let copy = View {
+            selection: view.selection.clone(),
+            // Two views filling the same placeholders would fight.
+            tab_stops: None,
+            auto_closed: Vec::new(),
+            folds: view.folds.clone(),
+        };
+        self.views.insert(to, copy);
     }
 
     /// The view `pane` had in the last session (the text may be shorter now).
     pub(crate) fn restore_view(&mut self, pane: PaneId, selection: &Selection) {
         let view = View {
             selection: selection.clamp(self.rope().len_chars()),
-            tab_stops: None,
-            auto_closed: Vec::new(),
+            ..View::default()
         };
         self.views.insert(pane, view);
     }
