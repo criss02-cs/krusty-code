@@ -1,8 +1,9 @@
 use ropey::Rope;
+use serde::{Deserialize, Serialize};
 
 /// Sostituisce `deleted` (che inizia all'offset `at`) con `inserted`.
 /// Il testo cancellato è salvato per poter invertire la modifica.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub at: usize,
     pub deleted: String,
@@ -40,7 +41,7 @@ pub struct AppliedTxn {
 
 /// Insieme atomico di modifiche. Le `Change` sono ordinate, disgiunte e
 /// espresse nelle coordinate del documento *prima* della transazione.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transaction {
     changes: Vec<Change>,
 }

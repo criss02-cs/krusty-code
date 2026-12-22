@@ -203,3 +203,36 @@ fn lines_are_commented_with_ctrl_k() {
     ui.chord("u", MOD);
     assert_eq!(text(&ui), "a = 1\nb = 2\n");
 }
+
+#[test]
+fn alt_and_drag_select_columns() {
+    let (_dir, _path, mut ui) = open("columns", "abcdef\nx\nabcdef\n");
+    let (x, y, line) = ui.mark_position();
+    let y = y + line / 2.0;
+    // From column 2 or so: the line in the middle is shorter.
+    let alt = |ui: &mut Ui, m| {
+        ui.event(iced::Event::Keyboard(
+            iced::keyboard::Event::ModifiersChanged(m),
+        ));
+    };
+    alt(&mut ui, Modifiers::ALT);
+    ui.move_to(x + 36.0, y);
+    ui.press();
+    ui.move_to(x + 56.0, y + line);
+    ui.move_to(x + 56.0, y + 2.0 * line);
+    ui.release();
+    alt(&mut ui, Modifiers::empty());
+    // Moving on after the button is released changes nothing.
+    ui.move_to(x + 300.0, y);
+    let ranges = ui.app.ws.selection().ranges().to_vec();
+    assert_eq!(ranges.len(), 2, "{ranges:?}");
+    assert!(!ranges[0].is_empty());
+    assert_eq!(ranges[1].from(), ranges[0].from() + 9);
+    assert_eq!(ranges[1].to(), ranges[0].to() + 9);
+    ui.type_text("-");
+    let text = ui.app.doc().rope().to_string();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[1], "x");
+    assert_eq!(lines[0], lines[2]);
+    assert!(lines[0].contains('-'));
+}

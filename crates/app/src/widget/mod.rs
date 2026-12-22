@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use editor_core::grapheme::{line_end, line_start, line_text};
+use editor_core::grapheme::{line_end, line_start, line_text, visual_col};
 use editor_core::ropey::Rope;
 use editor_core::{Command, DocId, Document, Movement, PaneId, Range, Searcher, Selection, Unit};
 use editor_git::Kind;
@@ -404,6 +404,8 @@ struct State {
     preedit: Option<input_method::Preedit>,
     /// Left button held after a click in the editor: moving extends the selection.
     is_dragging: bool,
+    /// Alt+drag selects columns: where it started and the last corner.
+    drag_columns: Option<((usize, usize), (usize, usize))>,
     /// After a double or triple click the drag goes by words or lines: the
     /// unit, where it started, where the mouse was last.
     drag_unit: Option<(Unit, usize, usize)>,
@@ -452,6 +454,7 @@ impl Default for State {
             told_scroll: None,
             preedit: None,
             is_dragging: false,
+            drag_columns: None,
             drag_unit: None,
             last_click: None,
             hold: false,
@@ -583,6 +586,7 @@ impl Focusable for State {
     fn unfocus(&mut self) {
         self.is_focused = false;
         self.is_dragging = false;
+        self.drag_columns = None;
     }
 }
 
@@ -607,6 +611,7 @@ impl State {
         });
         self.doc_id = Some(id);
         self.is_dragging = false;
+        self.drag_columns = None;
         self.preedit = None;
     }
 
@@ -691,6 +696,32 @@ impl State {
         let byte = rope.line_to_byte(line) + piece.byte_at_x(x, style.line_height);
         rope.byte_to_char(byte.min(rope.len_bytes()))
             .min(line_end(rope, line))
+    }
+
+    /// The line and the visual column at `point`, also past the end of the
+    /// line: a corner of a rectangle.
+    fn corner_at(&self, doc: &Document, bounds: Rectangle, point: Point) -> (usize, usize) {
+        let Some(style) = self.style() else {
+            return (0, 0);
+        };
+        let rope = doc.rope();
+        let geo = Geometry::new(bounds, style, rope.len_lines());
+        let y = ((point.y - bounds.y + self.scroll.y) / style.line_height).max(0.0);
+        let line = (y as usize).min(rope.len_lines() - 1);
+        let past = {
+            let mut fonts = lock_fonts();
+            let mut cache = self.cache.borrow_mut();
+            let piece = self.piece(fonts.raw(), &mut cache, style, doc, line);
+            point.x - piece.left(geo.origin_x, self.scroll.x) - piece.end()
+        };
+        if past > 0.0 {
+            let more = (past / style.char_width).round() as usize;
+            return (line, visual_col(rope, line_end(rope, line)) + more);
+        }
+        // On the line, not below the last one.
+        let y = bounds.y - self.scroll.y + (line as f32 + 0.5) * style.line_height;
+        let pos = self.pos_at(doc, bounds, Point::new(point.x, y));
+        (line, visual_col(rope, pos))
     }
 
     /// The char under `point` if it is on the text of a line (not past its
@@ -1281,9 +1312,11 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                             shell.request_redraw();
                             return;
                         }
-                        // Alt+click adds a cursor; it does not start a drag.
+                        // Alt+click adds a cursor, dragging selects columns.
                         let command = if state.modifiers.alt() {
                             state.last_click = None;
+                            let corner = state.corner_at(self.doc, bounds, point);
+                            state.drag_columns = Some((corner, corner));
                             Command::AddCursor { pos }
                         } else {
                             state.is_dragging = true;
@@ -1313,6 +1346,18 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 }
                 shell.request_redraw();
             }
+            Event::Mouse(mouse::Event::CursorMoved { position })
+                if state.drag_columns.is_some() =>
+            {
+                let to = state.corner_at(self.doc, bounds, *position);
+                if let Some((from, last)) = &mut state.drag_columns
+                    && *last != to
+                {
+                    *last = to;
+                    let command = Command::SelectColumns { from: *from, to };
+                    self.publish(shell, state, command, bounds.height);
+                }
+            }
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.is_dragging => {
                 // Outside the widget too: dragging past the edges scrolls via
                 // the cursor-following logic.
@@ -1334,6 +1379,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.is_dragging = false;
+                state.drag_columns = None;
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let over = state.scrollbar_at(self.doc, bounds, *position).is_some();

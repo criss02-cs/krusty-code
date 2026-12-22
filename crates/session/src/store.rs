@@ -11,9 +11,11 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::{Doc, Session, Snapshot, VERSION};
+use crate::{Doc, Session, Snapshot, Undo, VERSION};
 
 const SESSION: &str = "session.json";
+/// Apart from the session: without it only the undo is lost.
+const UNDO: &str = "undo.json";
 const LOCK: &str = "lock";
 /// Left by a crash; holds the path of its report.
 const CRASH: &str = "crash";
@@ -46,6 +48,7 @@ pub struct Loaded {
     /// (or of a session that cannot be read), with their texts.
     pub orphans: Vec<(Doc, String)>,
     pub crash: Option<Crash>,
+    pub undo: Vec<Undo>,
 }
 
 impl Loaded {
@@ -124,6 +127,10 @@ impl Store {
             texts,
             orphans,
             crash,
+            undo: fs::read(store.dir.join(UNDO))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default(),
         };
         Ok((store, loaded))
     }
@@ -169,6 +176,11 @@ impl Store {
             files.insert(text.key, file);
         }
         self.commit(&session, files)
+    }
+
+    pub fn write_undo(&self, undo: &[Undo]) -> io::Result<()> {
+        let json = serde_json::to_vec(undo).map_err(io::Error::other)?;
+        editor_core::save::save(&self.dir.join(UNDO), |w| w.write_all(&json))
     }
 
     /// The documents went on in the session of another folder: this one

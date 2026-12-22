@@ -45,6 +45,12 @@ pub enum Command {
     /// Ctrl+Shift+L: tutte le occorrenze della selezione (o della parola).
     SelectAllOccurrences,
     SelectAll,
+    /// Alt+trascinamento: il rettangolo tra due angoli `(riga, colonna
+    /// visiva)`, un range per riga.
+    SelectColumns {
+        from: (usize, usize),
+        to: (usize, usize),
+    },
     /// Doppio e triplo click (e trascinamento): dalla parola o riga in
     /// `origin` a quella in `pos`, intere.
     SelectUnits {

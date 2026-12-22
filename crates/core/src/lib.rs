@@ -30,6 +30,7 @@ pub use command::{Command, Completion, Unit};
 pub use document::{Ctx, DiskChange, Document, PaneId};
 pub use editing::{Editing, Tags};
 pub use encoding::Encoding;
+pub use history::SavedHistory;
 pub use line_ending::LineEnding;
 pub use movement::Movement;
 pub use ropey;

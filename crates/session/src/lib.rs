@@ -14,7 +14,7 @@ mod store;
 use std::path::PathBuf;
 
 use editor_core::ropey::Rope;
-use editor_core::{Encoding, LineEnding};
+use editor_core::{Encoding, LineEnding, SavedHistory};
 use serde::{Deserialize, Serialize};
 
 pub use saver::Saver;
@@ -147,6 +147,15 @@ pub struct Sidebar {
 pub struct Terminal {
     pub visible: bool,
     pub height: f32,
+}
+
+/// The undo of a document, written when the editor ends.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Undo {
+    pub path: Option<PathBuf>,
+    /// Of the text it is for (`Document::text_hash`).
+    pub hash: u64,
+    pub history: SavedHistory,
 }
 
 /// The session at one moment, with the texts to copy. Cheap to make: the

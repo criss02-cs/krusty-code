@@ -13,12 +13,14 @@ use std::time::Instant;
 
 use ropey::Rope;
 
-use crate::buffer::Buffer;
+use crate::buffer::{Buffer, ContentHash};
 use crate::command::{Command, Completion};
 use crate::editing::{Editing, closing};
 use crate::encoding::Encoding;
-use crate::grapheme::{next_grapheme_boundary, prev_grapheme_boundary, visual_col};
-use crate::history::{EditKind, History};
+use crate::grapheme::{
+    line_end, next_grapheme_boundary, pos_at_visual_col, prev_grapheme_boundary, visual_col,
+};
+use crate::history::{EditKind, History, SavedHistory};
 use crate::indent::{Prefs, Settings};
 use crate::line_ending::LineEnding;
 use crate::movement::{self, Movement};
@@ -117,6 +119,32 @@ impl Document {
         // No entry has this id.
         doc.saved_state = u64::MAX;
         doc
+    }
+
+    /// Its undo, to be given back to the same text by [`Self::restore_undo`].
+    pub fn saved_undo(&self, max: usize) -> Option<SavedHistory> {
+        self.history.saved(self.saved_state, max)
+    }
+
+    /// For a document just opened (or recovered) with the text of then.
+    pub fn restore_undo(&mut self, saved: SavedHistory) {
+        let modified = self.is_modified();
+        let saved_state = saved.saved_state;
+        self.history = History::restore(saved);
+        self.saved_state = if modified {
+            saved_state
+        } else {
+            self.history.state_id()
+        };
+    }
+
+    /// Tells one text from another.
+    pub fn text_hash(&self) -> u64 {
+        let mut hash = ContentHash::new();
+        for chunk in self.rope().chunks() {
+            hash.write(chunk.as_bytes());
+        }
+        hash.finish()
     }
 
     /// The configured indentation: recomputes the settings with it.
@@ -329,6 +357,7 @@ impl Document {
                 self.history.break_group();
                 v.selection = Selection::single(Range::new(0, self.rope().len_chars()));
             }
+            Command::SelectColumns { from, to } => self.select_columns(v, from, to),
             Command::SelectUnits { unit, origin, pos } => self.select_units(v, unit, origin, pos),
             Command::ReplaceRanges(edits) => self.replace_ranges(v, edits, ctx.now),
             Command::CollapseToPrimary => {
@@ -437,6 +466,36 @@ impl Document {
             return;
         }
         v.selection = v.selection.with_primary(Range::point(pos));
+    }
+
+    /// The rectangle between two corners, `(line, visual column)`: a range
+    /// per line, a cursor if it has no width. The lines that end before it
+    /// are left out.
+    fn select_columns(&mut self, v: &mut View, from: (usize, usize), to: (usize, usize)) {
+        self.history.break_group();
+        let rope = self.rope();
+        let last = rope.len_lines() - 1;
+        let (first, end) = (from.0.min(last), to.0.min(last));
+        let left = from.1.min(to.1);
+        let mut ranges: Vec<Range> = (first.min(end)..=first.max(end))
+            .filter(|&line| left == 0 || visual_col(rope, line_end(rope, line)) >= left)
+            .map(|line| {
+                Range::new(
+                    pos_at_visual_col(rope, line, from.1),
+                    pos_at_visual_col(rope, line, to.1),
+                )
+            })
+            .collect();
+        // The view follows the mouse.
+        let primary = if end >= first {
+            ranges.len().saturating_sub(1)
+        } else {
+            0
+        };
+        if ranges.is_empty() {
+            ranges.push(Range::point(line_end(rope, end)));
+        }
+        v.selection = Selection::new(ranges, primary);
     }
 
     fn add_cursor_vertical(&mut self, v: &mut View, down: bool) {
@@ -1167,6 +1226,69 @@ mod tests {
         // ...but never the last one.
         t.run(Command::AddCursor { pos: 7 });
         assert_eq!(ranges(&t), [Range::point(7)]);
+    }
+
+    #[test]
+    fn a_rectangle_of_columns() {
+        let mut t = T::new("abcdef\nab\n\tcd\nabc\n");
+        let corners = |t: &mut T, from, to| {
+            t.run(Command::SelectColumns { from, to });
+            ranges(t)
+                .iter()
+                .map(|r| (r.anchor, r.head))
+                .collect::<Vec<_>>()
+        };
+        // The tab is 4 columns wide; "ab" is too short.
+        assert_eq!(
+            corners(&mut t, (0, 3), (3, 5)),
+            [(3, 5), (10, 12), (17, 17)]
+        );
+        assert_eq!(t.head(), 17);
+        // Upwards and to the left: the heads on the left, the primary above.
+        assert_eq!(corners(&mut t, (1, 2), (0, 1)), [(2, 1), (9, 8)]);
+        assert_eq!(t.head(), 1);
+        // Without width: cursors, also on empty lines at column 0.
+        assert_eq!(corners(&mut t, (3, 0), (9, 0)), [(14, 14), (18, 18)]);
+        assert_eq!(corners(&mut t, (1, 9), (1, 9)), [(9, 9)]);
+    }
+
+    #[test]
+    fn the_undo_survives_a_restart() {
+        let mut t = T::new("a");
+        t.mv(Movement::DocEnd, false).typ("b");
+        t.run(Command::InsertNewline).typ("c");
+        let old = &t.doc;
+        let reopen = |max| {
+            let mut doc = Document::recovered(
+                None,
+                &old.rope().to_string(),
+                LineEnding::Lf,
+                Encoding::Utf8,
+                None,
+            );
+            assert_eq!(doc.text_hash(), old.text_hash());
+            doc.restore_undo(old.saved_undo(max).unwrap());
+            doc
+        };
+        let mut doc = reopen(1000);
+        assert!(doc.is_modified());
+        let ctx = Ctx {
+            page_lines: 10,
+            now: Instant::now(),
+        };
+        while doc.history.can_undo() {
+            assert!(doc.is_modified());
+            doc.execute(PANE, Command::Undo, &ctx);
+        }
+        assert_eq!(doc.rope().to_string(), "a");
+        assert!(!doc.is_modified());
+        doc.execute(PANE, Command::Redo, &ctx);
+        assert!(doc.is_modified());
+        // Cut short, the text of the file cannot be reached any more.
+        let mut doc = reopen(1);
+        doc.execute(PANE, Command::Undo, &ctx);
+        assert!(!doc.history.can_undo() && doc.is_modified());
+        assert_ne!(doc.rope().to_string(), "a");
     }
 
     #[test]

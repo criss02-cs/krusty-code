@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use ropey::Rope;
+use serde::{Deserialize, Serialize};
 
 use crate::selection::Selection;
 use crate::transaction::Transaction;
@@ -19,7 +20,7 @@ pub enum EditKind {
     Other,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Entry {
     /// Applicate in ordine; l'undo applica le inverse in ordine inverso.
     /// Tenerle separate evita di dover comporre transazioni.
@@ -27,6 +28,23 @@ struct Entry {
     sel_before: Selection,
     sel_after: Selection,
     id: u64,
+}
+
+impl Entry {
+    fn bytes(&self) -> usize {
+        let changes = self.txns.iter().flat_map(Transaction::changes);
+        changes.map(|c| c.deleted.len() + c.inserted.len()).sum()
+    }
+}
+
+/// The undo of a document, to go on after a restart. Only for the same text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedHistory {
+    undo: Vec<Entry>,
+    redo: Vec<Entry>,
+    next_id: u64,
+    /// The state (`History::state_id`) that is in the file.
+    pub(crate) saved_state: u64,
 }
 
 /// Undo/redo come due stack di transazioni (mai copie del testo).
@@ -123,6 +141,50 @@ impl History {
     /// "modified" flag: undoing back to the saved state clears it.
     pub fn state_id(&self) -> u64 {
         self.undo.last().map_or(0, |e| e.id)
+    }
+
+    /// What to keep of it, up to `max` bytes of text: the steps closest to
+    /// now. `None`: there is nothing.
+    pub fn saved(&self, saved_state: u64, max: usize) -> Option<SavedHistory> {
+        if self.undo.is_empty() && self.redo.is_empty() {
+            return None;
+        }
+        let mut left = max;
+        let mut closest = |entries: &[Entry]| {
+            let fits = entries.iter().rev().take_while(|e| {
+                let bytes = e.bytes();
+                let fits = bytes <= left;
+                left = if fits { left - bytes } else { 0 };
+                fits
+            });
+            entries.len() - fits.count()
+        };
+        let (undo, redo) = (closest(&self.undo), closest(&self.redo));
+        // Below the oldest step kept the state is 0, whatever it was.
+        let bottom = undo.checked_sub(1).map_or(0, |i| self.undo[i].id);
+        let (undo, redo) = (&self.undo[undo..], &self.redo[redo..]);
+        let saved_state = if saved_state == bottom {
+            0
+        } else if undo.iter().chain(redo).any(|e| e.id == saved_state) {
+            saved_state
+        } else {
+            u64::MAX
+        };
+        Some(SavedHistory {
+            undo: undo.to_vec(),
+            redo: redo.to_vec(),
+            next_id: self.next_id,
+            saved_state,
+        })
+    }
+
+    pub fn restore(saved: SavedHistory) -> Self {
+        Self {
+            undo: saved.undo,
+            redo: saved.redo,
+            next_id: saved.next_id,
+            ..Self::default()
+        }
     }
 
     pub fn can_undo(&self) -> bool {

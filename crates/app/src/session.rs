@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use editor_core::workspace::PaneTabs;
 use editor_core::{DocId, Document, PaneId, Range, Selection, Workspace};
-use editor_session::{Backup, Doc, Layout, Loaded, Pane, Saver, Snapshot, Store, Tab, Text};
+use editor_session::{Backup, Doc, Layout, Loaded, Pane, Saver, Snapshot, Store, Tab, Text, Undo};
 use iced::widget::pane_grid::{Axis, Configuration};
 
 use crate::modal::{Choice, Modal};
@@ -35,6 +35,9 @@ impl Scrolls {
             .retain(|(pane, doc), _| ws.tabs(*pane).contains(doc));
     }
 }
+
+/// The text of the undo kept for each document, in bytes.
+const MAX_UNDO: usize = 4 << 20;
 
 #[derive(Default)]
 pub struct Session {
@@ -156,13 +159,45 @@ impl App {
     /// Writes everything now. False: it is not safe to quit without asking.
     pub(crate) fn flush_session(&mut self) -> bool {
         self.sync_session();
-        match self.session.saver.as_ref().map(Saver::flush) {
+        match self.session.saver.as_ref().map(|s| s.finish(self.undo())) {
             Some(Ok(())) => true,
             Some(Err(e)) => {
                 self.notice = Some(format!("Copie di sicurezza non scritte: {e}"));
                 false
             }
             None => false,
+        }
+    }
+
+    fn undo(&self) -> Vec<Undo> {
+        let docs = self.ws.ids().filter_map(|id| self.ws.get(id));
+        let undo = docs.filter_map(|doc| {
+            let history = doc.saved_undo(MAX_UNDO)?;
+            Some(Undo {
+                path: doc.buffer().path().map(Path::to_path_buf),
+                hash: doc.text_hash(),
+                history,
+            })
+        });
+        undo.collect()
+    }
+
+    /// Gives the undo back to the documents whose text is still the same.
+    fn restore_undo(&mut self, mut undo: Vec<Undo>) {
+        let ids: Vec<DocId> = self.ws.ids().collect();
+        for id in ids {
+            let Some(doc) = self.ws.get_mut(id) else {
+                continue;
+            };
+            let path = doc.buffer().path();
+            if !undo.iter().any(|u| u.path.as_deref() == path) {
+                continue;
+            }
+            let hash = doc.text_hash();
+            let same = |u: &Undo| u.path.as_deref() == path && u.hash == hash;
+            if let Some(i) = undo.iter().position(same) {
+                doc.restore_undo(undo.swap_remove(i).history);
+            }
         }
     }
 
@@ -262,6 +297,10 @@ impl App {
                 document = recovered(&Doc { path: None, ..doc }, &text);
             }
             self.ws.add_background(document);
+        }
+        // The tabs that stayed have their own.
+        if !keep {
+            self.restore_undo(loaded.undo);
         }
         if let Some(path) = requested.filter(|_| !keep)
             && let Err(e) = self.ws.open(&path)
@@ -558,6 +597,34 @@ mod tests {
         ui.chord("s", MOD);
         assert_eq!(std::fs::read_to_string(&crlf).unwrap(), "xuno\r\ndue\r\n");
         assert_eq!(ui.app.snapshot().texts.iter().flatten().count(), 1);
+    }
+
+    #[test]
+    fn the_undo_comes_back() {
+        let (dir, root) = project("session-undo");
+        let file = root.join("a.txt");
+        std::fs::write(&file, "uno\n").unwrap();
+        let mut ui = start(&dir, &root, Some(&file));
+        ui.type_text("x");
+        ui.chord("s", MOD);
+        ui.type_text("y");
+        assert_eq!(text(&ui), "xyuno\n");
+        quit(ui, &dir);
+        let mut ui = start(&dir, &root, None);
+        assert_eq!(text(&ui), "xyuno\n");
+        ui.chord("z", MOD);
+        assert!(!ui.app.doc().is_modified());
+        ui.chord("z", MOD);
+        assert_eq!(text(&ui), "uno\n");
+        assert!(ui.app.doc().is_modified());
+        ui.chord("z", MOD | Modifiers::SHIFT);
+        ui.chord("s", MOD);
+        quit(ui, &dir);
+        // Another text: the undo is not for it.
+        std::fs::write(&file, "altro\n").unwrap();
+        let mut ui = start(&dir, &root, None);
+        ui.chord("z", MOD);
+        assert_eq!(text(&ui), "altro\n");
     }
 
     #[test]

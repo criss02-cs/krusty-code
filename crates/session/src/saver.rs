@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{Snapshot, Store};
+use crate::{Snapshot, Store, Undo};
 
 /// Writes after this time without changes.
 const IDLE: Duration = Duration::from_secs(2);
@@ -24,6 +24,7 @@ enum Msg {
     Switch(Box<Store>),
     Flush {
         crash: Option<PathBuf>,
+        undo: Option<Vec<Undo>>,
         reply: Sender<Result<(), String>>,
     },
 }
@@ -72,17 +73,22 @@ impl Saver {
 
     /// Writes the last snapshot now, and waits for it.
     pub fn flush(&self) -> Result<(), String> {
-        self.flush_with(None)
+        self.flush_with(None, None)
+    }
+
+    /// The same, with the undo of the documents: the editor is ending.
+    pub fn finish(&self, undo: Vec<Undo>) -> Result<(), String> {
+        self.flush_with(None, Some(undo))
     }
 
     /// The same, and the next start will ask before restoring.
     pub fn crashed(&self, report: &Path) -> Result<(), String> {
-        self.flush_with(Some(report.to_path_buf()))
+        self.flush_with(Some(report.to_path_buf()), None)
     }
 
-    fn flush_with(&self, crash: Option<PathBuf>) -> Result<(), String> {
+    fn flush_with(&self, crash: Option<PathBuf>, undo: Option<Vec<Undo>>) -> Result<(), String> {
         let (reply, rx) = channel();
-        let _ = self.tx.send(Msg::Flush { crash, reply });
+        let _ = self.tx.send(Msg::Flush { crash, undo, reply });
         rx.recv_timeout(FLUSH_TIMEOUT).unwrap_or_else(|e| {
             Err(match e {
                 RecvTimeoutError::Timeout => "il disco non risponde".to_owned(),
@@ -138,7 +144,7 @@ fn run(
                 w.latest = None;
                 continue;
             }
-            Ok(Msg::Flush { crash, reply }) => Some((crash, reply)),
+            Ok(Msg::Flush { crash, undo, reply }) => Some((crash, undo, reply)),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => {
                 let _ = w.write();
@@ -156,7 +162,11 @@ fn run(
             _ => {}
         }
         w.failing = result.is_err();
-        if let Some((crash, reply)) = reply {
+        if let Some((crash, undo, reply)) = reply {
+            // Not worth a question before closing.
+            if let Some(undo) = undo {
+                let _ = w.store.write_undo(&undo);
+            }
             if let Some(report) = crash {
                 let _ = w.store.crashed(&report);
             }

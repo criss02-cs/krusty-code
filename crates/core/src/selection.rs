@@ -1,8 +1,10 @@
+use serde::{Deserialize, Serialize};
+
 use crate::transaction::{Assoc, Transaction};
 
 /// Un intervallo selezionato. `head` è la posizione del cursore, `anchor`
 /// l'estremo fisso; se coincidono è un semplice cursore. Offset in char.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Range {
     pub anchor: usize,
     pub head: usize,
@@ -67,7 +69,7 @@ impl Range {
 }
 
 /// Insieme di range ordinati e disgiunti, con un indice di quello primario.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
     ranges: Vec<Range>,
     primary: usize,
