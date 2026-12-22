@@ -13,8 +13,8 @@ mod store;
 
 use std::path::PathBuf;
 
-use editor_core::LineEnding;
 use editor_core::ropey::Rope;
+use editor_core::{Encoding, LineEnding};
 use serde::{Deserialize, Serialize};
 
 pub use saver::Saver;
@@ -62,18 +62,26 @@ pub struct Backup {
     #[serde(default)]
     pub file: String,
     pub crlf: bool,
+    /// See `Encoding::label`; missing in the sessions of older versions.
+    #[serde(default)]
+    pub encoding: String,
     /// The hash of the file the changes were made on (see
     /// `Buffer::disk_hash`): if it is another one now, it is a conflict.
     pub disk: Option<u64>,
 }
 
 impl Backup {
-    pub fn new(line_ending: LineEnding, disk: Option<u64>) -> Self {
+    pub fn new(line_ending: LineEnding, encoding: Encoding, disk: Option<u64>) -> Self {
         Self {
             file: String::new(),
             crlf: line_ending == LineEnding::CrLf,
+            encoding: encoding.label().to_owned(),
             disk,
         }
+    }
+
+    pub fn encoding(&self) -> Encoding {
+        Encoding::from_label(&self.encoding).unwrap_or_default()
     }
 
     pub fn line_ending(&self) -> LineEnding {

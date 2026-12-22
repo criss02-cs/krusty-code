@@ -234,9 +234,9 @@ impl App {
                 (line < rope.len_lines())
                     .then(|| rope.line(line).chars().take(1000).collect::<String>())
             }
-            None => std::fs::read_to_string(path)
+            None => editor_core::encoding::read(path)
                 .ok()
-                .and_then(|t| Some(t.lines().nth(line)?.chars().take(1000).collect())),
+                .and_then(|(t, _)| Some(t.lines().nth(line)?.chars().take(1000).collect())),
         };
         text.map(|t| t.trim().to_owned()).unwrap_or_default()
     }

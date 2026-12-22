@@ -83,7 +83,9 @@ use commands::Cmd;
 use editor_config::keys::Chord;
 use editor_core::grapheme::next_grapheme_boundary;
 use editor_core::workspace::find_root;
-use editor_core::{Close, Command, DocId, Document, Movement, PaneId, Range, Tags, Workspace};
+use editor_core::{
+    Close, Command, DocId, Document, Encoding, Movement, PaneId, Range, Tags, Workspace,
+};
 use editor_project::tree::Tree;
 use editor_syntax::{Parsed, Syntax, language};
 use iced::widget::pane_grid::Axis;
@@ -1141,6 +1143,7 @@ impl App {
             Cmd::FolderOpen => self.open_folder(),
             Cmd::FileSave => self.save(self.ws.active_id(), false),
             Cmd::FileSaveAs => self.ask_path(self.ws.active_id(), false),
+            Cmd::FileToUtf8 => self.convert_to_utf8(),
             Cmd::Quit => self.request_quit(),
             Cmd::OpenLog => self.open_log(false),
             Cmd::OpenLspLog => self.open_log(true),
@@ -1554,6 +1557,20 @@ impl App {
         Task::none()
     }
 
+    fn convert_to_utf8(&mut self) -> Task<Message> {
+        let id = self.ws.active_id();
+        if let Some(doc) = self.ws.get_mut(id) {
+            let old = doc.buffer().encoding();
+            self.notice = Some(if old == Encoding::Utf8 {
+                "Il file è già in UTF-8".to_owned()
+            } else {
+                doc.set_encoding(Encoding::Utf8);
+                format!("Da {} a UTF-8 al prossimo salvataggio", old.label())
+            });
+        }
+        Task::none()
+    }
+
     /// With the session safe on disk nothing is asked: the next start brings
     /// the unsaved changes back.
     fn request_quit(&mut self) -> Task<Message> {
@@ -1855,6 +1872,7 @@ impl App {
             column,
             indent: doc.settings().indent,
             line_ending: doc.buffer().line_ending(),
+            encoding: doc.buffer().encoding(),
             servers: self.lsp.statuses(self.ws.active_id()),
             counts: self.diagnostics.counts(),
             blame: self.blame_words(line),

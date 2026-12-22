@@ -6,6 +6,7 @@ use std::time::Instant;
 use super::Document;
 use crate::buffer::ContentHash;
 use crate::diff;
+use crate::encoding::Encoding;
 use crate::line_ending::{self, LineEnding};
 
 /// What [`Document::check_disk`] found.
@@ -46,17 +47,20 @@ impl Document {
         if self.buffer.disk_hash() == Some(hash) {
             return Ok(DiskChange::Unchanged);
         }
-        let text =
-            String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let (text, encoding) = Encoding::decode(bytes)?;
         let normalized = line_ending::normalize(&text);
         if self.rope() == normalized.as_str() {
             self.buffer.set_disk_hash(Some(hash));
+            // Converted by another program: saving must not bring it back.
+            if !self.converted {
+                self.buffer.set_encoding(encoding);
+            }
             return Ok(DiskChange::Unchanged);
         }
         if self.is_modified() {
             return Ok(DiskChange::Conflict(hash));
         }
-        self.replace_with(&text, hash, now);
+        self.replace_with(&text, encoding, hash, now);
         Ok(DiskChange::Reloaded)
     }
 
@@ -70,8 +74,8 @@ impl Document {
         if self.buffer.disk_hash() == Some(hash) {
             return None;
         }
-        let same_text = std::str::from_utf8(&bytes)
-            .is_ok_and(|text| self.rope() == line_ending::normalize(text).as_str());
+        let same_text = Encoding::decode(bytes)
+            .is_ok_and(|(text, _)| self.rope() == line_ending::normalize(&text).as_str());
         (!same_text).then_some(hash)
     }
 
@@ -80,10 +84,11 @@ impl Document {
         let Some(path) = self.buffer.path().map(ToOwned::to_owned) else {
             return Ok(());
         };
-        let text = std::fs::read_to_string(&path)?;
-        let hash = ContentHash::of(text.as_bytes());
+        let bytes = std::fs::read(&path)?;
+        let hash = ContentHash::of(&bytes);
+        let (text, encoding) = Encoding::decode(bytes)?;
         self.deleted = false;
-        self.replace_with(&text, hash, now);
+        self.replace_with(&text, encoding, hash, now);
         Ok(())
     }
 
@@ -105,11 +110,12 @@ impl Document {
 
     /// The smallest edits from our text to `text`, as one transaction:
     /// cursors outside the changed parts stay where they are.
-    fn replace_with(&mut self, text: &str, hash: u64, now: Instant) {
+    fn replace_with(&mut self, text: &str, encoding: Encoding, hash: u64, now: Instant) {
         let normalized = line_ending::normalize(text);
         let edits = diff::minimize(self.rope(), vec![(0, self.rope().len_chars(), normalized)]);
         self.history.break_group();
         self.replace(edits, now);
+        self.buffer.set_encoding(encoding);
         self.buffer.set_line_ending(LineEnding::detect(text));
         self.buffer.set_disk_hash(Some(hash));
         self.mark_saved();
@@ -243,6 +249,30 @@ mod tests {
         file.write("di altri\n");
         doc.execute(PaneId::default(), Command::InsertText("c".into()), &ctx());
         assert!(doc.disk_conflict().is_some());
+    }
+
+    #[test]
+    fn the_encoding_follows_the_file() {
+        let file = TempFile::new("encoding.txt", "");
+        let read = || std::fs::read(&file.0).unwrap();
+        std::fs::write(&file.0, b"\xe8\n").unwrap();
+        let mut doc = Document::open(&file.0).unwrap();
+        // Converted here: to be saved, and an undo does not matter.
+        doc.set_encoding(Encoding::Utf8);
+        assert!(doc.is_modified());
+        doc.save().unwrap();
+        assert!(!doc.is_modified());
+        assert_eq!(read(), "è\n".as_bytes());
+        // Converted by others, with the same text and with another.
+        std::fs::write(&file.0, b"\xe8\n").unwrap();
+        let change = doc.check_disk(Instant::now()).unwrap();
+        assert_eq!(change, DiskChange::Unchanged);
+        assert_eq!(doc.buffer().encoding(), Encoding::Windows1252);
+        file.write("è😀\n");
+        let change = doc.check_disk(Instant::now()).unwrap();
+        assert_eq!(change, DiskChange::Reloaded);
+        assert_eq!(doc.buffer().encoding(), Encoding::Utf8);
+        assert_eq!(text(&doc), "è😀\n");
     }
 
     #[test]

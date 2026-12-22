@@ -119,7 +119,7 @@ impl Files {
             return app.line_preview(path, line);
         }
         let lines = self.0.entry(path.to_path_buf()).or_insert_with(|| {
-            let text = std::fs::read_to_string(path).ok()?;
+            let (text, _) = editor_core::encoding::read(path).ok()?;
             Some(
                 text.lines()
                     .map(|l| l.trim().chars().take(1000).collect())

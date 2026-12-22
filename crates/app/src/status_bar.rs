@@ -2,8 +2,8 @@
 //! finestra. A sinistra server LSP e diagnostiche, a destra posizione,
 //! rientro, file e linguaggio.
 
-use editor_core::LineEnding;
 use editor_core::indent::Indent;
+use editor_core::{Encoding, LineEnding};
 use iced::widget::{container, row, space, tooltip};
 use iced::{Alignment, Element, Length};
 
@@ -23,6 +23,7 @@ pub struct Info<'a> {
     pub column: usize,
     pub indent: Indent,
     pub line_ending: LineEnding,
+    pub encoding: Encoding,
     pub servers: Vec<ServerStatus>,
     /// Errors and warnings in the workspace.
     pub counts: (usize, usize),
@@ -145,7 +146,7 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
         row![
             tip(place, "Vai alla riga"),
             words(indent),
-            words(format!("UTF-8 · {ending}")),
+            words(format!("{} · {ending}", info.encoding.label())),
             language,
         ]
     }

@@ -179,8 +179,13 @@ impl App {
                     .and_then(|d| d.buffer().path())
                     .filter(|p| p.to_str().is_some())
                     .map(Path::to_path_buf),
-                backup: unsaved
-                    .map(|d| Backup::new(d.buffer().line_ending(), d.buffer().disk_hash())),
+                backup: unsaved.map(|d| {
+                    Backup::new(
+                        d.buffer().line_ending(),
+                        d.buffer().encoding(),
+                        d.buffer().disk_hash(),
+                    )
+                }),
             });
             texts.push(unsaved.map(|d| Text {
                 key: (id.into(), d.revision()),
@@ -364,6 +369,7 @@ fn recovered(doc: &Doc, text: &str) -> Document {
         doc.path.clone(),
         text,
         backup.map(Backup::line_ending).unwrap_or_default(),
+        backup.map(Backup::encoding).unwrap_or_default(),
         backup.and_then(|b| b.disk),
     )
 }
@@ -472,6 +478,32 @@ mod tests {
         panes
             .map(|p| ws.tabs(*p).iter().map(text).collect())
             .collect()
+    }
+
+    #[test]
+    fn the_encoding_comes_back_and_can_change() {
+        let (dir, root) = project("session-encoding");
+        let path = dir.write("progetto/a.txt", "");
+        std::fs::write(&path, b"\xe8\n").unwrap();
+        let mut ui = start(&dir, &root, Some(&path));
+        ui.type_text("à");
+        quit(ui, &dir);
+        let mut ui = start(&dir, &root, None);
+        assert_eq!(text(&ui), "àè\n");
+        ui.chord("s", MOD);
+        assert_eq!(std::fs::read(&path).unwrap(), b"\xe0\xe8\n");
+        // Not in Windows-1252: an error, then converted.
+        ui.type_text("😀");
+        ui.chord("s", MOD);
+        assert!(matches!(&ui.app.modal, Some(Modal::Error { details, .. })
+            if details.contains("converti in UTF-8")));
+        assert_eq!(std::fs::read(&path).unwrap(), b"\xe0\xe8\n");
+        ui.key(Named::Escape, Modifiers::empty());
+        let convert = crate::commands::Cmd::FileToUtf8;
+        ui.send(Message::Status(crate::status_bar::Msg::Run(convert)));
+        ui.chord("s", MOD);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "à😀è\n");
+        assert!(!ui.app.doc().is_modified());
     }
 
     #[test]

@@ -1022,7 +1022,7 @@ mod tests {
 #[cfg(test)]
 mod restore_tests {
     use super::*;
-    use crate::{LineEnding, Range};
+    use crate::{Encoding, LineEnding, Range};
 
     fn pane(tabs: &[(usize, usize)], active: usize) -> PaneTabs {
         let tab = |&(doc, pos): &(usize, usize)| (doc, Selection::point(pos));
@@ -1033,7 +1033,7 @@ mod restore_tests {
     }
 
     fn doc(text: &str) -> Document {
-        Document::recovered(None, text, LineEnding::Lf, None)
+        Document::recovered(None, text, LineEnding::Lf, Encoding::Utf8, None)
     }
 
     #[test]

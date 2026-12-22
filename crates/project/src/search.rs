@@ -8,6 +8,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use editor_core::encoding::{self, Encoding};
+use editor_core::line_ending;
 use editor_core::ropey::Rope;
 use editor_core::search::{SearchQuery, Searcher};
 use grep_matcher::LineTerminator;
@@ -113,6 +115,17 @@ fn search_rope(searcher: &Searcher, rope: &Rope, cancel: &AtomicBool) -> Vec<Lin
     lines
 }
 
+/// The matches in a file that is not Unicode: byte by byte its accents are
+/// not those of the query. `None` for the other files.
+fn search_decoded(searcher: &Searcher, path: &Path, cancel: &AtomicBool) -> Option<Vec<LineMatch>> {
+    let (text, encoding) = encoding::read(path).ok()?;
+    if encoding != Encoding::Windows1252 {
+        return None;
+    }
+    let rope = Rope::from_str(&line_ending::normalize(&text));
+    Some(search_rope(searcher, &rope, cancel))
+}
+
 fn cut(mut line: LineMatch) -> LineMatch {
     if let Some((byte, _)) = line.text.char_indices().nth(MAX_LINE_CHARS) {
         line.text.truncate(byte);
@@ -144,6 +157,7 @@ pub fn search(
         .build(searcher.pattern())
         .map_err(|e| e.to_string())?;
     let overrides = overrides(root, &query.include, &query.exclude)?;
+    let accents = !query.search.text.is_ascii();
     let found = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
     let unreadable = AtomicUsize::new(0);
@@ -198,7 +212,11 @@ pub fn search(
                     if result.is_err_and(|e| e.kind() != io::ErrorKind::NotFound) {
                         unreadable.fetch_add(1, Ordering::Relaxed);
                     }
-                    lines
+                    let garbled = lines.iter().any(|l| l.text.contains('\u{fffd}'));
+                    match (accents || garbled).then(|| search_decoded(searcher, path, cancel)) {
+                        Some(Some(decoded)) => decoded,
+                        _ => lines,
+                    }
                 };
                 if lines.is_empty() {
                     return WalkState::Continue;
@@ -274,6 +292,35 @@ mod tests {
             },
             include: include.to_owned(),
             exclude: exclude.to_owned(),
+        }
+    }
+
+    #[test]
+    fn accents_are_found_in_any_encoding() {
+        let dir = TempDir::new("encodings");
+        dir.file("utf8.txt", "perché foo\n");
+        std::fs::write(dir.0.join("latin.txt"), b"x\r\nperch\xe9 foo\r\n").unwrap();
+        let utf16 = "perché foo\n".encode_utf16().flat_map(u16::to_le_bytes);
+        let utf16: Vec<u8> = [0xff, 0xfe].into_iter().chain(utf16).collect();
+        std::fs::write(dir.0.join("utf16.txt"), utf16).unwrap();
+        for text in ["perché", "foo"] {
+            let found = Mutex::new(Vec::new());
+            let never = AtomicBool::new(false);
+            search(
+                &dir.0,
+                &query(text, "", ""),
+                &HashMap::new(),
+                &never,
+                &|f| {
+                    found.lock().unwrap().push(f);
+                },
+            )
+            .unwrap();
+            let found = found.into_inner().unwrap();
+            assert_eq!(found.len(), 3, "{text}");
+            for file in found {
+                assert_eq!(file.lines[0].text, "perché foo", "{text}");
+            }
         }
     }
 

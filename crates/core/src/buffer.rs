@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ropey::Rope;
 
+use crate::encoding::Encoding;
 use crate::line_ending::{self, LineEnding};
 
 /// Testo del documento più i metadati legati al file su disco.
@@ -13,6 +14,7 @@ pub struct Buffer {
     rope: Rope,
     path: Option<PathBuf>,
     line_ending: LineEnding,
+    encoding: Encoding,
     /// Hash of the file's bytes as we last read or wrote them: a change on
     /// disk with this hash is ours (a save) or no change at all.
     disk: Option<u64>,
@@ -75,6 +77,7 @@ impl Buffer {
             rope: Rope::from_str(&line_ending::normalize(text)),
             path: None,
             line_ending: LineEnding::detect(text),
+            encoding: Encoding::default(),
             disk: None,
             version_of: None,
         }
@@ -106,6 +109,7 @@ impl Buffer {
             rope: Rope::from_str(text),
             path,
             line_ending,
+            encoding: Encoding::default(),
             disk,
             version_of: None,
         }
@@ -115,11 +119,15 @@ impl Buffer {
     /// so `editor new.txt` works like in most editors.
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
-        let mut buffer = match fs::read_to_string(&path) {
-            Ok(text) => {
-                let mut buffer = Self::from_text(&text);
-                buffer.disk = Some(ContentHash::of(text.as_bytes()));
-                buffer
+        let mut buffer = match fs::read(&path) {
+            Ok(bytes) => {
+                let hash = ContentHash::of(&bytes);
+                let (text, encoding) = Encoding::decode(bytes)?;
+                Self {
+                    encoding,
+                    disk: Some(hash),
+                    ..Self::from_text(&text)
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Self::new(),
             Err(e) => return Err(e),
@@ -136,8 +144,10 @@ impl Buffer {
         }
     }
 
-    /// Writes the buffer to `path` safely: see [`crate::save`].
+    /// Writes the buffer to `path` safely: see [`crate::save`]. An error, and
+    /// the file untouched, if its encoding does not have some character.
     pub fn save_to(&mut self, path: &Path) -> io::Result<()> {
+        self.check_encoding()?;
         // `save` may write twice (fallback in place): the last one counts.
         let written = Cell::new(None);
         crate::save::save(path, |w| {
@@ -167,20 +177,50 @@ impl Buffer {
         self.line_ending = line_ending;
     }
 
-    /// Text with the original line endings restored.
+    pub fn encoding(&self) -> Encoding {
+        self.encoding
+    }
+
+    pub(crate) fn set_encoding(&mut self, encoding: Encoding) {
+        self.encoding = encoding;
+    }
+
+    fn check_encoding(&self) -> io::Result<()> {
+        let mut line = 1;
+        for chunk in self.rope.chunks() {
+            if let Some(c) = self.encoding.missing(chunk) {
+                let before = chunk.split(c).next().unwrap_or_default();
+                line += before.matches('\n').count();
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "Il carattere «{c}» (riga {line}) non esiste in {}, la codifica del \
+                         file. Toglilo, o usa il comando «File: converti in UTF-8» e salva \
+                         di nuovo.",
+                        self.encoding.label()
+                    ),
+                ));
+            }
+            line += chunk.matches('\n').count();
+        }
+        Ok(())
+    }
+
+    /// Text with the original encoding and line endings restored.
     fn write_content(&self, writer: &mut dyn Write) -> io::Result<()> {
         let eol = self.line_ending.as_str();
+        writer.write_all(self.encoding.bom())?;
         for chunk in self.rope.chunks() {
             if self.line_ending == LineEnding::Lf {
-                writer.write_all(chunk.as_bytes())?;
+                self.encoding.write(chunk, writer)?;
             } else {
                 let mut parts = chunk.split('\n');
                 if let Some(first) = parts.next() {
-                    writer.write_all(first.as_bytes())?;
+                    self.encoding.write(first, writer)?;
                 }
                 for part in parts {
-                    writer.write_all(eol.as_bytes())?;
-                    writer.write_all(part.as_bytes())?;
+                    self.encoding.write(eol, writer)?;
+                    self.encoding.write(part, writer)?;
                 }
             }
         }
@@ -273,6 +313,34 @@ mod tests {
         assert_eq!(buf.display_name(), "new.txt");
         buf.save()?;
         assert!(path.exists());
+        fs::remove_dir_all(&dir)
+    }
+
+    #[test]
+    fn files_keep_their_encoding() -> io::Result<()> {
+        let dir = temp_dir("encoding");
+        let path = dir.join("a.txt");
+        fs::write(&path, b"perch\xe9\r\n5 \x80\r\n")?;
+        let mut buf = Buffer::open(&path)?;
+        assert_eq!(buf.encoding(), Encoding::Windows1252);
+        assert_eq!(buf.rope().to_string(), "perché\n5 €\n");
+        buf.rope_mut().insert(0, "è ");
+        buf.save()?;
+        assert_eq!(fs::read(&path)?, b"\xe8 perch\xe9\r\n5 \x80\r\n");
+        // A character it does not have: nothing is written.
+        buf.rope_mut().insert(9, "😀");
+        let e = buf.save().unwrap_err().to_string();
+        assert!(e.contains("«😀» (riga 2)"), "{e}");
+        assert_eq!(fs::read(&path)?, b"\xe8 perch\xe9\r\n5 \x80\r\n");
+        // As PowerShell writes it.
+        fs::write(&path, b"\xff\xfea\0\r\0\n\0")?;
+        let mut buf = Buffer::open(&path)?;
+        assert_eq!(buf.rope().to_string(), "a\n");
+        buf.rope_mut().insert(1, "b");
+        buf.save()?;
+        assert_eq!(fs::read(&path)?, b"\xff\xfea\0b\0\r\0\n\0");
+        fs::write(&path, b"\x89PNG\0")?;
+        assert!(Buffer::open(&path).is_err());
         fs::remove_dir_all(&dir)
     }
 

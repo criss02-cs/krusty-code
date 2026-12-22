@@ -9,6 +9,7 @@ pub enum Cmd {
     FileOpen,
     FileSave,
     FileSaveAs,
+    FileToUtf8,
     FolderOpen,
     TabClose,
     TabCloseAll,
@@ -235,6 +236,12 @@ pub static COMMANDS: &[Info] = &[
         "file.save_as",
         "File: salva con nome…",
         &["mod+shift+s"],
+    ),
+    app(
+        Cmd::FileToUtf8,
+        "file.convert_to_utf8",
+        "File: converti in UTF-8",
+        &[],
     ),
     app(Cmd::TabClose, "tab.close", "Tab: chiudi", &["mod+w"]),
     app(

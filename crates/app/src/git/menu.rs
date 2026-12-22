@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use editor_core::{Buffer, Document};
+use editor_core::{Buffer, Document, Encoding};
 use editor_git::{Against, Hunk, Status};
 use iced::widget::{Column, container, mouse_area, opaque};
 use iced::{Element, Length, Padding, Point, Task};
@@ -258,6 +258,11 @@ impl App {
     /// Into the index what `pick` takes of each change of the document, as
     /// it is in memory.
     pub(super) fn stage_changes(&mut self, pick: impl Fn(&Hunk) -> Option<Hunk>) -> Task<Message> {
+        // The index takes the bytes of the file, and these are of the text.
+        if self.doc().buffer().encoding() != Encoding::Utf8 {
+            self.notice = Some("Il file non è in UTF-8: va messo in staging intero".into());
+            return Task::none();
+        }
         let Some((path, base, text, hunks)) = self
             .git
             .diff(self.ws.active_id(), Against::Index)

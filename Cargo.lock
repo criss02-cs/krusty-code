@@ -1191,6 +1191,7 @@ name = "editor-core"
 version = "0.2.2"
 dependencies = [
  "criterion",
+ "encoding_rs",
  "regex",
  "ropey",
  "similar",

@@ -307,8 +307,8 @@ fn folder_name(root: Option<&Path>) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use editor_core::LineEnding;
     use editor_core::ropey::Rope;
+    use editor_core::{Encoding, LineEnding};
 
     use super::*;
     use crate::{Backup, Layout, Pane, Text};
@@ -339,7 +339,11 @@ pub(crate) mod tests {
         }];
         docs.extend(texts.iter().map(|_| Doc {
             path: None,
-            backup: Some(Backup::new(LineEnding::CrLf, Some(u64::MAX))),
+            backup: Some(Backup::new(
+                LineEnding::CrLf,
+                Encoding::Windows1252,
+                Some(u64::MAX),
+            )),
         }));
         let copies = texts.iter().map(|&(key, text)| {
             Some(Text {

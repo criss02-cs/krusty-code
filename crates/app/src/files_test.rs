@@ -132,7 +132,8 @@ fn cmd_q_asks_about_unsaved_changes() {
 #[test]
 fn a_file_that_cannot_be_read_again_is_reported() {
     let (_dir, path, mut ui) = open("reread", "a.txt", "base\n");
-    std::fs::write(&path, b"\xff\n").unwrap();
+    // Not a text any more.
+    std::fs::write(&path, b"\xff\0\n").unwrap();
     ui.send(Message::Fs(vec![FsEvent::Changed(path)]));
     assert!(ui.app.notice.as_ref().unwrap().starts_with("a.txt"));
     assert_eq!(ui.app.doc().rope().to_string(), "base\n");

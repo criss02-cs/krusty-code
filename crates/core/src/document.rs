@@ -16,6 +16,7 @@ use ropey::Rope;
 use crate::buffer::Buffer;
 use crate::command::{Command, Completion};
 use crate::editing::{Editing, closing};
+use crate::encoding::Encoding;
 use crate::grapheme::{next_grapheme_boundary, prev_grapheme_boundary, visual_col};
 use crate::history::{EditKind, History};
 use crate::indent::{Prefs, Settings};
@@ -47,6 +48,8 @@ pub struct Document {
     last_pane: PaneId,
     history: History,
     saved_state: u64,
+    /// The encoding was changed since the last save.
+    converted: bool,
     log: Log,
     /// Rientro (Tab, snippet) e opzioni di formattazione: da `.editorconfig`
     /// o dal testo, all'apertura e a ogni "salva con nome".
@@ -78,6 +81,7 @@ impl Document {
             last_pane: PaneId::default(),
             history: History::default(),
             saved_state: 0,
+            converted: false,
             log: Log::default(),
             settings: Settings::default(),
             editing: Editing::default(),
@@ -99,15 +103,17 @@ impl Document {
 
     /// A document from its backup copy: the changes are not saved, and no
     /// undo brings back the file. `text` is as it was in memory; `disk` is
-    /// the [`Buffer::disk_hash`] of then.
+    /// the [`Buffer::disk_hash`] of then, `encoding` that of the file.
     pub fn recovered(
         path: Option<PathBuf>,
         text: &str,
         line_ending: LineEnding,
+        encoding: Encoding,
         disk: Option<u64>,
     ) -> Self {
         let mut doc = Self::from_buffer(Buffer::recovered(path, text, line_ending, disk));
         doc.settings = Settings::for_file(doc.buffer.path(), doc.rope(), &doc.prefs);
+        doc.buffer.set_encoding(encoding);
         // No entry has this id.
         doc.saved_state = u64::MAX;
         doc
@@ -153,9 +159,19 @@ impl Document {
 
     fn mark_saved(&mut self) {
         self.deleted = false;
+        self.converted = false;
         self.saved_state = self.history.state_id();
         // Typing after a save must not merge into the saved undo entry.
         self.history.break_group();
+    }
+
+    /// From the next save the file has this encoding: until then the document
+    /// is modified. Not part of the undo, which is of the text.
+    pub fn set_encoding(&mut self, encoding: Encoding) {
+        if self.buffer.encoding() != encoding {
+            self.buffer.set_encoding(encoding);
+            self.converted = true;
+        }
     }
 
     /// The file was moved on disk: the document follows it (nothing saved).
@@ -211,7 +227,7 @@ impl Document {
     }
 
     pub fn is_modified(&self) -> bool {
-        self.history.state_id() != self.saved_state
+        self.converted || self.history.state_id() != self.saved_state
     }
 
     /// An empty buffer without a file that was never edited: opening a file
