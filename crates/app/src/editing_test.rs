@@ -328,8 +328,10 @@ fn a_long_message_stays_on_its_line() {
             server: 0,
         };
         let list = vec![diagnostic];
-        ui.app.diagnostics.set_for_tests(id, path.clone(), list);
         ui.frame();
+        // Just before drawing: there is no server, and the next message would
+        // take it away.
+        ui.app.diagnostics.set_for_tests(id, path.clone(), list);
         ui.shot(name)
     };
     let short = shot("message-short", "parola".into());
@@ -337,7 +339,8 @@ fn a_long_message_stays_on_its_line() {
     // 1000 logical pixels, twice as large, 4 bytes each.
     let row = 1000 * 2 * 4;
     let changed: Vec<usize> = (short.chunks(row).zip(long.chunks(row)).enumerate())
-        .filter(|(_, (a, b))| a != b)
+        // Only the right half: on the left the cursor blinks.
+        .filter(|(_, (a, b))| a[row / 2..] != b[row / 2..])
         .map(|(y, _)| y)
         .collect();
     let (Some(first), Some(last)) = (changed.first(), changed.last()) else {

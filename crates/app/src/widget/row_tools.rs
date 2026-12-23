@@ -2,6 +2,9 @@
 //! "…" quando non ci sta (iced 0.14 lo taglia e basta), e i pulsanti di una
 //! riga, che compaiono sotto il mouse e si fanno posto accorciando il testo.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use iced::advanced::graphics::text::Paragraph;
 use iced::advanced::layout::{Layout, Limits, Node};
 use iced::advanced::renderer;
@@ -70,6 +73,67 @@ impl Elided {
             0 => self.paragraph(""),
             n => cut(n - 1),
         }
+    }
+}
+
+/// The most messages measured at a time.
+const MAX_MEASURED: usize = 512;
+
+/// Where the messages at the end of the lines are cut: each is shaped only
+/// once, however much room there is.
+#[derive(Debug, Default)]
+pub struct Cuts(HashMap<String, Measured>);
+
+#[derive(Debug)]
+struct Measured {
+    /// Where each cluster ends: byte and x.
+    ends: Vec<(usize, f32)>,
+    dots: f32,
+}
+
+impl Cuts {
+    /// `content`, in `SMALL`, ending with "…" if it is wider than `width`.
+    pub fn cut<'a>(&mut self, content: &'a str, width: f32) -> Cow<'a, str> {
+        if !self.0.contains_key(content) {
+            if self.0.len() >= MAX_MEASURED {
+                self.0.clear();
+            }
+            self.0.insert(content.to_owned(), Measured::new(content));
+        }
+        match self.0.get(content).and_then(|m| m.end(width)) {
+            Some(end) => format!("{}…", content[..end].trim_end()).into(),
+            None => content.into(),
+        }
+    }
+}
+
+impl Measured {
+    fn new(content: &str) -> Self {
+        let line = |s: &str| Elided::new(String::new(), ui::SMALL, None).paragraph(s);
+        let paragraph = line(content);
+        let mut ends: Vec<(usize, f32)> = (paragraph.buffer().layout_runs())
+            .flat_map(|run| run.glyphs.iter().map(|g| (g.end, g.x + g.w)))
+            .collect();
+        // In order of text; the x never goes back, whatever the direction.
+        ends.sort_by_key(|(end, _)| *end);
+        let mut widest = 0.0_f32;
+        for (_, x) in &mut ends {
+            widest = widest.max(*x);
+            *x = widest;
+        }
+        Self {
+            ends,
+            dots: line("…").min_width(),
+        }
+    }
+
+    /// The byte to cut at, if the whole does not fit.
+    fn end(&self, width: f32) -> Option<usize> {
+        if self.ends.last().is_none_or(|(_, x)| *x <= width) {
+            return None;
+        }
+        let fit = self.ends.partition_point(|(_, x)| x + self.dots <= width);
+        Some(fit.checked_sub(1).map_or(0, |i| self.ends[i].0))
     }
 }
 
@@ -312,5 +376,29 @@ impl<Message> Widget<Message, Theme, Renderer> for RowTools<'_, Message> {
 impl<'a, Message: 'a> From<RowTools<'a, Message>> for Element<'a, Message> {
     fn from(row: RowTools<'a, Message>) -> Self {
         Element::new(row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_is_cut_where_it_does_not_fit() {
+        let mut cuts = Cuts::default();
+        let text = "Il nome di tipo non è stato trovato";
+        assert_eq!(cuts.cut(text, 1000.0), text);
+        let mut last = 0;
+        for width in 20..150 {
+            let cut = cuts.cut(text, width as f32);
+            let kept = cut.strip_suffix('…').unwrap();
+            assert!(text.starts_with(kept) && !kept.ends_with(' '));
+            assert!(kept.len() >= last);
+            last = kept.len();
+            let drawn = Elided::new(String::new(), ui::SMALL, None).paragraph(&cut);
+            assert!(drawn.min_width() <= width as f32 + 1.0, "{cut}");
+        }
+        assert!(last > 15);
+        assert_eq!(cuts.cut("", 0.0), "");
     }
 }

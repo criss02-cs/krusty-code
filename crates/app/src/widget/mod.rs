@@ -486,6 +486,8 @@ struct State {
     cache: RefCell<LineCache>,
     highlights: RefCell<HighlightCache>,
     long_lines: RefCell<LongLines>,
+    /// For the messages at the end of the lines.
+    cuts: RefCell<row_tools::Cuts>,
     /// Those of the view, for whoever measures a line.
     hints: Arc<Vec<Hint>>,
     /// Where each line is, with the folded blocks of the view.
@@ -554,6 +556,7 @@ impl Default for State {
             cache: RefCell::default(),
             highlights: RefCell::default(),
             long_lines: RefCell::default(),
+            cuts: RefCell::default(),
             hints: Arc::default(),
             rows: Rows::default(),
             first_line: None,
@@ -2043,7 +2046,7 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                     .then(|| patch(line, text).map_or(left(text) + text.end(), |p| p.x + p.width));
                 (line, line_y(line), end)
             });
-            self.draw_messages(renderer, &geo, style, ends);
+            self.draw_messages(renderer, &geo, style, &state.cuts, ends);
         }
 
         // The scrollbars, above the text; the vertical one marks the
@@ -2381,6 +2384,7 @@ impl<Message> EditorView<'_, Message> {
         renderer: &mut Renderer,
         geo: &Geometry,
         style: &TextStyle,
+        cuts: &RefCell<row_tools::Cuts>,
         lines: impl Iterator<Item = (usize, f32, Option<f32>)>,
     ) {
         use iced::advanced::svg::{self, Renderer as _};
@@ -2430,7 +2434,7 @@ impl<Message> EditorView<'_, Message> {
                 let message = d.message.lines().next().unwrap_or_default();
                 renderer.fill_text(
                     text::Text {
-                        content: message.to_owned(),
+                        content: cuts.borrow_mut().cut(message, right - x).into_owned(),
                         // iced ignores `wrapping` here: with less room than
                         // it needs the message would go on over other lines.
                         bounds: Size::new(f32::INFINITY, style.line_height),
@@ -2439,7 +2443,8 @@ impl<Message> EditorView<'_, Message> {
                         font: ui::SANS,
                         align_x: text::Alignment::Left,
                         align_y: iced::alignment::Vertical::Center,
-                        shaping: text::Shaping::Auto,
+                        // As it was measured.
+                        shaping: text::Shaping::Advanced,
                         wrapping: text::Wrapping::None,
                     },
                     Point::new(x, middle),
