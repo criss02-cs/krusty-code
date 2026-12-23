@@ -1840,6 +1840,8 @@ iced non permette.
   si vede (da qui la politica di `LineCache::end_frame`).
 - Il renderer software (`tiny-skia`, usato senza GPU) **ignora `clip_bounds`** del testo
   `Raw`: il testo va disegnato in un `with_layer` grande quanto la sua area.
+- `fill_text` **ignora `wrapping`**: il testo va a capo alla larghezza di `bounds`. Per tenerlo su una
+  riga la larghezza è infinita e a tagliare è un `with_layer`.
 - `Widget::draw` riceve `&Tree`: per la cache serve `RefCell` nello stato.
 - `font_system()` è un `RwLock` globale condiviso con il renderer: prenderlo per tempi
   brevi e **mai** tenerlo mentre si chiama codice che lo riprende (`State::caret_x` e

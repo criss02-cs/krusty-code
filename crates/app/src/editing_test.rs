@@ -307,3 +307,41 @@ fn blocks_are_folded_from_the_gutter_and_the_keyboard() {
     ui.chord("j", MOD);
     assert!(rows(&ui).is_empty());
 }
+
+/// iced ignores `Wrapping::None` in `fill_text`: a long message went on over
+/// the lines around.
+#[test]
+fn a_long_message_stays_on_its_line() {
+    use crate::diagnostics::{Diagnostic, Severity};
+
+    let (_dir, path, mut ui) = open("message", "a = 1\nb = 2\nc = 3\nd = 4\n");
+    let id = ui.app.ws.active_id();
+    let mut shot = |name: &str, message: String| {
+        let diagnostic = Diagnostic {
+            start: 12,
+            end: 13,
+            severity: Severity::Error,
+            message,
+            source: None,
+            code: None,
+            raw: editor_lsp::lsp_types::Diagnostic::default(),
+            server: 0,
+        };
+        let list = vec![diagnostic];
+        ui.app.diagnostics.set_for_tests(id, path.clone(), list);
+        ui.frame();
+        ui.shot(name)
+    };
+    let short = shot("message-short", "parola".into());
+    let long = shot("message-long", "parola ".repeat(60));
+    // 1000 logical pixels, twice as large, 4 bytes each.
+    let row = 1000 * 2 * 4;
+    let changed: Vec<usize> = (short.chunks(row).zip(long.chunks(row)).enumerate())
+        .filter(|(_, (a, b))| a != b)
+        .map(|(y, _)| y)
+        .collect();
+    let (Some(first), Some(last)) = (changed.first(), changed.last()) else {
+        panic!("the message is not drawn");
+    };
+    assert!(last - first < 22 * 2, "rows {first}..={last}");
+}

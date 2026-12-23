@@ -2391,7 +2391,14 @@ impl<Message> EditorView<'_, Message> {
             return;
         }
         let rope = self.doc.rope();
-        renderer.with_layer(geo.text, |renderer| {
+        let right = geo.text.x + geo.text.width - SCROLLBAR_WIDTH;
+        // The layer cuts the messages: the software renderer ignores a
+        // `clip_bounds` that is inside it.
+        let area = Rectangle {
+            width: (right - geo.text.x).max(0.0),
+            ..geo.text
+        };
+        renderer.with_layer(area, |renderer| {
             for (line, y, end) in lines {
                 let (start, stop) = (line_start(rope, line), line_end(rope, line));
                 let from = self.diagnostics.partition_point(|d| d.start < start);
@@ -2406,7 +2413,6 @@ impl<Message> EditorView<'_, Message> {
                 let mut tint = self.theme.severity(d.severity);
                 tint.a *= 0.85;
                 let x = (end + 3.0 * style.char_width).round();
-                let right = geo.text.x + geo.text.width - SCROLLBAR_WIDTH;
                 if x + 8.0 * ICON > right || x < geo.text.x {
                     continue;
                 }
@@ -2425,7 +2431,9 @@ impl<Message> EditorView<'_, Message> {
                 renderer.fill_text(
                     text::Text {
                         content: message.to_owned(),
-                        bounds: Size::new(right - x, style.line_height),
+                        // iced ignores `wrapping` here: with less room than
+                        // it needs the message would go on over other lines.
+                        bounds: Size::new(f32::INFINITY, style.line_height),
                         size: ui::SMALL.into(),
                         line_height: text::LineHeight::default(),
                         font: ui::SANS,
@@ -2436,10 +2444,7 @@ impl<Message> EditorView<'_, Message> {
                     },
                     Point::new(x, middle),
                     tint,
-                    Rectangle {
-                        width: right - geo.text.x,
-                        ..geo.text
-                    },
+                    geo.text,
                 );
             }
         });
