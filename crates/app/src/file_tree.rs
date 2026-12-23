@@ -460,7 +460,7 @@ impl Sidebar {
                 _ => ui.muted,
             };
             let mark = if r.entry.ignored {
-                ui::square(color(faint))
+                ui::file_mark_in(path, color(faint))
             } else {
                 ui::file_mark(path, theme)
             };

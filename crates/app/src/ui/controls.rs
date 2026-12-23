@@ -226,35 +226,6 @@ pub fn dot<'a, M: 'a>(size: f32, tint: Color) -> Element<'a, M> {
         .into()
 }
 
-/// The little square in front of a file's name.
-pub fn file_mark<'a, M: 'a>(path: &std::path::Path, theme: &AppTheme) -> Element<'a, M> {
-    square(file_color(path, theme))
-}
-
-/// The same square, of any color.
-pub fn square<'a, M: 'a>(tint: Color) -> Element<'a, M> {
-    container(iced::widget::space().width(8).height(8))
-        .style(move |_| container::Style {
-            background: Some(tint.into()),
-            border: Border::default().rounded(2.5),
-            ..container::Style::default()
-        })
-        .into()
-}
-
-/// Source code rust, data and settings teal, scripts amber, the rest gray.
-fn file_color(path: &std::path::Path, theme: &AppTheme) -> Color {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    match ext {
-        "rs" => color(theme.ui.accent),
-        "toml" | "json" | "yaml" | "yml" => theme.syntax_color("type"),
-        "js" | "jsx" | "py" | "sh" => theme.syntax_color("function"),
-        "ts" | "tsx" => color(theme.diagnostics.info),
-        "css" | "html" | "svg" => theme.syntax_color("number"),
-        _ => color(theme.ui.muted),
-    }
-}
-
 /// One choice among a few, all visible.
 pub fn segmented<'a, M: Clone + 'a>(
     segments: impl IntoIterator<Item = (Element<'a, M>, bool, M)>,

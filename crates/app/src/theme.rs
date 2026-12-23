@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use editor_config::theme::{
-    self as config_theme, Diagnostics, Git, Rgba, SyntaxStyle, Terminal, Ui,
+    self as config_theme, Diagnostics, Git, Icons, Rgba, SyntaxStyle, Terminal, Ui,
 };
 use editor_syntax::{Highlight, NAMES};
 use iced::advanced::graphics::text::cosmic_text as ct;
@@ -25,6 +25,7 @@ pub struct AppTheme {
     pub diagnostics: Diagnostics,
     pub terminal: Terminal,
     pub git: Git,
+    pub icons: Icons,
     pub syntax: SyntaxTheme,
     /// Bumped at every change: the editor's cached layouts carry colors.
     pub generation: u64,
@@ -73,6 +74,7 @@ impl AppTheme {
             diagnostics: d,
             terminal: theme.terminal,
             git: theme.git,
+            icons: theme.icons,
             syntax: SyntaxTheme {
                 link: Some(glyph(ui.link)),
                 inlay: Some(glyph(ui.muted)),

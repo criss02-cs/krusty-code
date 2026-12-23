@@ -9,5 +9,6 @@ cp LICENSE-MIT LICENSE-APACHE licenses/
 cp crates/app/assets/fonts/Inter-LICENSE.txt licenses/
 cp crates/app/assets/fonts/JetBrainsMono-OFL.txt licenses/
 cp crates/app/assets/icons/lucide-LICENSE.txt licenses/
+cp crates/app/assets/icons/files/seti-LICENSE.txt licenses/
 cargo about generate --fail -c packaging/release/about.toml \
   -m crates/app/Cargo.toml -o licenses/THIRD-PARTY-LICENSES.html packaging/release/about.hbs

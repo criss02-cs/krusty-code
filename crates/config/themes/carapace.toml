@@ -72,6 +72,18 @@ removed = "#ff5c7a"
 conflict = "#ff5c7a"
 ignored = "#7c8597"
 
+# Icone dei file: i colori di Seti, come in VS Code.
+[icons]
+white = "#d4d7d6"
+grey = "#6d8086"
+blue = "#519aba"
+green = "#8dc149"
+yellow = "#cbcb41"
+orange = "#e37933"
+red = "#cc3e44"
+pink = "#f55385"
+purple = "#a074c4"
+
 [diagnostics]
 error = "#ff5c7a"
 warning = "#f5b94a"

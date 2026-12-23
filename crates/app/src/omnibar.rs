@@ -573,7 +573,8 @@ impl Omnibar {
                     _ => Path::new(""),
                 },
                 theme,
-            ),
+            )
+            .into(),
             Mark::Symbol(kind) => ui::letter(kind.letter(), kind.color(theme)).into(),
             Mark::Command => ui::icon(Icon::ChevronRight, 12.0, color(ui.muted)).into(),
             Mark::None => space().into(),

@@ -1,7 +1,7 @@
 //! Temi in TOML: colori dell'interfaccia (`[ui]`), delle capture di
 //! tree-sitter (`[syntax]`) e delle gravità delle diagnostiche
 //! (`[diagnostics]`), i colori del terminale (`[terminal]`) e di git
-//! (`[git]`). Tre temi integrati; quelli dell'utente stanno nella cartella `themes` della configurazione e possono partire da un altro
+//! (`[git]`), delle icone dei file (`[icons]`). Quattro temi integrati; quelli dell'utente stanno nella cartella `themes` della configurazione e possono partire da un altro
 //! (`inherits`, di default "Carapace"): le chiavi mancanti vengono da lì.
 
 use std::collections::BTreeMap;
@@ -162,6 +162,14 @@ colors! {
 }
 
 colors! {
+    /// Colors of the icons of the files, by hue: which file has which is
+    /// decided by the app.
+    Icons, PartialIcons {
+        white, grey, blue, green, yellow, orange, red, pink, purple,
+    }
+}
+
+colors! {
     /// Colors of the terminal: the 16 of the ANSI palette are in order.
     Terminal, PartialTerminal {
         background, foreground, cursor, selection,
@@ -236,6 +244,7 @@ pub struct Theme {
     pub diagnostics: Diagnostics,
     pub terminal: Terminal,
     pub git: Git,
+    pub icons: Icons,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -248,6 +257,7 @@ struct ThemeFile {
     diagnostics: PartialDiagnostics,
     terminal: PartialTerminal,
     git: PartialGit,
+    icons: PartialIcons,
 }
 
 const DARK: &str = include_str!("../themes/carapace.toml");
@@ -284,6 +294,10 @@ fn parse_complete(text: &str) -> Result<Theme, String> {
             .complete()
             .map_err(|f| format!("manca terminal.{f}"))?,
         git: file.git.complete().map_err(|f| format!("manca git.{f}"))?,
+        icons: file
+            .icons
+            .complete()
+            .map_err(|f| format!("manca icons.{f}"))?,
         syntax: file.syntax,
     })
 }
@@ -325,6 +339,7 @@ pub fn parse(path: &Path, text: &str, themes: &[Theme]) -> Result<Theme, ConfigE
         diagnostics: file.diagnostics.over(&base.diagnostics),
         terminal: file.terminal.over(&base.terminal),
         git: file.git.over(&base.git),
+        icons: file.icons.over(&base.icons),
     })
 }
 

@@ -124,5 +124,5 @@ The project is developed with the help of [Claude Code](https://claude.com/claud
 ## License
 
 Licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The Inter
-and JetBrains Mono fonts and the Lucide icons have their own licenses, in
+and JetBrains Mono fonts and the Lucide and Seti icons have their own licenses, in
 [crates/app/assets](crates/app/assets).
