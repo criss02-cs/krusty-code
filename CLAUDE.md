@@ -56,7 +56,7 @@ piccolo Zed/Lapce). Si lavora per milestone.
 - **Feedback, release firmate, aggiornamenti (fatto, 0.4.0):** "Segnala un problema…", changelog e
   manifest firmato, aggiornamenti scaricati in background e installati all'avvio (vedi
   Aggiornamenti e feedback).
-- **Lingue (fatto, dopo la 0.4.1):** interfaccia in inglese e in italiano, scelta nell'installer e
+- **Lingue (fatto, 0.5.0):** interfaccia in inglese e in italiano, scelta nell'installer e
   nelle impostazioni (vedi Lingue).
 - Da fare: firma del codice, aggiornamenti automatici su macOS, versioni di Node (nvm), debug di
   TypeScript.

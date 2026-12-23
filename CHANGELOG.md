@@ -3,7 +3,7 @@
 What changes for those who use Krusty Code. The section of a version is also the text of its
 release, and what the editor shows when it finds an update.
 
-## Unreleased
+## 0.5.0
 
 - **The interface is now in English too**, besides Italian. The installer asks for the language;
   `Language` in the settings changes it at once. By default it is that of the system. The "Chiaro"
