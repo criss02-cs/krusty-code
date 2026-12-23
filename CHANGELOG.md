@@ -3,6 +3,13 @@
 What changes for those who use Krusty Code. The section of a version is also the text of its
 release, and what the editor shows when it finds an update.
 
+## Unreleased
+
+- **The interface is now in English too**, besides Italian. The installer asks for the language;
+  `Language` in the settings changes it at once. By default it is that of the system. The "Chiaro"
+  theme is now called "Light" in English; the old name still works.
+- **Icons for the files** in the tree and in the tabs, as in VS Code.
+
 ## 0.4.1
 
 - **Two new themes, "VS Code" and "Visual Studio 2026"**, with the colors of those editors: brackets

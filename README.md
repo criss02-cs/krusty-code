@@ -14,8 +14,8 @@ Krusty Code brings the editor, language servers, git, a terminal and a debugger 
 program. It is not based on Electron: the interface is drawn with
 [iced](https://github.com/iced-rs/iced) and the text with cosmic-text.
 
-The project is young (version 0.4) and under active development. The interface is currently in
-Italian only.
+The project is young (version 0.4) and under active development. The interface is in
+English and Italian.
 
 ## Features
 
@@ -95,9 +95,12 @@ krustycode <file>          # opens a file
 On macOS, use `Cmd` instead of `Ctrl`. Settings are stored in a global TOML file; those in a
 project's `.krustycode/config.toml` take precedence.
 
+The language of the interface is the one chosen in the Windows installer, or that of the system;
+`language` in the global settings changes it at once.
+
 ## Feedback and privacy
 
-"Segnala un problema…" in the main menu opens an [issue](https://github.com/criss02-cs/krusty-code/issues)
+"Report a Problem…" in the main menu opens an [issue](https://github.com/criss02-cs/krusty-code/issues)
 form in your browser, with the version, the system and the language of the open file filled in. After
 a crash, the editor can also copy a cleaned-up report for you to paste. Nothing is sent on its own:
 there is no telemetry, and you decide what to submit. The check for
@@ -120,6 +123,13 @@ cargo fmt --all
   (in Italian)
 
 The project is developed with the help of [Claude Code](https://claude.com/claude-code).
+
+### Translations
+
+The texts in the code are in English; every other language is a file in
+[crates/i18n/locales](crates/i18n/locales). To add one: copy `it.toml`, translate the right-hand
+side, and add the language to `LANGUAGES` in `crates/i18n/src/lib.rs` and to the installer
+(`packaging/windows/krustycode.iss`). `cargo test -p editor-i18n` lists what is missing.
 
 ## License
 

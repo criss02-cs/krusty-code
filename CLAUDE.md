@@ -56,6 +56,8 @@ piccolo Zed/Lapce). Si lavora per milestone.
 - **Feedback, release firmate, aggiornamenti (fatto, 0.4.0):** "Segnala un problema…", changelog e
   manifest firmato, aggiornamenti scaricati in background e installati all'avvio (vedi
   Aggiornamenti e feedback).
+- **Lingue (fatto, dopo la 0.4.1):** interfaccia in inglese e in italiano, scelta nell'installer e
+  nelle impostazioni (vedi Lingue).
 - Da fare: firma del codice, aggiornamenti automatici su macOS, versioni di Node (nvm), debug di
   TypeScript.
 
@@ -95,7 +97,7 @@ $env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # log LSP con i
   `dist\KrustyCode-setup.exe` (`dist/` è ignorata). Per l'utente senza amministratore
   (`%LOCALAPPDATA%\Programs\Krusty Code`), o per tutti dal dialogo iniziale (`HKA`). Opzioni:
   `krustycode` nel PATH (codice Pascal nello script: aggiunge e alla disinstallazione toglie la
-  cartella), "Apri con Krusty Code" nel menu di file (`*\shell`), cartelle e sfondo delle
+  cartella; lingua: vedi Lingue), "Apri con Krusty Code" nel menu di file (`*\shell`), cartelle e sfondo delle
   cartelle (`Directory\shell`, `Directory\Background\shell`), "Apri con" per ~70 estensioni
   (`OpenWithProgids` → `KrustyCode.File`, più `Applications\krustycode.exe`). Su Windows 11 le
   voci sono sotto "Mostra altre opzioni": il menu nuovo vuole un pacchetto MSIX firmato. Provato
@@ -124,6 +126,9 @@ Cargo.toml                 workspace (resolver 3, edition 2024, lint condivisi)
 packaging/windows/krustycode.iss  installer di Windows (Inno Setup: PATH, menu, "Apri con")
 packaging/release/         latest.json (manifest.py), firma (sign.sh), licenze di terzi
 packaging/macos/document-types.plist  tipi di documento per l'Info.plist ("Apri con" del Finder)
+crates/i18n  (editor-i18n) sys-locale, toml; usato da tutti i crate che hanno testi per l'utente
+  lib.rs          LANGUAGES, lingua in uso, macro t!, tf!, n!
+  ../locales/     it.toml: inglese = italiano
 crates/core  (editor-core) nessuna dipendenza di UI: ropey, regex, unicode-segmentation,
                            unicode-width
   buffer.rs       Buffer: Rope + path + LineEnding; open, serializzazione
@@ -190,7 +195,7 @@ crates/config (editor-config) serde, toml 1, directories; nessuna dipendenza di 
   last_folder.rs  ultima cartella aperta, cartelle recenti, elenco delle finestre aperte
   keys.rs         combinazioni di tasti: Binding, Chord, parsing e Display
   theme.rs        temi: Rgba, Ui/Diagnostics (macro `colors!`), integrati, inherits
-  ../themes/      carapace.toml, light.toml ("Chiaro"), vscode.toml ("VS Code") e
+  ../themes/      carapace.toml, light.toml ("Light"), vscode.toml ("VS Code") e
                   visualstudio.toml ("Visual Studio 2026"), con include_str!
 crates/project (editor-project) ignore, notify-debouncer-full; nessuna dipendenza di UI
   tree.rs         Tree: albero dei file (cartelle lette quando si aprono, ignorati
@@ -661,13 +666,13 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   valori mostrati sono quelli che valgono in quell'ambito (il file globale da solo, oppure
   unito al progetto). Ogni scelta (`segmented`) o campo (Invio) scrive **una chiave** nel
   file dell'ambito con `toml_edit` (`set_key`: commenti e resto restano; un file mancante
-  nasce da `EXAMPLE`), dopo aver validato il risultato con `from_sources`: un errore resta
+  nasce da `example()`), dopo aver validato il risultato con `from_sources`: un errore resta
   sotto il controllo e il file non cambia. Poi `load_settings` subito. ↺ toglie la chiave
   dal file; nel globale una nota dice quali chiavi il progetto sovrascrive. Il tema apre
   l'elenco dell'omnibar (sempre globale). Linguaggi, server e scorciatoie restano nel file
   ("Apri il file").
 - "Apri il file delle impostazioni" (`settings.open_file`) e quello del progetto: aprono il
-  file, creandolo con `settings::EXAMPLE` (tutto commentato; un test verifica che resti
+  file, creandolo con `settings::example()`, nella lingua in uso (tutto commentato; un test verifica che resti
   valido anche scommentato).
 
 ## Aspetto (`ui/`, temi, `docs/design/`)
@@ -701,6 +706,25 @@ seguono le modifiche fino alla risposta dopo. L'elenco costruisce solo le righe 
 aggiornato da `on_scroll`): con migliaia di simboli costava ~6 ms per frame. Barra laterale STRUTTURA (sotto l'albero; il titolo la chiude con `Fold::below`, che limita la parte sotto invece di quella sopra, e la stessa animazione dei commit) e breadcrumb. Messaggi delle
 diagnostiche a fine riga: `[editor] inline_diagnostics`.
 
+## Lingue (`crates/i18n`)
+- Nel codice c'è il testo in **inglese**, che è anche la chiave; ogni altra lingua è un file di
+  `locales/`. Ciò che vi manca si vede in inglese.
+- Ogni testo per l'utente passa da `t!("Open File")`, o da `tf!("{n} results", n)` (nomi e mai `{}`: chi
+  traduce può cambiare l'ordine; un nome sbagliato non compila). Nelle costanti `n!("…")`, tradotto con
+  `editor_i18n::text` quando si mostra. Mai comporre una frase con pezzi tradotti. Restano fuori
+  log, nomi di tasti, id e l'errore di serde sui colori dei temi (`expecting` vuole una costante).
+- Due sensi con le stesse parole inglesi: un contesto che non si vede, `t!("Update##title")`. Attenzione
+  anche al contrario: "Annulla" è `Undo` nei comandi e `Cancel` nei dialoghi.
+- Il test `catalogs_are_complete` legge i sorgenti: frasi mancanti, non più usate, segnaposto diversi.
+- **Lingua in uso** (`settings::choose_language`, all'avvio e a ogni `load_settings`): `language` del
+  file globale, `language.txt` accanto all'exe (lo scrive l'installer), sistema, inglese. Cambia
+  subito, perché i testi si chiedono a ogni `view`.
+- Finché nessuno la imposta è l'italiano: solo nei test, che cercano i testi italiani. Per guardare gli
+  screenshot in un'altra lingua `KRUSTY_LANG=en` (i test che cercano un testo falliscono).
+- Una lingua nuova: il suo file, una voce in `LANGUAGES`, in `[Languages]` e `[CustomMessages]`
+  dell'installer e, se si vuole, il file di impostazioni di esempio (`app/assets/settings/`). I plurali
+  sono solo "uno" e "molti", con frasi separate: russo o polacco vorrebbero altro.
+
 ## Temi (`config/src/theme.rs`, `app/src/theme.rs`)
 - Un tema è `name`, `inherits` (default "Carapace"), `[ui]`, `[syntax]` (capture →
   colore, fallback al genitore), `[diagnostics]`, `[terminal]`, `[git]`, `[icons]`; colori `#rrggbb`/`#rrggbbaa`.
@@ -711,7 +735,8 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
   tema di `inherits`; uno con il nome di un integrato lo sostituisce.
 - `AppTheme`: `ui`, `diagnostics`, `git`, `syntax` sono i colori da usare. `iced::Theme` è
   costruito dagli stessi valori, ma solo per i default dei widget: non leggerne la palette.
-  "Scuro" è il nome vecchio di "Carapace" e vale ancora. Le chiavi di `[ui]` non più usate sono
+  "Scuro" e "Chiaro" sono i nomi vecchi di "Carapace" e "Light" e valgono ancora (`shown_name`: in
+  italiano si vede "Chiaro"). Le chiavi di `[ui]` non più usate sono
   accettate e ignorate (`colors!`, "no longer used").
 - Le `LineCache` contengono layout già colorati: `AppTheme::generation` cambia a
   ogni tema e il widget svuota la cache. I blocchi Markdown di hover e
