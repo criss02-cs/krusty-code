@@ -1,7 +1,7 @@
 //! Temi in TOML: colori dell'interfaccia (`[ui]`), delle capture di
 //! tree-sitter (`[syntax]`) e delle gravità delle diagnostiche
 //! (`[diagnostics]`), i colori del terminale (`[terminal]`) e di git
-//! (`[git]`). Due temi integrati; quelli dell'utente stanno nella cartella `themes` della configurazione e possono partire da un altro
+//! (`[git]`). Tre temi integrati; quelli dell'utente stanno nella cartella `themes` della configurazione e possono partire da un altro
 //! (`inherits`, di default "Carapace"): le chiavi mancanti vengono da lì.
 
 use std::collections::BTreeMap;
@@ -252,10 +252,11 @@ struct ThemeFile {
 
 const DARK: &str = include_str!("../themes/carapace.toml");
 const LIGHT: &str = include_str!("../themes/light.toml");
+const VSCODE: &str = include_str!("../themes/vscode.toml");
 
 /// The built-in themes (complete: every color is set).
 pub fn builtin() -> Vec<Theme> {
-    [DARK, LIGHT]
+    [DARK, LIGHT, VSCODE]
         .iter()
         .filter_map(|text| match parse_complete(text) {
             Ok(theme) => Some(theme),
@@ -382,12 +383,14 @@ mod tests {
     fn builtin_themes_are_complete() {
         parse_complete(DARK).unwrap();
         parse_complete(LIGHT).unwrap();
+        parse_complete(VSCODE).unwrap();
         let themes = builtin();
-        assert_eq!(themes.len(), 2);
+        assert_eq!(themes.len(), 3);
         assert!(find(&themes, "carapace").is_some());
         // The name before the restyling.
         assert_eq!(find(&themes, "scuro"), find(&themes, "Carapace"));
         assert!(find(&themes, "Chiaro").is_some());
+        assert!(find(&themes, "vs code").is_some());
     }
 
     #[test]

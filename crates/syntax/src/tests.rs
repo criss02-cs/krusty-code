@@ -761,3 +761,12 @@ fn a_comparison_in_a_template_is_not_a_tag() {
         assert_eq!(colors(&syntax, &rope), colors(&fresh, &rope), "{text}");
     }
 }
+
+#[test]
+fn numbers_of_rust_are_not_constants() {
+    let f = Fixture::new("Rust", "const A: (i32, f64, bool) = (42, 1.5, true);\n");
+    assert_eq!(
+        names(&f, &[(0, "42"), (0, "1.5"), (0, "true")]),
+        ["number", "number", "constant.builtin"]
+    );
+}

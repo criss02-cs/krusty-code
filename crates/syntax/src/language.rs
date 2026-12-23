@@ -156,7 +156,7 @@ pub static LANGUAGES: [LanguageConfig; 14] = [
         &["rs"],
         &[],
         || tree_sitter_rust::LANGUAGE.into(),
-        &[tree_sitter_rust::HIGHLIGHTS_QUERY],
+        &[RUST_FIRST, tree_sitter_rust::HIGHLIGHTS_QUERY],
         &[outline::RUST],
     ),
     LanguageConfig::new(
@@ -332,6 +332,11 @@ static MARKDOWN_INLINE: LanguageConfig = LanguageConfig::new(
     &[tree_sitter_md::HIGHLIGHT_QUERY_INLINE],
     &[],
 );
+
+/// Numbers, which the query of the grammar gives the name of `true`.
+const RUST_FIRST: &str = r"
+[(integer_literal) (float_literal)] @number
+";
 
 /// The rules of the grammar begin with "every name is a variable", which here
 /// would win over those for functions and classes.

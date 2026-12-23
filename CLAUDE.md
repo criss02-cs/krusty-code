@@ -189,7 +189,7 @@ crates/config (editor-config) serde, toml 1, directories; nessuna dipendenza di 
   last_folder.rs  ultima cartella aperta, cartelle recenti, elenco delle finestre aperte
   keys.rs         combinazioni di tasti: Binding, Chord, parsing e Display
   theme.rs        temi: Rgba, Ui/Diagnostics (macro `colors!`), integrati, inherits
-  ../themes/      carapace.toml e light.toml ("Chiaro"), con include_str!
+  ../themes/      carapace.toml, light.toml ("Chiaro") e vscode.toml ("VS Code"), con include_str!
 crates/project (editor-project) ignore, notify-debouncer-full; nessuna dipendenza di UI
   tree.rs         Tree: albero dei file (cartelle lette quando si aprono, ignorati
                   marcati, tastiera, reveal, refresh, rename di cartelle)
@@ -679,7 +679,7 @@ Regole per ogni vista nuova:
 - **Spazi multipli di `GRID` (4 px)** o della sua metà; `GAP` (8) tra i gusci e intorno. Raggi: 8
   comandi, 12 gusci e popup, 16 omnibar, pillole. Ombre solo su ciò che galleggia.
 - Arancio = attivo, focus, marchio; **mai uno stato**. Sull'arancio pieno solo `on_accent`
-  (scuro). `accent_deep` mai sotto o come testo. Testo con contrasto ≥ 4,5:1 nei due temi
+  (scuro). `accent_deep` mai sotto o come testo. Testo con contrasto ≥ 4,5:1 in tutti i temi integrati
   (test `text_is_readable`).
 - Font inclusi: Inter (interfaccia: 11/12/13/14) e JetBrains Mono (codice 13,5/22). Mai
   widget, decorazioni, icone o emoji di sistema: l'aspetto è lo stesso ovunque. Icone = Lucide

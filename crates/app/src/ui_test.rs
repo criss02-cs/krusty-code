@@ -533,6 +533,9 @@ fn look() {
     assert!(ui.app.apply_theme("Chiaro"));
     ui.frame();
     ui.shot("light");
+    assert!(ui.app.apply_theme("VS Code"));
+    ui.frame();
+    ui.shot("vscode");
     ui.app.apply_theme("Carapace");
 
     ui.app.settings.config.terminal.shell = Some("/bin/sh".into());
