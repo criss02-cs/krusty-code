@@ -51,14 +51,40 @@ WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
 
+; La lingua si sceglie all'inizio (proposta: quella del sistema) e finisce in `language.txt`
+; accanto all'exe: l'editor la usa finché nelle impostazioni non se ne sceglie un'altra. Un
+; aggiornamento tiene quella di prima, che Inno Setup ritrova dal `Name`: non va cambiato.
+; Una lingua nuova: una riga qui, i suoi messaggi sotto con il codice di
+; `editor_i18n::LANGUAGES`.
 [Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl"
 
+[CustomMessages]
+english.Code=en
+english.OpenWith=Open with Krusty Code
+english.FileType=Krusty Code File
+english.TerminalGroup=Terminal:
+english.ExplorerGroup=File Explorer:
+english.PathTask=Add the krustycode command to the PATH
+english.FilesTask=“Open with Krusty Code” in the menu of files
+english.FoldersTask=“Open with Krusty Code” in the menu of folders
+english.OpenWithTask=Krusty Code in “Open with” for code and text files
+italian.Code=it
+italian.OpenWith=Apri con Krusty Code
+italian.FileType=File di Krusty Code
+italian.TerminalGroup=Terminale:
+italian.ExplorerGroup=Esplora file:
+italian.PathTask=Aggiungi il comando krustycode al PATH
+italian.FilesTask=«Apri con Krusty Code» nel menu dei file
+italian.FoldersTask=«Apri con Krusty Code» nel menu delle cartelle
+italian.OpenWithTask=Krusty Code in «Apri con» per i file di codice e di testo
+
 [Tasks]
-Name: "path"; Description: "Aggiungi il comando krustycode al PATH"; GroupDescription: "Terminale:"
-Name: "contextfiles"; Description: "«Apri con Krusty Code» nel menu dei file"; GroupDescription: "Esplora file:"
-Name: "contextfolders"; Description: "«Apri con Krusty Code» nel menu delle cartelle"; GroupDescription: "Esplora file:"
-Name: "openwith"; Description: "Krusty Code in «Apri con» per i file di codice e di testo"; GroupDescription: "Esplora file:"
+Name: "path"; Description: "{cm:PathTask}"; GroupDescription: "{cm:TerminalGroup}"
+Name: "contextfiles"; Description: "{cm:FilesTask}"; GroupDescription: "{cm:ExplorerGroup}"
+Name: "contextfolders"; Description: "{cm:FoldersTask}"; GroupDescription: "{cm:ExplorerGroup}"
+Name: "openwith"; Description: "{cm:OpenWithTask}"; GroupDescription: "{cm:ExplorerGroup}"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
@@ -68,6 +94,7 @@ Source: "..\..\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion skip
 
 [UninstallDelete]
 Type: files; Name: "{app}\self-update.txt"
+Type: files; Name: "{app}\language.txt"
 
 [Icons]
 Name: "{autoprograms}\Krusty Code"; Filename: "{app}\{#Exe}"
@@ -75,15 +102,15 @@ Name: "{autodesktop}\Krusty Code"; Filename: "{app}\{#Exe}"; Tasks: desktopicon
 
 [Registry]
 ; Menu dei file (tutti i tipi).
-Root: HKA; Subkey: "Software\Classes\*\shell\KrustyCode"; ValueType: string; ValueName: ""; ValueData: "Apri con Krusty Code"; Flags: uninsdeletekey; Tasks: contextfiles
+Root: HKA; Subkey: "Software\Classes\*\shell\KrustyCode"; ValueType: string; ValueName: ""; ValueData: "{cm:OpenWith}"; Flags: uninsdeletekey; Tasks: contextfiles
 Root: HKA; Subkey: "Software\Classes\*\shell\KrustyCode"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#Exe}"; Tasks: contextfiles
 Root: HKA; Subkey: "Software\Classes\*\shell\KrustyCode\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#Exe}"" ""%1"""; Tasks: contextfiles
 
 ; Menu di una cartella e dello sfondo di una cartella aperta.
-Root: HKA; Subkey: "Software\Classes\Directory\shell\KrustyCode"; ValueType: string; ValueName: ""; ValueData: "Apri con Krusty Code"; Flags: uninsdeletekey; Tasks: contextfolders
+Root: HKA; Subkey: "Software\Classes\Directory\shell\KrustyCode"; ValueType: string; ValueName: ""; ValueData: "{cm:OpenWith}"; Flags: uninsdeletekey; Tasks: contextfolders
 Root: HKA; Subkey: "Software\Classes\Directory\shell\KrustyCode"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#Exe}"; Tasks: contextfolders
 Root: HKA; Subkey: "Software\Classes\Directory\shell\KrustyCode\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#Exe}"" ""%V"""; Tasks: contextfolders
-Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\KrustyCode"; ValueType: string; ValueName: ""; ValueData: "Apri con Krusty Code"; Flags: uninsdeletekey; Tasks: contextfolders
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\KrustyCode"; ValueType: string; ValueName: ""; ValueData: "{cm:OpenWith}"; Flags: uninsdeletekey; Tasks: contextfolders
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\KrustyCode"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#Exe}"; Tasks: contextfolders
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\KrustyCode\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#Exe}"" ""%V"""; Tasks: contextfolders
 
@@ -91,7 +118,7 @@ Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\KrustyCode\comma
 Root: HKA; Subkey: "Software\Classes\Applications\{#Exe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "Krusty Code"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Applications\{#Exe}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#Exe},0"
 Root: HKA; Subkey: "Software\Classes\Applications\{#Exe}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#Exe}"" ""%1"""
-Root: HKA; Subkey: "Software\Classes\{#Progid}"; ValueType: string; ValueName: ""; ValueData: "File di Krusty Code"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\{#Progid}"; ValueType: string; ValueName: ""; ValueData: "{cm:FileType}"; Flags: uninsdeletekey; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\{#Progid}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#Exe},0"; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\{#Progid}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#Exe}"" ""%1"""; Tasks: openwith
 
@@ -240,6 +267,9 @@ begin
     exit;
   if WizardIsTaskSelected('path') then
     AddToPath;
+  SetArrayLength(Mark, 1);
+  Mark[0] := ExpandConstant('{cm:Code}');
+  SaveStringsToUTF8FileWithoutBOM(ExpandConstant('{app}\language.txt'), Mark, False);
   { Here the editor can update itself: for all the users it would need an administrator. }
   if not IsAdminInstallMode then
   begin
