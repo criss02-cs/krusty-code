@@ -376,7 +376,7 @@ fn html_colors_the_expressions_of_the_templates() {
         "string",
         "punctuation.special",
         "variable",
-        "keyword",
+        "keyword.control",
         "variable",
         "operator",
         "number",
@@ -385,11 +385,11 @@ fn html_colors_the_expressions_of_the_templates() {
         "string",
         "",
         "punctuation.bracket",
-        "keyword",
+        "keyword.control",
         "",
         "",
         "",
-        "keyword",
+        "keyword.control",
         "keyword",
         "keyword",
         "operator",
@@ -532,7 +532,7 @@ fn colors_of_the_configuration_languages() {
         [
             "variable",
             "number",
-            "keyword",
+            "keyword.control",
             "property",
             "type",
             "comment",
@@ -737,7 +737,7 @@ fn a_comparison_in_a_template_is_not_a_tag() {
             .count()
     };
     assert_eq!(count("<", "operator"), 3, "{found:?}");
-    assert_eq!(count("@else", "keyword"), 1);
+    assert_eq!(count("@else", "keyword.control"), 1);
     assert_eq!(count("b", "tag"), 4, "{found:?}");
     assert_eq!(count("i", "tag"), 2, "{found:?}");
     assert_eq!(count("title", "attribute"), 1);
@@ -768,5 +768,66 @@ fn numbers_of_rust_are_not_constants() {
     assert_eq!(
         names(&f, &[(0, "42"), (0, "1.5"), (0, "true")]),
         ["number", "number", "constant.builtin"]
+    );
+}
+
+#[test]
+fn control_words_have_their_own_name() {
+    let check = |lang: &str, text: &str, control: &[(usize, &str)], plain: &[(usize, &str)]| {
+        let f = Fixture::new(lang, text);
+        let all = |n: &'static str, len| vec![n; len];
+        assert_eq!(
+            names(&f, control),
+            all("keyword.control", control.len()),
+            "{lang}"
+        );
+        assert_eq!(names(&f, plain), all("keyword", plain.len()), "{lang}");
+    };
+    check(
+        "Rust",
+        "impl A for B {}\nfn f() {\nfor x in y { if x { return; } }\n}\n",
+        &[(2, "for"), (2, "in"), (2, "if"), (2, "return")],
+        &[(0, "impl"), (0, "for"), (1, "fn")],
+    );
+    check(
+        "Python",
+        "def f():\n  for x in y:\n    if x: return 1\n",
+        &[(1, "for"), (2, "if"), (2, "return")],
+        &[(0, "def")],
+    );
+    let script = "function f() {\nfor (const x of y) { if (x) return; }\n}\n";
+    for lang in ["JavaScript", "TypeScript", "TSX"] {
+        check(
+            lang,
+            script,
+            &[(1, "for"), (1, "if"), (1, "return")],
+            &[(0, "function"), (1, "const"), (1, "of")],
+        );
+    }
+    check(
+        "C#",
+        "#if DEBUG\n#endif\nclass A { int F() {\nforeach (var x in y) { if (x) return default(int); }\n\
+         switch (z) { default: break; }\n} }\n",
+        &[
+            (3, "foreach"),
+            (3, "in"),
+            (3, "if"),
+            (3, "return"),
+            (4, "switch"),
+            (4, "default"),
+        ],
+        &[(0, "if"), (2, "class"), (3, "default")],
+    );
+    check(
+        "Shell",
+        "f() {\nfor x in a; do\nif true; then return 1; fi\ndone\n}\nexport A=1\n",
+        &[(1, "for"), (1, "do"), (2, "if"), (2, "return"), (3, "done")],
+        &[(5, "export")],
+    );
+    check(
+        "SCSS",
+        "@function f($a) {\n@if $a { @return 1; }\n}\n@media print { }\n",
+        &[(0, "@function"), (1, "@if"), (1, "@return"), (3, "@media")],
+        &[],
     );
 }

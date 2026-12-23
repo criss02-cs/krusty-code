@@ -361,7 +361,7 @@ impl Scan<'_> {
         if !opens {
             return at + 1;
         }
-        self.mark(base + at..base + end, "keyword");
+        self.mark(base + at..base + end, "keyword.control");
         if let Some(header) = header {
             self.expression(base + header.start..base + header.end, true);
         }

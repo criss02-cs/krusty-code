@@ -198,7 +198,7 @@ pub static LANGUAGES: [LanguageConfig; 14] = [
         &["py", "pyi"],
         &[],
         || tree_sitter_python::LANGUAGE.into(),
-        &[tree_sitter_python::HIGHLIGHTS_QUERY],
+        &[PYTHON_CONTROL, tree_sitter_python::HIGHLIGHTS_QUERY],
         &[outline::PYTHON],
     ),
     LanguageConfig::new(
@@ -207,6 +207,7 @@ pub static LANGUAGES: [LanguageConfig; 14] = [
         &[],
         || tree_sitter_javascript::LANGUAGE.into(),
         &[
+            JAVASCRIPT_CONTROL,
             tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
             JAVASCRIPT_FIRST,
             tree_sitter_javascript::HIGHLIGHT_QUERY,
@@ -220,6 +221,8 @@ pub static LANGUAGES: [LanguageConfig; 14] = [
         &[],
         || tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         &[
+            JAVASCRIPT_CONTROL,
+            TYPESCRIPT_CONTROL,
             tree_sitter_typescript::HIGHLIGHTS_QUERY,
             JAVASCRIPT_FIRST,
             tree_sitter_javascript::HIGHLIGHT_QUERY,
@@ -232,6 +235,8 @@ pub static LANGUAGES: [LanguageConfig; 14] = [
         &[],
         || tree_sitter_typescript::LANGUAGE_TSX.into(),
         &[
+            JAVASCRIPT_CONTROL,
+            TYPESCRIPT_CONTROL,
             tree_sitter_typescript::HIGHLIGHTS_QUERY,
             "\n",
             tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
@@ -245,7 +250,7 @@ pub static LANGUAGES: [LanguageConfig; 14] = [
         &["cs", "csx"],
         &[],
         || tree_sitter_c_sharp::LANGUAGE.into(),
-        &[tree_sitter_c_sharp::HIGHLIGHTS_QUERY],
+        &[C_SHARP_CONTROL, tree_sitter_c_sharp::HIGHLIGHTS_QUERY],
         &[outline::C_SHARP],
     ),
     LanguageConfig::new(
@@ -277,7 +282,7 @@ pub static LANGUAGES: [LanguageConfig; 14] = [
         &["css"],
         &[],
         || tree_sitter_css::LANGUAGE.into(),
-        &[CSS_FIRST, tree_sitter_css::HIGHLIGHTS_QUERY],
+        &[CSS_CONTROL, CSS_FIRST, tree_sitter_css::HIGHLIGHTS_QUERY],
         &[outline::CSS],
     ),
     // Its grammar extends that of CSS, and so does its query.
@@ -287,6 +292,8 @@ pub static LANGUAGES: [LanguageConfig; 14] = [
         &[],
         tree_sitter_scss::language,
         &[
+            CSS_CONTROL,
+            SCSS_CONTROL,
             CSS_FIRST,
             SCSS_FIRST,
             tree_sitter_scss::HIGHLIGHTS_QUERY,
@@ -333,10 +340,54 @@ static MARKDOWN_INLINE: LanguageConfig = LanguageConfig::new(
     &[],
 );
 
-/// Numbers, which the query of the grammar gives the name of `true`.
-const RUST_FIRST: &str = r"
+/// Numbers, which the query of the grammar gives the name of `true`, and the
+/// words that decide what runs next (`keyword.control`: a theme can give them
+/// a color of their own). Here and in the `*_CONTROL` below the words are
+/// those of VS Code; `for` in `impl A for B` is not one.
+const RUST_FIRST: &str = r#"
 [(integer_literal) (float_literal)] @number
-";
+["await" "break" "continue" "else" "if" "loop" "match" "return" "try" "while"
+  "yield"] @keyword.control
+(for_expression ["for" "in"] @keyword.control)
+"#;
+
+const PYTHON_CONTROL: &str = r#"
+["as" "assert" "await" "break" "case" "continue" "del" "elif" "else" "except"
+  "finally" "for" "from" "if" "import" "match" "pass" "raise" "return" "try"
+  "while" "with" "yield"] @keyword.control
+"#;
+
+const JAVASCRIPT_CONTROL: &str = r#"
+["as" "await" "break" "case" "catch" "continue" "default" "do" "else" "export"
+  "finally" "for" "from" "if" "import" "new" "return" "switch" "throw" "try"
+  "while" "with" "yield"] @keyword.control
+"#;
+
+const TYPESCRIPT_CONTROL: &str = r#"
+"satisfies" @keyword.control
+"#;
+
+/// Not the `if` of the preprocessor, nor `default(T)`.
+const C_SHARP_CONTROL: &str = r#"
+(preproc_if "if" @keyword)
+["break" "case" "catch" "continue" "do" "else" "finally" "for" "foreach" "goto"
+  "if" "lock" "return" "switch" "throw" "try" "using" "when" "while"
+  "yield"] @keyword.control
+(foreach_statement "in" @keyword.control)
+(switch_section "default" @keyword.control)
+(goto_statement "default" @keyword.control)
+"#;
+
+const CSS_CONTROL: &str = r#"
+["@media" "@import" "@charset" "@namespace" "@supports" "@keyframes"
+  (at_keyword)] @keyword.control
+"#;
+
+const SCSS_CONTROL: &str = r#"
+["@at-root" "@debug" "@each" "@else" "@error" "@extend" "@for" "@forward"
+  "@function" "@if" "@include" "@mixin" "@return" "@use" "@warn" "@while"
+  "from" "through" "in"] @keyword.control
+"#;
 
 /// The rules of the grammar begin with "every name is a variable", which here
 /// would win over those for functions and classes.
@@ -379,8 +430,13 @@ const SCSS_FIRST: &str = r"
 [(integer_value) (float_value)] @number
 ";
 
-/// What the rules of the grammar leave out.
+/// What the rules of the grammar leave out (for which `return` is a command),
+/// and the words of `keyword.control`.
 const SHELL_FIRST: &str = r#"
+["case" "do" "done" "elif" "else" "esac" "fi" "for" "if" "in" "select" "then"
+  "until" "while"] @keyword.control
+((command_name) @keyword.control
+  (#match? @keyword.control "^(break|continue|return)$"))
 ["local" "declare" "readonly" "typeset"] @keyword
 (number) @number
 (test_operator) @operator

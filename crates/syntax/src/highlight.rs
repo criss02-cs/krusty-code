@@ -2,7 +2,7 @@
 
 /// I nomi che un tema può colorare. Una capture si risolve nel nome più
 /// lungo che ne è un prefisso per componenti: `function.method.call` →
-/// `function.method`, `keyword.control.rust` → `keyword`.
+/// `function.method`, `keyword.control.rust` → `keyword.control`.
 pub const NAMES: &[&str] = &[
     "attribute",
     "boolean",
@@ -18,6 +18,7 @@ pub const NAMES: &[&str] = &[
     "function.macro",
     "function.method",
     "keyword",
+    "keyword.control",
     "label",
     "number",
     "operator",
@@ -82,7 +83,8 @@ mod tests {
         let name = |s| Highlight::resolve(s).map(Highlight::name);
         assert_eq!(name("function.method"), Some("function.method"));
         assert_eq!(name("function.method.call"), Some("function.method"));
-        assert_eq!(name("keyword.control.rust"), Some("keyword"));
+        assert_eq!(name("keyword.control.rust"), Some("keyword.control"));
+        assert_eq!(name("keyword.function"), Some("keyword"));
         assert_eq!(name("none"), None);
         assert_eq!(name("_private"), None);
     }

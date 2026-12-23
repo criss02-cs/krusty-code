@@ -755,6 +755,9 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
   classi, che altrimenti sono variabili; `CSS_FIRST`, `SCSS_FIRST`,
   `YAML_KEYS`, `SHELL_FIRST`): vince il primo pattern. "Shell" è la grammatica di bash, anche per
   zsh e per `.env`.
+- `keyword.control` (`if`, `for`, `return`, `import`...): i `*_CONTROL`, `RUST_FIRST` e `SHELL_FIRST`, con le
+  parole delle grammatiche di VS Code. Solo il tema "VS Code" gli dà un colore; negli altri vale
+  quello di `keyword`.
 - Markdown: Corsivo e grassetto sono `text.emphasis` (corsivo nel tema) e `text.strong`
   (un colore: cosmic-text sceglie il font per parola). Il codice nei blocchi resta senza
   colori nell'editor.
