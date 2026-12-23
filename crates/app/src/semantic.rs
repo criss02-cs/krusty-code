@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use editor_core::ropey::Rope;
+use editor_core::ropey::{Rope, RopeSlice};
 use editor_core::transaction::Transaction;
 use editor_core::{AppliedTxn, DocId};
 use editor_lsp::Encoding;
@@ -58,6 +58,18 @@ fn highlight(token_type: &str) -> Option<Highlight> {
     })
 }
 
+/// While it loads the project, rust-analyzer calls `const` any name used as a
+/// value: one in lower case is a variable, until the right tokens come.
+fn guessed(highlight: Highlight, name: RopeSlice) -> Option<Highlight> {
+    if highlight.name() != "constant" || !name.chars().any(char::is_lowercase) {
+        Some(highlight)
+    } else if name == "self" {
+        None
+    } else {
+        Highlight::resolve("variable")
+    }
+}
+
 fn legend(caps: &ServerCapabilities) -> Option<&SemanticTokensLegend> {
     use SemanticTokensServerCapabilities as C;
     let options = match caps.semantic_tokens_provider.as_ref()? {
@@ -92,7 +104,10 @@ fn decode(
         let char = |character| from_lsp(rope, Position::new(line, character), encoding);
         let start = char(character);
         let end = char(character.saturating_add(t.length));
-        if start < end && tokens.last().is_none_or(|last| last.end <= start) {
+        if start < end
+            && tokens.last().is_none_or(|last| last.end <= start)
+            && let Some(highlight) = guessed(highlight, rope.slice(start..end))
+        {
             tokens.push(Token {
                 start,
                 end,
@@ -298,6 +313,26 @@ mod tests {
         ];
         let tokens = decode(&data, &colors, &rope, Encoding::Utf16);
         assert_eq!(tokens, [token(2, 3, A), token(4, 7, B), token(13, 16, A)]);
+    }
+
+    /// What rust-analyzer sends before it has read the project.
+    #[test]
+    fn a_constant_in_lower_case_is_a_variable() {
+        let rope = Rope::from_str("MAX da_1 self");
+        let data = [(0, 3), (4, 4), (5, 4)].map(|(delta_start, length)| SemanticToken {
+            delta_line: 0,
+            delta_start,
+            length,
+            token_type: 0,
+            token_modifiers_bitset: 0,
+        });
+        let tokens = decode(&data, &[highlight("const")], &rope, Encoding::Utf8);
+        let names: Vec<_> = tokens
+            .iter()
+            .map(|t| (t.start, t.highlight.name()))
+            .collect();
+        // `self` keeps the color of tree-sitter.
+        assert_eq!(names, [(0, "constant"), (4, "variable")]);
     }
 
     #[test]

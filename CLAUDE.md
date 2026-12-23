@@ -1761,6 +1761,8 @@ iced non permette.
 - Solo i **nomi** (`highlight`: tipo del server → nome di `NAMES`; i modificatori sono ignorati):
   parole chiave, stringhe, commenti, numeri e operatori restano a tree-sitter, che li distingue
   meglio (`augmentsSyntaxTokens`). Un tipo di token sconosciuto non colora niente.
+- Mentre carica il progetto rust-analyzer chiama `const` ogni nome usato come valore: uno con lettere
+  minuscole diventa una variabile (`guessed`), finché con `semanticTokens/refresh` arrivano quelli giusti.
 - Una modifica sposta i token e toglie quelli che tocca (`moved`, un solo passaggio): fino alla
   risposta vale il colore di tree-sitter, che ha già il testo nuovo.
 - `semantic::over` li mette sopra gli span di tree-sitter in `HighlightCache`, che vale finché
