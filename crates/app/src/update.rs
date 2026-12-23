@@ -65,9 +65,9 @@ impl Updates {
         let found = self.found.as_ref()?;
         (self.mode != UpdateMode::Off).then(|| {
             if found.ready {
-                format!("Aggiorna alla {}", found.version)
+                tf!("Update to {version}", version = found.version)
             } else {
-                format!("Versione {} disponibile", found.version)
+                tf!("Version {version} available", version = found.version)
             }
         })
     }
@@ -94,20 +94,20 @@ impl App {
             return Task::none();
         }
         self.updates.busy = true;
-        self.notice = Some("Controllo gli aggiornamenti…".to_owned());
+        self.notice = Some(t!("Checking for updates…").to_owned());
         self.check(true)
     }
 
     fn check(&self, by_hand: bool) -> Task<Message> {
         let download = self.updates.mode == UpdateMode::Auto;
         let work = background::run("aggiornamenti", move || {
-            let store = store().ok_or("cartella dei dati non trovata")?;
+            let store = store().ok_or(t!("data folder not found"))?;
             store
                 .check(by_hand, download)
                 .map_err(|e: Error| e.to_string())
         });
         Task::perform(work, move |result| {
-            let result = result.unwrap_or_else(|| Err("errore interno".to_owned()));
+            let result = result.unwrap_or_else(|| Err(t!("internal error").to_owned()));
             Message::Update(Msg::Checked { by_hand, result })
         })
     }
@@ -152,16 +152,16 @@ impl App {
         match result {
             Ok(None) => {
                 self.updates.found = None;
-                self.notice = Some(format!(
-                    "Krusty Code {} è la versione più recente",
-                    editor_update::current()
+                self.notice = Some(tf!(
+                    "Krusty Code {version} is the latest version",
+                    version = editor_update::current()
                 ));
             }
             Ok(found) => {
                 self.updates.found = found;
                 self.show_update();
             }
-            Err(e) => self.notice = Some(format!("Aggiornamenti non controllati: {e}")),
+            Err(e) => self.notice = Some(tf!("Updates not checked: {e}", e)),
         }
     }
 
@@ -182,18 +182,18 @@ impl App {
             return Task::none();
         }
         if !self.can_restart() {
-            self.cannot_update(format!("Questa finestra {BLOCKED}"));
+            self.cannot_update(tf!("This window {reason}", reason = BLOCKED));
             return Task::none();
         }
         self.updates.busy = true;
-        self.notice = Some("Chiudo le finestre per aggiornare…".to_owned());
+        self.notice = Some(t!("Closing the windows to update…").to_owned());
         let mine = Reopen {
             args: args_of(self.ws.root()),
             current_dir: None,
         };
         let work = background::run("riavvio", move || restart(mine));
         Task::perform(work, |result| {
-            let result = result.unwrap_or_else(|| Err("Errore interno".to_owned()));
+            let result = result.unwrap_or_else(|| Err(t!("Internal error").to_owned()));
             Message::Update(Msg::Restarting(result))
         })
     }
@@ -207,15 +207,15 @@ impl App {
     fn cannot_update(&mut self, details: String) {
         self.notice = None;
         self.show_modal(Modal::Error {
-            title: "Aggiornamento non installato".to_owned(),
+            title: t!("Update not installed").to_owned(),
             details,
         });
     }
 }
 
-const BLOCKED: &str = "non si può chiudere adesso: c'è una domanda aperta, un programma in \
-                       esecuzione nel terminale, o le copie di sicurezza non si possono scrivere. \
-                       L'aggiornamento resta pronto.";
+const BLOCKED: &str = n!(
+    "cannot close now: a question is open, a program is running in the terminal, or the backup copies cannot be written. The update stays ready."
+);
 
 fn store() -> Option<Store> {
     let package = automatic().then_some("windows-x64-setup.exe");
@@ -254,19 +254,23 @@ fn args_of(root: Option<&Path>) -> Vec<String> {
 fn restart(mine: Reopen) -> Result<(), String> {
     let (store, instances) = store()
         .zip(editor_config::instances_dir())
-        .ok_or("Cartella dei dati non trovata")?;
+        .ok_or(t!("Data folder not found"))?;
     // No window opens meanwhile.
     let _starting = single::starting(&instances);
     let others = single::others(&instances);
     if let Some(other) = others.iter().find(|w| !w.can_close()) {
         let name = other.root().and_then(Path::file_name);
-        let name = name.map_or("senza cartella".into(), |n| {
-            format!("di «{}»", n.to_string_lossy())
+        let name = name.map_or(t!("without a folder").into(), |n| {
+            tf!("of “{name}”", name = n.to_string_lossy())
         });
-        return Err(format!("La finestra {name} {BLOCKED}"));
+        return Err(tf!(
+            "The window {name} {reason}",
+            name,
+            reason = editor_i18n::text(BLOCKED)
+        ));
     }
     let installer = store.installer().map_err(|e| e.to_string())?;
-    let installer = installer.ok_or("L'aggiornamento scaricato non c'è più")?;
+    let installer = installer.ok_or(t!("The downloaded update is no longer there"))?;
     let mut windows = vec![mine];
     let result = close(&others, &mut windows).and_then(|()| {
         let saved = store.save_reopen(&windows).map_err(|e| e.to_string());
@@ -283,7 +287,7 @@ fn restart(mine: Reopen) -> Result<(), String> {
 fn close(others: &[single::Other], closed: &mut Vec<Reopen>) -> Result<(), String> {
     for other in others {
         if !other.close() {
-            return Err("Una finestra non si è chiusa".to_owned());
+            return Err(t!("A window did not close").to_owned());
         }
         closed.push(Reopen {
             args: args_of(other.root()),
@@ -293,7 +297,7 @@ fn close(others: &[single::Other], closed: &mut Vec<Reopen>) -> Result<(), Strin
     let start = Instant::now();
     while !others.iter().all(single::Other::is_gone) {
         if start.elapsed() > PATIENCE {
-            return Err("Una finestra non si è chiusa in tempo".to_owned());
+            return Err(t!("A window did not close in time").to_owned());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -303,7 +307,7 @@ fn close(others: &[single::Other], closed: &mut Vec<Reopen>) -> Result<(), Strin
 /// Starts the installer, which waits for the end of this process, and returns
 /// when it has [`INSTALLING`]: from then on nobody opens the old program.
 fn launch(installer: &Path, dir: &Path) -> Result<(), String> {
-    let words = |e: std::io::Error| format!("L'installer non è partito: {e}");
+    let words = |e: std::io::Error| tf!("The installer did not start: {e}", e);
     let lock = dir.join(INSTALLING);
     std::fs::write(&lock, "").map_err(words)?;
     let exe = std::env::current_exe().map_err(words)?;
@@ -324,11 +328,11 @@ fn launch(installer: &Path, dir: &Path) -> Result<(), String> {
     let start = Instant::now();
     while !is_installing(dir) {
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("L'installer si è fermato ({status})"));
+            return Err(tf!("The installer stopped ({status})", status));
         }
         if start.elapsed() > PATIENCE {
             let _ = child.kill();
-            return Err("L'installer non risponde".to_owned());
+            return Err(t!("The installer does not respond").to_owned());
         }
         std::thread::sleep(Duration::from_millis(50));
     }

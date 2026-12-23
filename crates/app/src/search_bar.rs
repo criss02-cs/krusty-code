@@ -256,19 +256,19 @@ impl SearchBar {
 
     fn counter(&self, doc: &Document, p: Range) -> String {
         match &self.searcher {
-            Err(e) => return format!("regex non valida: {e}"),
+            Err(e) => return tf!("invalid regex: {e}", e),
             Ok(s) if s.is_empty() => return String::new(),
             Ok(_) => {}
         }
         match &self.count {
             Count::Done { revision, matches } if *revision == doc.revision() => {
                 match matches.binary_search(&(p.from(), p.to())) {
-                    Ok(i) => format!("{} di {}", i + 1, matches.len()),
-                    Err(_) if matches.is_empty() => "nessun risultato".to_owned(),
-                    Err(_) => format!("{} risultati", matches.len()),
+                    Ok(i) => tf!("{i} of {n}", i = i + 1, n = matches.len()),
+                    Err(_) if matches.is_empty() => t!("no results").to_owned(),
+                    Err(_) => tf!("{n} results", n = matches.len()),
                 }
             }
-            Count::Failed => "conteggio non riuscito".to_owned(),
+            Count::Failed => t!("count failed").to_owned(),
             _ => "…".to_owned(),
         }
     }
@@ -285,41 +285,46 @@ impl SearchBar {
         };
         let q = &self.query;
         let find_row = row![
-            ui::field("Cerca", &q.text, theme)
+            ui::field(t!("Find"), &q.text, theme)
                 .id(QUERY_ID)
                 .on_input(Msg::Query)
                 .width(FIELD),
             button(
                 Icon::Case,
                 q.case_sensitive,
-                "Maiuscole/minuscole",
+                t!("Match case"),
                 Msg::ToggleCase
             ),
-            button(Icon::Word, q.whole_word, "Parola intera", Msg::ToggleWord),
+            button(Icon::Word, q.whole_word, t!("Whole word"), Msg::ToggleWord),
             button(
                 Icon::Regex,
                 q.regex,
-                "Espressione regolare",
+                t!("Regular expression"),
                 Msg::ToggleRegex
             ),
             ui::small(self.counter(doc, primary))
                 .color(color(theme.ui.muted))
                 .width(Length::Fill),
-            button(Icon::ArrowUp, false, "Precedente (Maiusc+Invio)", Msg::Prev),
-            button(Icon::ArrowDown, false, "Successiva (Invio)", Msg::Next),
-            button(Icon::Close, false, "Chiudi (Esc)", Msg::Close),
+            button(
+                Icon::ArrowUp,
+                false,
+                t!("Previous (Shift+Enter)"),
+                Msg::Prev
+            ),
+            button(Icon::ArrowDown, false, t!("Next (Enter)"), Msg::Next),
+            button(Icon::Close, false, t!("Close (Esc)"), Msg::Close),
         ]
         .spacing(GRID)
         .align_y(Alignment::Center);
         let replace_row = self.show_replace.then(|| {
             row![
-                ui::field("Sostituisci", &self.replacement, theme)
+                ui::field(t!("Replace"), &self.replacement, theme)
                     .id(REPLACE_ID)
                     .on_input(Msg::Replacement)
                     .on_submit(Msg::ReplaceOne)
                     .width(FIELD),
-                ui::action("Sostituisci", Kind::Secondary, theme).on_press(Msg::ReplaceOne),
-                ui::action("Sostituisci tutto", Kind::Secondary, theme).on_press(Msg::ReplaceAll),
+                ui::action(t!("Replace"), Kind::Secondary, theme).on_press(Msg::ReplaceOne),
+                ui::action(t!("Replace all"), Kind::Secondary, theme).on_press(Msg::ReplaceAll),
             ]
             .spacing(GRID)
             .align_y(Alignment::Center)

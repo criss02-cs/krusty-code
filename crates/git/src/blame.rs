@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use gix::date::Time;
 
 use crate::remote::{ok, run};
-use crate::{Names, Oid, discover, log::DATE};
+use crate::{Names, Oid, discover, log::date_format};
 
 /// The commit some lines come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,8 +32,8 @@ pub struct Blame {
 impl Blame {
     /// `file` in the last commit.
     pub fn read(folder: &Path, file: &Path, path: Option<&OsStr>) -> Result<Self, String> {
-        let repo = discover(folder).ok_or("Nessun repository")?;
-        let names = Names::new(&repo, folder).ok_or("Nessuna cartella di lavoro")?;
+        let repo = discover(folder).ok_or(t!("No repository"))?;
+        let names = Names::new(&repo, folder).ok_or(t!("No working folder"))?;
         let relative = crate::remote::relative(folder, file)?;
         let args = ["blame", "--porcelain", "HEAD", "--", &relative];
         let out = ok("git blame", run(folder, &args, path)?)?;
@@ -106,7 +106,7 @@ fn parse(out: &str, path: impl Fn(&str) -> PathBuf) -> Blame {
                     seconds: origin.time,
                     offset: (hours / 100 * 60 + hours % 100) * 60,
                 };
-                origin.date = time.format_or_unix(DATE);
+                origin.date = time.format_or_unix(date_format());
             }
             "summary" => rest.clone_into(&mut origin.summary),
             "filename" => origin.path = path(rest),

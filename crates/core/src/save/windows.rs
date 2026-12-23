@@ -26,7 +26,7 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
     if wide.contains(&0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "il percorso contiene un carattere NUL",
+            t!("the path contains a NUL character"),
         ));
     }
     wide.push(0);

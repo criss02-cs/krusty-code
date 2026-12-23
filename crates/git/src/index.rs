@@ -77,15 +77,15 @@ pub fn stage_hunks(
     path: Option<&OsStr>,
 ) -> Result<(), String> {
     let _turn = turn();
-    let gone = || "Il file è cambiato nello staging: riprova".to_owned();
+    let gone = || t!("The file changed in the staging area: try again").to_owned();
     let folder = file.parent().ok_or_else(gone)?;
-    let repo = discover(folder).ok_or("Nessun repository")?;
-    let workdir = canonical(repo.workdir().ok_or("Nessuna cartella di lavoro")?);
+    let repo = discover(folder).ok_or(t!("No repository"))?;
+    let workdir = canonical(repo.workdir().ok_or(t!("No working folder"))?);
     let relative = relative(&workdir, file).ok_or_else(gone)?;
     let index = repo.index_or_empty().map_err(|e| e.to_string())?;
     let entry = index
         .entry_by_path_and_stage(relative.as_bstr(), Stage::Unconflicted)
-        .ok_or("Il file ha un conflitto, o git non lo conosce")?;
+        .ok_or(t!("The file has a conflict, or git does not know it"))?;
     let staged = repo.find_object(entry.id).map_err(|e| e.to_string())?;
     let staged = std::str::from_utf8(&staged.data).map_err(|e| e.to_string())?;
     if staged.replace("\r\n", "\n") != base.replace("\r\n", "\n") {

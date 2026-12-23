@@ -35,7 +35,7 @@ pub fn pick_file(dir: Option<&Path>) -> Task<Option<PathBuf>> {
     let dir = dir.map(Path::to_path_buf);
     modal(move |parent| {
         let dialog = new_dialog(dir)
-            .set_title("Apri file")
+            .set_title(t!("Open File##dialog"))
             .set_parent(&parent)
             .pick_file();
         Box::pin(async move { dialog.await.map(|f| f.path().to_path_buf()) })
@@ -46,7 +46,7 @@ pub fn pick_folder(dir: Option<&Path>) -> Task<Option<PathBuf>> {
     let dir = dir.map(Path::to_path_buf);
     modal(move |parent| {
         let dialog = new_dialog(dir)
-            .set_title("Apri cartella")
+            .set_title(t!("Open Folder"))
             .set_parent(&parent)
             .pick_folder();
         Box::pin(async move { dialog.await.map(|f| f.path().to_path_buf()) })
@@ -62,7 +62,7 @@ pub fn save_file(dir: Option<&Path>, name: Option<String>) -> Task<Option<PathBu
             dialog = dialog.set_file_name(name);
         }
         let dialog = dialog
-            .set_title("Salva con nome")
+            .set_title(t!("Save As"))
             .set_parent(&parent)
             .save_file();
         Box::pin(async move { dialog.await.map(|f| f.path().to_path_buf()) })

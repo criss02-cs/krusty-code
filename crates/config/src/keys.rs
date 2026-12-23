@@ -101,10 +101,11 @@ impl Binding {
             .map(|chord| Chord::parse(chord).map_err(|e| ParseError(format!("\"{text}\": {e}"))))
             .collect::<Result<Vec<_>, _>>()?;
         match chords.len() {
-            0 => Err(ParseError("combinazione vuota".to_owned())),
+            0 => Err(ParseError(t!("empty shortcut").to_owned())),
             1 | 2 => Ok(Self(chords)),
-            _ => Err(ParseError(format!(
-                "\"{text}\": al più due tasti in sequenza"
+            _ => Err(ParseError(tf!(
+                "\"{text}\": at most two keys in a row",
+                text
             ))),
         }
     }
@@ -134,14 +135,14 @@ impl Chord {
                     mods.ctrl |= p.ctrl;
                     mods.logo |= p.logo;
                 }
-                _ => return Err(ParseError(format!("modificatore sconosciuto \"{m}\""))),
+                _ => return Err(ParseError(tf!("unknown modifier \"{m}\"", m))),
             }
         }
         if key_part.is_empty() {
-            return Err(ParseError("manca il tasto".to_owned()));
+            return Err(ParseError(t!("the key is missing").to_owned()));
         }
         let key = parse_key(key_part)
-            .ok_or_else(|| ParseError(format!("tasto sconosciuto \"{key_part}\"")))?;
+            .ok_or_else(|| ParseError(tf!("unknown key \"{key_part}\"", key_part)))?;
         Ok(Self { mods, key })
     }
 }
@@ -195,15 +196,15 @@ impl fmt::Display for Chord {
             Key::Char(c) => write!(f, "{}", c.to_uppercase()),
             Key::Named(n) => match n {
                 Named::F(n) => write!(f, "F{n}"),
-                Named::PageUp => f.write_str("PagSu"),
-                Named::PageDown => f.write_str("PagGiù"),
+                Named::PageUp => f.write_str(t!("PgUp")),
+                Named::PageDown => f.write_str(t!("PgDn")),
                 Named::Up => f.write_str("↑"),
                 Named::Down => f.write_str("↓"),
                 Named::Left => f.write_str("←"),
                 Named::Right => f.write_str("→"),
                 Named::Escape => f.write_str("Esc"),
-                Named::Delete => f.write_str("Canc"),
-                Named::Enter => f.write_str("Invio"),
+                Named::Delete => f.write_str(t!("Del")),
+                Named::Enter => f.write_str(t!("Enter")),
                 other => write!(f, "{other:?}"),
             },
         }
@@ -236,7 +237,7 @@ impl<'de> Deserialize<'de> for Bindings {
             Many(Vec<String>),
         }
         let texts = match Raw::deserialize(d).map_err(|_| {
-            serde::de::Error::custom("atteso un testo (\"ctrl+s\") o un elenco di testi")
+            serde::de::Error::custom(t!("expected a text (\"ctrl+s\") or a list of texts"))
         })? {
             Raw::One(s) if s.trim().is_empty() => Vec::new(),
             Raw::One(s) => vec![s],

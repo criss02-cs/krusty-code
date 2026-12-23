@@ -34,7 +34,7 @@ pub fn commit(
     path: Option<&OsStr>,
 ) -> Result<Committed, String> {
     if message.trim().is_empty() {
-        return Err("Il messaggio del commit è vuoto".to_owned());
+        return Err(t!("The commit message is empty").to_owned());
     }
     let _turn = turn();
     // 1: something is staged; 0: nothing.
@@ -107,7 +107,7 @@ pub(crate) fn relative(folder: &Path, file: &Path) -> Result<String, String> {
     let rel = file.strip_prefix(folder).unwrap_or(file);
     rel.to_str()
         .map(|r| r.replace('\\', "/"))
-        .ok_or_else(|| format!("{}: percorso non UTF-8", file.display()))
+        .ok_or_else(|| tf!("{path}: path is not UTF-8", path = file.display()))
 }
 
 /// `file` back as in the last commit, in the index and on disk. A file the
@@ -173,7 +173,7 @@ pub(crate) fn run_with(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let failed = |e| format!("Impossibile eseguire git: {e}");
+    let failed = |e| tf!("Cannot run git: {e}", e);
     let mut child = command.spawn().map_err(failed)?;
     if let Some((mut stdin, input)) = child.stdin.take().zip(input) {
         // The commands that read it say nothing until they have it all.
@@ -198,7 +198,7 @@ fn failure(what: &str, output: &Output) -> String {
     let words = match (err.is_empty(), out.is_empty()) {
         (false, _) => err,
         (true, false) => out,
-        (true, true) => format!("{what} è finito con {}", output.status),
+        (true, true) => tf!("{what} ended with {status}", what, status = output.status),
     };
     // Before the names of files; the dialogs have no tabs.
     words.replace('\t', "    ")

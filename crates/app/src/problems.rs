@@ -163,7 +163,7 @@ impl App {
         let muted = color(ui.muted);
         let files = self.problems();
         if files.is_empty() {
-            return container(ui::label("Nessun problema").color(muted))
+            return container(ui::label(t!("No problems")).color(muted))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Alignment::Center)
@@ -175,7 +175,7 @@ impl App {
         'files: for (path, problems) in files {
             if rows >= MAX_ROWS {
                 list = list.push(
-                    container(ui::small("Altri problemi non mostrati").color(muted))
+                    container(ui::small(t!("Other problems not shown")).color(muted))
                         .padding([GRID, 2.0 * GRID]),
                 );
                 break;

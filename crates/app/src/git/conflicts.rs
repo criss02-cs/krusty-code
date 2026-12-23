@@ -26,13 +26,13 @@ const MAX_NAME: usize = 24;
 
 fn button_words(name: &str, otherwise: &str) -> String {
     if name.is_empty() {
-        return format!("Tieni {otherwise}");
+        return tf!("Keep {name}", name = otherwise);
     }
     let mut short: String = name.chars().take(MAX_NAME).collect();
     if short.len() < name.len() {
         short.push('…');
     }
-    format!("Tieni {short}")
+    tf!("Keep {name}", name = short)
 }
 
 impl App {
@@ -95,7 +95,7 @@ impl App {
     }
 
     fn no_conflict(&mut self) -> Task<Message> {
-        self.notice = Some("Nessun conflitto in questo file".to_owned());
+        self.notice = Some(t!("No conflicts in this file").to_owned());
         Task::none()
     }
 
@@ -157,13 +157,13 @@ impl App {
                 };
                 let keep = |words, keep| action(words, Kind::Secondary, ConflictMsg::Keep(keep));
                 row![
-                    ui::small(format!("Conflitto {} di {}", at + 1, found.all.len()))
+                    ui::small(tf!("Conflict {i} of {n}", i = at + 1, n = found.all.len()))
                         .color(color(theme.git.conflict)),
                     step(Icon::ArrowUp, false),
                     step(Icon::ArrowDown, true),
-                    keep(button_words(first, "la prima"), Keep::First),
-                    keep(button_words(second, "la seconda"), Keep::Second),
-                    keep("Tieni entrambe".to_owned(), Keep::Both),
+                    keep(button_words(first, t!("the first")), Keep::First),
+                    keep(button_words(second, t!("the second")), Keep::Second),
+                    keep(t!("Keep both").to_owned(), Keep::Both),
                 ]
                 .spacing(GRID)
                 .align_y(Alignment::Center)
@@ -171,11 +171,11 @@ impl App {
                 .into()
             }
             None => row![
-                ui::small("Nessun conflitto rimasto nel testo")
+                ui::small(t!("No conflicts left in the text"))
                     .color(color(theme.ui.muted))
                     .width(Length::Fill),
                 action(
-                    "Segna come risolto".to_owned(),
+                    t!("Mark as resolved").to_owned(),
                     Kind::Primary,
                     ConflictMsg::Resolved
                 ),

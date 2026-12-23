@@ -193,11 +193,11 @@ impl Buffer {
                 line += before.matches('\n').count();
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    format!(
-                        "Il carattere «{c}» (riga {line}) non esiste in {}, la codifica del \
-                         file. Toglilo, o usa il comando «File: converti in UTF-8» e salva \
-                         di nuovo.",
-                        self.encoding.label()
+                    tf!(
+                        "The character “{c}” (line {line}) does not exist in {encoding}, the encoding of the file. Remove it, or use the command “File: Convert to UTF-8” and save again.",
+                        c,
+                        line,
+                        encoding = self.encoding.label()
                     ),
                 ));
             }

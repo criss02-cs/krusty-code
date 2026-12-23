@@ -67,7 +67,7 @@ impl App {
     pub(crate) fn goto_definition(&mut self, pos: usize) -> Task<Message> {
         let doc = self.ws.active_id();
         let Some((_, encoding, answer)) = self.ask_definition(doc, pos) else {
-            self.notice = Some("Go-to-definition non disponibile per questo file".into());
+            self.notice = Some(t!("Go to definition is not available for this file").into());
             return Task::none();
         };
         let ticket = self.ticket();
@@ -118,11 +118,11 @@ impl App {
         let response = match result {
             Ok(Some(response)) => response,
             Ok(None) => {
-                self.notice = Some("Nessuna definizione trovata".into());
+                self.notice = Some(t!("No definition found").into());
                 return Task::none();
             }
             Err(e) => {
-                self.notice = Some(format!("Go-to-definition: {e}"));
+                self.notice = Some(tf!("Go to definition: {e}", e));
                 return Task::none();
             }
         };
@@ -142,7 +142,7 @@ impl App {
         }
         match jumps.len() {
             0 => {
-                self.notice = Some("Nessuna definizione trovata".into());
+                self.notice = Some(t!("No definition found").into());
                 Task::none()
             }
             1 => {
@@ -158,7 +158,7 @@ impl App {
                         target: Target::Jump(jump),
                     })
                     .collect();
-                self.open_locations(format!("{n} definizioni"), items)
+                self.open_locations(tf!("{n} definitions", n), items)
             }
         }
     }
@@ -204,7 +204,7 @@ impl App {
             Ok(id) => id,
             Err(e) => {
                 self.show_modal(Modal::Error {
-                    title: "Impossibile aprire il file".to_owned(),
+                    title: t!("Cannot open the file").to_owned(),
                     details: format!("{}\n{e}", jump.path.display()),
                 });
                 return Task::none();

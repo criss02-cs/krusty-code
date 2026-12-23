@@ -96,7 +96,7 @@ impl Store {
             }
         }
         let (dir, lock) =
-            mine.ok_or_else(|| io::Error::other("troppi editor aperti sulla stessa cartella"))?;
+            mine.ok_or_else(|| io::Error::other(t!("too many editors open on the same folder")))?;
         let (session, texts, mut orphans) = read(&dir);
         for (dir, _) in &others {
             let (session, texts, lost) = read(dir);

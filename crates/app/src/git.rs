@@ -374,9 +374,9 @@ impl Git {
         let snapshot = self.snapshot.as_ref();
         let Some(snapshot) = snapshot.filter(|s| !s.changes().is_empty()) else {
             let label = match &self.snapshot {
-                Some(_) => "Nessuna modifica dall'ultimo commit",
-                None if self.running => "Lettura del repository…",
-                None => "La cartella non è in un repository git",
+                Some(_) => t!("No changes since the last commit"),
+                None if self.running => t!("Reading the repository…"),
+                None => t!("The folder is not in a git repository"),
             };
             return note(label.to_owned()).into();
         };
@@ -390,24 +390,24 @@ impl Git {
                 continue;
             }
             let (words, tools) = if staged {
-                let all = icon(Icon::Minimize, Msg::StageAll(false), "Togli tutto");
-                ("In staging", row![all])
+                let all = icon(Icon::Minimize, Msg::StageAll(false), t!("Unstage all"));
+                (t!("Staged"), row![all])
             } else {
                 let aside = Msg::Run(Op::Stash);
                 let tools = row![
-                    icon(Icon::Archive, aside, "Metti tutto da parte (stash)"),
-                    icon(Icon::Plus, Msg::StageAll(true), "Metti tutto in staging"),
+                    icon(Icon::Archive, aside, t!("Stash everything")),
+                    icon(Icon::Plus, Msg::StageAll(true), t!("Stage all")),
                 ];
-                ("Modifiche", tools)
+                (t!("Changes"), tools)
             };
             let words = title(&format!("{words} ({})", files.len()), theme);
             rows = rows
                 .push(row![container(words).width(Length::Fill), tools].align_y(Alignment::Center));
             for (path, status) in files.iter().take(MAX_FILES) {
                 let (which, words) = if staged {
-                    (Icon::Minimize, "Togli dallo staging")
+                    (Icon::Minimize, t!("Unstage"))
                 } else {
-                    (Icon::Plus, "Metti in staging")
+                    (Icon::Plus, t!("Stage"))
                 };
                 let button = icon(which, Msg::Stage(path.clone(), !staged), words);
                 let row = file_row(
@@ -422,7 +422,7 @@ impl Git {
                 rows = rows.push(mouse_area(row).on_right_press(menu));
             }
             if files.len() > MAX_FILES {
-                rows = rows.push(note(format!("… altri {} file", files.len() - MAX_FILES)));
+                rows = rows.push(note(tf!("… {n} more files", n = files.len() - MAX_FILES)));
             }
         }
         rows.into()
@@ -515,7 +515,7 @@ fn file_row<'a>(
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut folder = shown(path.parent().unwrap_or(path));
     if let Some(from) = from {
-        folder = format!("{folder} (era {})", shown(from));
+        folder = tf!("{folder} (was {old})", folder, old = shown(from));
     }
     let label = row![
         ui::elided(name.into_owned(), ui::TEXT, None),
@@ -978,13 +978,14 @@ impl App {
         let diff = diff.and_then(|d| d.last.as_ref());
         let count = diff.map_or(0, |d| d.hunks.len());
         let title = match diff {
-            None => "Confronto in corso…".to_owned(),
-            Some(d) if d.base.is_none() => "Niente da confrontare nell'ultimo commit".to_owned(),
+            None => t!("Comparing…").to_owned(),
+            Some(d) if d.base.is_none() => t!("Nothing to compare in the last commit").to_owned(),
             Some(_) => match count {
-                0 => "Nessuna differenza dall'ultimo commit".to_owned(),
-                n => format!(
-                    "Ultimo commit → testo attuale    {} di {n}",
-                    compare.at.min(n - 1) + 1
+                0 => t!("No differences from the last commit").to_owned(),
+                n => tf!(
+                    "Last commit → current text    {i} of {n}",
+                    i = compare.at.min(n - 1) + 1,
+                    n
                 ),
             },
         };
@@ -1027,7 +1028,7 @@ impl App {
             }
             _ => space().height(Length::Fill).into(),
         };
-        let leave = tool("Apri nell'editor", Msg::Leave, &self.theme);
+        let leave = tool(t!("Open in the editor"), Msg::Leave, &self.theme);
         compare_frame(title, count, leave.into(), body, &self.theme)
     }
 
@@ -1137,7 +1138,7 @@ impl Popup {
             let shown = side.iter().take(MAX_LINES);
             let mut rows: Vec<Element<'_, Msg>> = shown.map(|s| line(sign, s.clone())).collect();
             if side.len() > MAX_LINES {
-                let more = format!("… altre {} righe", side.len() - MAX_LINES);
+                let more = tf!("… {more} more lines", more = side.len() - MAX_LINES);
                 rows.push(line(" ", more));
             }
             if !rows.is_empty() {
@@ -1147,17 +1148,17 @@ impl Popup {
             }
         }
         let title = match (self.old.len(), self.new.len()) {
-            (0, n) => format!("Righe aggiunte: {n}"),
-            (n, 0) => format!("Righe rimosse: {n}"),
-            (old, new) => format!("Righe modificate: {old} → {new}"),
+            (0, n) => tf!("Lines added: {n}", n),
+            (n, 0) => tf!("Lines removed: {n}", n),
+            (old, new) => tf!("Lines changed: {old} → {new}", old, new),
         };
         let header = row![
             ui::small(title).color(color(theme.ui.muted)),
             space().width(6.0 * GRID),
-            ui::action("Metti in staging", Kind::Secondary, theme)
+            ui::action(t!("Stage"), Kind::Secondary, theme)
                 .padding([0.5 * GRID, 2.0 * GRID])
                 .on_press(Msg::StageChange),
-            ui::action("Ripristina", Kind::Secondary, theme)
+            ui::action(t!("Revert"), Kind::Secondary, theme)
                 .padding([0.5 * GRID, 2.0 * GRID])
                 .on_press(Msg::Revert),
             ui::small_icon_button(Icon::Close, false, theme).on_press(Msg::Close),

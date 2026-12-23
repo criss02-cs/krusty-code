@@ -89,7 +89,7 @@ impl History {
 
     /// The title of the list: a click hides it or shows it.
     pub fn title<'a>(&self, theme: &AppTheme) -> Element<'a, Msg> {
-        ui::fold_title("Commit", !self.collapsed, theme)
+        ui::fold_title(t!("Commits"), !self.collapsed, theme)
             .on_press(Msg::ToggleCommits)
             .into()
     }
@@ -116,17 +116,17 @@ impl History {
             let files = match open {
                 None => continue,
                 Some(Files::Reading) => {
-                    rows = rows.push(note("Lettura…".to_owned()));
+                    rows = rows.push(note(t!("Reading…").to_owned()));
                     continue;
                 }
                 Some(Files::Failed) => {
-                    rows = rows.push(note("Commit non leggibile".to_owned()));
+                    rows = rows.push(note(t!("Commit cannot be read").to_owned()));
                     continue;
                 }
                 Some(Files::Ready(files)) => &files.files,
             };
             if files.is_empty() {
-                rows = rows.push(note("Nessun file cambiato".to_owned()));
+                rows = rows.push(note(t!("No files changed").to_owned()));
             }
             for (i, file) in files.iter().enumerate().take(MAX_FILES) {
                 let info = (file.path.as_path(), file.status, file.from.as_deref());
@@ -137,14 +137,14 @@ impl History {
             }
             if files.len() > MAX_FILES {
                 let others = files.len() - MAX_FILES;
-                rows = rows.push(note(format!("… altri {others} file")));
+                rows = rows.push(note(tf!("… {others} more files", others)));
             }
         }
         if self.log.more {
             let label = if self.running {
-                "Lettura…"
+                t!("Reading…")
             } else {
-                "Mostra altri"
+                t!("Show more")
             };
             let label = ui::label(label).color(color(theme.ui.accent_bright));
             rows =
@@ -323,7 +323,7 @@ fn details<'a>(commit: &'a Commit, theme: &AppTheme) -> Element<'a, Msg> {
         );
     }
     let id = if commit.local_only {
-        format!("{} · non ancora inviato", commit.oid.short())
+        tf!("{text} · not pushed yet", text = commit.oid.short())
     } else {
         commit.oid.short()
     };

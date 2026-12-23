@@ -29,7 +29,7 @@ use windows::core::{HSTRING, Interface, PCWSTR, Result};
 
 /// At most this many folders, and no more than the shell allows.
 const MAX: u32 = 10;
-const CATEGORY: &str = "Cartelle recenti";
+const CATEGORY: &str = n!("Recent folders");
 
 /// Rewrites the list in a thread (COM, a few milliseconds).
 pub fn update(folders: Vec<PathBuf>) {
@@ -80,7 +80,10 @@ fn build(exe: &Path, folders: &[PathBuf]) -> Result<()> {
             added += 1;
         }
         if added > 0 {
-            list.AppendCategory(&HSTRING::from(CATEGORY), &items.cast::<IObjectArray>()?)?;
+            list.AppendCategory(
+                &HSTRING::from(editor_i18n::text(CATEGORY)),
+                &items.cast::<IObjectArray>()?,
+            )?;
         }
         list.CommitList()?;
         tracing::debug!("jump list: {added} cartelle ({slots} posti)");

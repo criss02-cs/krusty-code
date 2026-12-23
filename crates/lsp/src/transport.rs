@@ -42,21 +42,27 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
                 break;
             }
             let Some((name, value)) = line.split_once(':') else {
-                return Err(invalid(format!("header non valido: {line:?}")));
+                return Err(invalid(tf!(
+                    "invalid header: {line}",
+                    line = format!("{:?}", line)
+                )));
             };
             if name.trim().eq_ignore_ascii_case("content-length") {
                 let value = value.trim();
-                let n = value
-                    .parse::<usize>()
-                    .map_err(|_| invalid(format!("Content-Length non valido: {value:?}")))?;
+                let n = value.parse::<usize>().map_err(|_| {
+                    invalid(tf!(
+                        "invalid Content-Length: {value}",
+                        value = format!("{:?}", value)
+                    ))
+                })?;
                 length = Some(n);
             }
         }
         let Some(length) = length else {
-            return Err(invalid("manca Content-Length".to_owned()));
+            return Err(invalid(t!("missing Content-Length").to_owned()));
         };
         if length > MAX_MESSAGE {
-            return Err(invalid(format!("messaggio troppo grande: {length} byte")));
+            return Err(invalid(tf!("message too large: {length} bytes", length)));
         }
         let mut body = vec![0; length];
         self.reader.read_exact(&mut body).await?;

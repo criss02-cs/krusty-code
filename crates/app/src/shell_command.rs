@@ -17,23 +17,24 @@ impl App {
     pub(crate) fn install_shell_command(&mut self) -> Task<Message> {
         if !cfg!(target_os = "macos") {
             self.notice = Some(if cfg!(windows) {
-                "Su Windows il comando krustycode lo aggiunge l'installer".to_owned()
+                t!("On Windows the installer adds the krustycode command").to_owned()
             } else {
-                "Il comando krustycode si installa solo su macOS".to_owned()
+                t!("The krustycode command is installed only on macOS").to_owned()
             });
             return Task::none();
         }
         let Some(app) = std::env::current_exe().ok().as_deref().and_then(bundle) else {
-            self.notice = Some("Il comando si installa dall'app in un pacchetto .app".to_owned());
+            self.notice =
+                Some(t!("The command is installed by the app in an .app bundle").to_owned());
             return Task::none();
         };
         Task::perform(
             crate::background::run("shell-command", move || install(&app)),
             |result| {
                 Message::Report(match result {
-                    Some(Ok(())) => format!("Comando installato: {TARGET}"),
-                    Some(Err(e)) => format!("Comando non installato: {e}"),
-                    None => "Comando non installato".to_owned(),
+                    Some(Ok(())) => tf!("Command installed: {path}", path = TARGET),
+                    Some(Err(e)) => tf!("Command not installed: {e}", e),
+                    None => t!("Command not installed").to_owned(),
                 })
             },
         )

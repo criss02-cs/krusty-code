@@ -1,0 +1,130 @@
+# Impostazioni dell'editor. Togli il `#` davanti a una riga per cambiarla.
+# Il file `.krustycode/config.toml` nella radice di un progetto vince su questo.
+
+# Tema: "Carapace", "Chiaro", "VS Code", "Visual Studio 2026" o il nome di un tema nella
+# cartella `themes` accanto a questo file (un .toml con [ui], [syntax], [diagnostics];
+# `inherits` per partire da un altro tema).
+# theme = "Carapace"
+
+# Lingua dell'interfaccia: "it", "en" o "auto" (quella dell'installer, o del sistema).
+# Vale solo nel file globale.
+# language = "auto"
+
+[editor]
+# font_family = "JetBrains Mono"
+# font_size = 13.5
+# line_height = 22
+# Il messaggio di una diagnostica anche alla fine della sua riga.
+# inline_diagnostics = true
+# Tipi e nomi dei parametri mostrati dal server in mezzo al codice.
+# inlay_hints = true
+# La lampadina accanto alla riga del cursore, se c'è una correzione o un refactoring.
+# lightbulb = true
+# Le altre occorrenze del simbolo sotto il cursore, evidenziate.
+# occurrences = true
+# Chi ha cambiato per ultimo la riga del cursore, nella barra di stato (git).
+# blame = true
+# I nomi colorati secondo quello che sono per il server (tipi, parametri...).
+# semantic_tokens = true
+# tab_size = 4
+# insert_spaces = true
+# Il rientro del testo vince su tab_size/insert_spaces (.editorconfig vince su tutto).
+# detect_indentation = true
+# Parentesi e virgolette a coppie.
+# auto_close_brackets = true
+# Le righe incollate prendono il rientro del punto in cui finiscono.
+# indent_on_paste = true
+# Formattazione al salvataggio (di default solo per Rust).
+# format_on_save = false
+# Al salvataggio, se il server lo sa fare: le correzioni sicure, e gli import in ordine
+# (senza quelli non usati).
+# fix_on_save = true
+# organize_imports_on_save = true
+
+# Per linguaggio (il nome come nella barra di stato, maiuscole ignorate;
+# C# si scrive anche csharp).
+# [languages.python]
+# tab_size = 4
+# format_on_save = true
+# fix_on_save = false
+# organize_imports_on_save = false
+# lsp = { command = "pylsp", args = [] }
+
+# Impostazioni dei server, per nome (quello nella barra di stato) e per sezione, con
+# gli stessi nomi di VS Code. Valgono subito; `init_options` dal prossimo avvio del server.
+# [lsp.rust-analyzer.settings.rust-analyzer]
+# check.command = "clippy"
+# [lsp.pyright.settings.python.analysis]
+# typeCheckingMode = "strict"
+# [lsp.typescript-language-server.settings.typescript.inlayHints]
+# includeInlayParameterNameHints = "all"
+# [lsp.typescript-language-server.init_options]
+# preferences.quotePreference = "single"
+
+# Cosa avviare con il debug (F5), per nome. Senza niente qui: i programmi di Cargo, i progetti
+# C# e il file Python attivo. `cargo` o `dotnet` compilano; altrimenti si avvia `program`,
+# dalla radice del progetto (`${file}`: il file attivo). `options` va all'adattatore com'è,
+# con i nomi del launch.json di VS Code.
+# [debug.server]
+# cargo = ["build", "--bin", "server"]
+# args = ["--porta", "8080"]
+# env = { RUST_LOG = "debug" }
+# [debug.sito]
+# dotnet = ["build", "src/Sito/Sito.csproj", "-f", "net8.0"]
+# [debug.script]
+# adapter = "debugpy"
+# program = "strumenti/script.py"
+# cwd = "strumenti"
+# options = { justMyCode = false }
+# [debug.collegati]
+# adapter = "codelldb"
+# attach = true
+# options = { pid = 1234 }
+# Un adattatore che l'editor non trova da solo (conosce codelldb, lldb-dap, debugpy
+# e netcoredbg).
+# [dap.go]
+# command = "dlv"
+# args = ["dap"]
+
+[files]
+# File ignorati da .gitignore nell'albero: "dim" (in grigio) o "hide".
+# ignored = "dim"
+# Alcuni file sotto un altro: package-lock.json sotto package.json,
+# appsettings.Development.json sotto appsettings.json, i file di un componente
+# Angular sotto il suo .ts e quelli di Blazor sotto il .razor.
+# nest = true
+
+[git]
+# Ogni quanti minuti controllare da solo il remoto (fetch); 0: solo quando lo si chiede.
+# fetch_every = 0
+
+[updates]
+# Le versioni nuove di Krusty Code: "auto" le scarica e le installa al prossimo avvio (dove
+# non si può lo dice soltanto), "notify" lo dice soltanto, "off" non controlla. Vale solo nel
+# file globale.
+# mode = "auto"
+
+[terminal]
+# La shell e i suoi argomenti. Di default PowerShell su Windows ("cmd" per il prompt
+# dei comandi), altrove quella di sistema.
+# shell = "/bin/zsh"
+# args = ["-l"]
+# Righe conservate sopra lo schermo.
+# scrollback = 10000
+# Comandi le cui scorciatoie valgono anche nel terminale: le altre vanno alla shell.
+# app_keys = ["terminal.toggle", "omnibar.open", "file.quick_open", "palette.open", "settings.open"]
+# Chiede prima di chiudere un terminale con un programma in esecuzione.
+# confirm_close = true
+
+[log]
+# Quanto si scrive nel log ("Apri log" nella palette): "off", "error", "warn",
+# "info", "debug" o "trace".
+# level = "info"
+# Nel log LSP anche tutti i messaggi scambiati con i server (con il testo dei file).
+# lsp_messages = false
+
+# Scorciatoie: per ogni id di comando una combinazione, un elenco, o "" per toglierla.
+# Gli id sono nella palette dei comandi (Ctrl+Shift+P).
+[keys]
+# "file.save" = "ctrl+s"
+# "palette.open" = ["ctrl+shift+p", "f1"]

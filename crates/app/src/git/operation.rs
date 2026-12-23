@@ -22,9 +22,9 @@ impl Git {
         let conflicts = self.files().iter();
         let conflicts = conflicts.filter(|f| f.1 == Status::Conflict).count();
         let (words, tint) = match conflicts {
-            0 => (format!("In corso: {name}"), theme.diagnostics.warning),
+            0 => (tf!("In progress: {name}", name), theme.diagnostics.warning),
             n => (
-                format!("In corso: {name}. File in conflitto: {n}"),
+                tf!("In progress: {name}. Files in conflict: {n}", name, n),
                 theme.git.conflict,
             ),
         };
@@ -35,8 +35,8 @@ impl Git {
                 .on_press_maybe((idle && on).then_some(msg))
         };
         let buttons = row![
-            button("Continua", Kind::Primary, conflicts == 0, Msg::Continue),
-            button("Interrompi", Kind::Secondary, true, Msg::Abort),
+            button(t!("Continue"), Kind::Primary, conflicts == 0, Msg::Continue),
+            button(t!("Abort"), Kind::Secondary, true, Msg::Abort),
         ];
         let words = ui::small(words)
             .wrapping(iced::widget::text::Wrapping::Word)
@@ -53,7 +53,7 @@ impl App {
     fn operation_or_notice(&mut self) -> Option<Operation> {
         let operation = self.git.operation();
         if operation.is_none() {
-            self.notice = Some("Nessun merge o rebase in corso".to_owned());
+            self.notice = Some(t!("No merge or rebase in progress").to_owned());
         }
         operation
     }
@@ -67,8 +67,8 @@ impl App {
             move |root, path| {
                 let name = operation.name();
                 Ok(match editor_git::proceed(root, operation, path)? {
-                    Proceeded::Done => format!("Fine del {name}"),
-                    Proceeded::Stopped => format!("Il {name} si è fermato di nuovo"),
+                    Proceeded::Done => tf!("Finished: {name}", name),
+                    Proceeded::Stopped => tf!("Stopped again: {name}", name),
                 })
             },
             |result| Msg::Done(Op::Continue, result),
@@ -88,7 +88,7 @@ impl App {
             Op::Abort,
             move |root, path| {
                 editor_git::abort(root, operation, path)?;
-                Ok(format!("Interrotto il {}", operation.name()))
+                Ok(tf!("Aborted: {name}", name = operation.name()))
             },
             |result| Msg::Done(Op::Abort, result),
         )

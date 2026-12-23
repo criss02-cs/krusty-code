@@ -150,49 +150,43 @@ impl Modal {
         let (title, details, buttons): (&str, String, Element<'_, Choice>) = match self {
             Self::ConfirmClose { name, deleted, .. } => (
                 if *deleted {
-                    "File eliminato"
+                    t!("File deleted")
                 } else {
-                    "Modifiche non salvate"
+                    t!("Unsaved changes")
                 },
                 if *deleted {
-                    format!("{name} non è più sul disco. Salvarlo di nuovo prima di chiudere?")
+                    tf!("{name} is no longer on disk. Save it again before closing?", name)
                 } else {
-                    format!("Salvare le modifiche a {name} prima di chiudere?")
+                    tf!("Save the changes to {name} before closing?", name)
                 },
                 row![
-                    action("Non salvare", Choice::Discard, Kind::Secondary),
+                    action(t!("Don't Save"), Choice::Discard, Kind::Secondary),
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, Kind::Secondary),
-                    action("Salva", Choice::Save, Kind::Primary),
+                    action(t!("Cancel"), Choice::Dismiss, Kind::Secondary),
+                    action(t!("Save"), Choice::Save, Kind::Primary),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::DiskConflict { name, .. } => (
-                "File modificato sul disco",
-                format!(
-                    "{name} è stato modificato da un altro programma e ha modifiche non salvate \
-                     qui. Ricaricarlo dal disco? (Ricarica si può annullare con Ctrl+Z.)"
-                ),
+                t!("File changed on disk"),
+                tf!("{name} was changed by another program and has unsaved changes here. Reload it from disk? (Reloading can be undone with Ctrl+Z.)", name),
                 row![
                     space::horizontal(),
-                    action("Mantieni la mia", Choice::Dismiss, Kind::Secondary),
-                    action("Ricarica", Choice::Save, Kind::Primary),
+                    action(t!("Keep Mine"), Choice::Dismiss, Kind::Secondary),
+                    action(t!("Reload"), Choice::Save, Kind::Primary),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::SaveConflict { name, .. } => (
-                "File modificato sul disco",
-                format!(
-                    "{name} è stato modificato da un altro programma: salvando si perdono quelle \
-                     modifiche. Ricarica prende il testo del disco (si può annullare)."
-                ),
+                t!("File changed on disk"),
+                tf!("{name} was changed by another program: saving loses those changes. Reload takes the text on disk (it can be undone).", name),
                 row![
-                    action("Sovrascrivi", Choice::Save, Kind::Danger),
+                    action(t!("Overwrite"), Choice::Save, Kind::Danger),
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, Kind::Secondary),
-                    action("Ricarica", Choice::Discard, Kind::Primary),
+                    action(t!("Cancel"), Choice::Dismiss, Kind::Secondary),
+                    action(t!("Reload"), Choice::Discard, Kind::Primary),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),
@@ -202,30 +196,23 @@ impl Modal {
                 files,
                 replacement,
             } => (
-                "Sostituisci nei file",
-                format!(
-                    "Sostituire {count} occorrenze in {files} file con «{replacement}»? I file \
-                     non aperti si aprono in background; niente viene salvato."
-                ),
+                t!("Replace in files"),
+                tf!("Replace {count} occurrences in {files} files with “{replacement}”? Files that are not open are opened in the background; nothing is saved.", count, files, replacement),
                 row![
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, Kind::Secondary),
-                    action("Sostituisci", Choice::Save, Kind::Primary),
+                    action(t!("Cancel"), Choice::Dismiss, Kind::Secondary),
+                    action(t!("Replace"), Choice::Save, Kind::Primary),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::ConfirmInstall { name, line, .. } => (
-                "Installa il server",
-                format!(
-                    "Per completamento, errori e definizioni servono {name} e quello che \
-                     usa. Krusty Code eseguirà:\n\n{line}\n\nServe la rete; può volerci \
-                     qualche minuto."
-                ),
+                t!("Install the server"),
+                tf!("Completion, errors and definitions need {name} and what it uses. Krusty Code will run:\n\n{line}\n\nIt needs the network and may take a few minutes.", name, line),
                 row![
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, Kind::Secondary),
-                    action("Installa", Choice::Save, Kind::Primary),
+                    action(t!("Cancel"), Choice::Dismiss, Kind::Secondary),
+                    action(t!("Install"), Choice::Save, Kind::Primary),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),
@@ -235,71 +222,64 @@ impl Modal {
                 report,
                 copied,
             } => (
-                "Krusty Code non si è chiuso bene",
+                t!("Krusty Code did not close properly"),
                 {
                     let mut text = match unsaved {
-                        0 => "Riaprire la sessione di prima?".to_owned(),
-                        1 => "Riaprire la sessione di prima, con un documento non salvato?"
+                        0 => t!("Reopen the previous session?").to_owned(),
+                        1 => t!("Reopen the previous session, with one unsaved document?")
                             .to_owned(),
                         n => {
-                            format!("Riaprire la sessione di prima, con {n} documenti non salvati?")
+                            tf!("Reopen the previous session, with {n} unsaved documents?", n)
                         }
                     };
                     if let Some(report) = report {
-                        text += &format!(" Il resoconto dell'errore è in {}", report.display());
+                        text += &tf!(" The error report is in {path}", path = report.display());
                     }
                     match copied {
                         Some(true) => {
-                            text += "\n\nIl resoconto è negli appunti, senza il log e la tua \
-                                     cartella: incollalo nel modulo aperto nel browser, e rileggilo \
-                                     prima di inviarlo.";
+                            text += t!("\n\nThe report is on the clipboard, without the log and your folder: paste it into the form opened in the browser, and read it again before sending it.");
                         }
                         Some(false) => {
-                            text += "\n\nNon è stato possibile copiare il resoconto: si può \
-                                     prendere da quel file.";
+                            text += t!("\n\nThe report could not be copied: you can take it from that file.");
                         }
                         None => {}
                     }
                     text
                 },
                 row![
-                    action("Mettila da parte", Choice::Discard, Kind::Secondary),
+                    action(t!("Set It Aside"), Choice::Discard, Kind::Secondary),
                     report
                         .is_some()
-                        .then(|| action("Segnala…", Choice::Report, Kind::Secondary)),
+                        .then(|| action(t!("Report…"), Choice::Report, Kind::Secondary)),
                     space::horizontal(),
-                    action("Riapri", Choice::Save, Kind::Primary),
+                    action(t!("Reopen"), Choice::Save, Kind::Primary),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::TerminalsRunning { names, .. } => (
-                "Programma in esecuzione",
+                t!("Program running"),
                 match names.as_slice() {
                     [name] => {
-                        format!("Nel terminale «{name}» c'è un programma in esecuzione. Fermarlo?")
+                        tf!("A program is running in the terminal “{name}”. Stop it?", name)
                     }
-                    _ => format!(
-                        "In {} terminali c'è un programma in esecuzione: {}. Fermarli?",
-                        names.len(),
-                        names.join(", ")
-                    ),
+                    _ => tf!("Programs are running in {n} terminals: {names}. Stop them?", n = names.len(), names = names.join(", ")),
                 },
                 row![
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, Kind::Secondary),
-                    action("Ferma e chiudi", Choice::Save, Kind::Danger),
+                    action(t!("Cancel"), Choice::Dismiss, Kind::Secondary),
+                    action(t!("Stop and Close"), Choice::Save, Kind::Danger),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::ConfirmDelete { name, .. } => (
-                "Elimina",
-                format!("Spostare {name} nel cestino?"),
+                t!("Delete"),
+                tf!("Move {name} to the trash?", name),
                 row![
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, Kind::Secondary),
-                    action("Sposta nel cestino", Choice::Save, Kind::Danger),
+                    action(t!("Cancel"), Choice::Dismiss, Kind::Secondary),
+                    action(t!("Move to Trash"), Choice::Save, Kind::Danger),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),
@@ -307,23 +287,20 @@ impl Modal {
             Self::ConfirmDiscard {
                 name, untracked, ..
             } => (
-                "Scarta le modifiche",
+                t!("Discard Changes"),
                 if *untracked {
-                    format!("{name} non è in git: spostarlo nel cestino?")
+                    tf!("{name} is not in git: move it to the trash?", name)
                 } else {
-                    format!(
-                        "Riportare {name} a com'era nell'ultimo commit? Le modifiche, anche \
-                         quelle in staging, andranno perse."
-                    )
+                    tf!("Take {name} back to the last commit? Its changes, staged ones included, will be lost.", name)
                 },
                 row![
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, Kind::Secondary),
+                    action(t!("Cancel"), Choice::Dismiss, Kind::Secondary),
                     action(
                         if *untracked {
-                            "Sposta nel cestino"
+                            t!("Move to Trash")
                         } else {
-                            "Scarta le modifiche"
+                            t!("Discard Changes")
                         },
                         Choice::Save,
                         Kind::Danger,
@@ -333,105 +310,84 @@ impl Modal {
                 .into(),
             ),
             Self::SwitchUnsaved { count, .. } => (
-                "Modifiche non salvate",
+                t!("Unsaved changes"),
                 match count {
-                    1 => "Un documento di questa cartella ha modifiche non salvate. Se nell'altro \
-                          branch il file è diverso, andrà in conflitto."
+                    1 => t!("A document of this folder has unsaved changes. If the file is different in the other branch, it will be in conflict.")
                         .to_owned(),
-                    n => format!(
-                        "{n} documenti di questa cartella hanno modifiche non salvate. Se \
-                         nell'altro branch i file sono diversi, andranno in conflitto."
-                    ),
+                    n => tf!("{n} documents of this folder have unsaved changes. If the files are different in the other branch, they will be in conflict.", n),
                 },
                 row![
-                    action("Cambia senza salvare", Choice::Discard, Kind::Secondary),
+                    action(t!("Switch Without Saving"), Choice::Discard, Kind::Secondary),
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, Kind::Secondary),
-                    action("Salva e cambia", Choice::Save, Kind::Primary),
+                    action(t!("Cancel"), Choice::Dismiss, Kind::Secondary),
+                    action(t!("Save and Switch"), Choice::Save, Kind::Primary),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::SwitchBlocked { details, .. } => (
-                "Impossibile cambiare branch",
-                format!(
-                    "{details}\n\nSi possono mettere da parte tutte le modifiche (stash), \
-                     cambiare branch, e riprenderle quando servono."
-                ),
+                t!("Cannot switch branch"),
+                tf!("{details}\n\nYou can stash all the changes, switch branch, and restore them when you need them.", details),
                 row![
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, Kind::Secondary),
-                    action("Metti da parte e cambia", Choice::Save, Kind::Primary),
+                    action(t!("Cancel"), Choice::Dismiss, Kind::Secondary),
+                    action(t!("Stash and Switch"), Choice::Save, Kind::Primary),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::ForceDeleteBranch { name, details } => (
-                "Branch non eliminato",
-                format!(
-                    "{details}\n\nEliminando comunque «{name}», i commit che ha solo lui non \
-                     si vedranno più."
-                ),
+                t!("Branch not deleted"),
+                tf!("{details}\n\nIf you delete “{name}” anyway, the commits that only it has will no longer be visible.", details, name),
                 row![
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, Kind::Secondary),
-                    action("Elimina comunque", Choice::Save, Kind::Danger),
+                    action(t!("Cancel"), Choice::Dismiss, Kind::Secondary),
+                    action(t!("Delete Anyway"), Choice::Save, Kind::Danger),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::ConfirmAbort { operation } => (
-                "Torna a prima",
-                format!(
-                    "Interrompere il {}? I file tornano com'erano prima di iniziarlo e i \
-                     conflitti già risolti si perdono.",
-                    operation.name()
-                ),
+                t!("Go Back"),
+                tf!("Abort the {name}? The files go back to how they were before it started, and conflicts already resolved are lost.", name = operation.name()),
                 row![
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, Kind::Secondary),
-                    action("Interrompi", Choice::Save, Kind::Danger),
+                    action(t!("Cancel"), Choice::Dismiss, Kind::Secondary),
+                    action(t!("Abort"), Choice::Save, Kind::Danger),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::ConfirmDropStash { stash } => (
-                "Elimina le modifiche da parte",
-                format!(
-                    "Eliminare «{}», del {}, senza riprenderle? Non si può annullare.",
-                    stash.message, stash.date
-                ),
+                t!("Delete the stashed changes"),
+                tf!("Delete “{name}”, of {date}, without restoring it? This cannot be undone.", name = stash.message, date = stash.date),
                 row![
                     space::horizontal(),
-                    action("Annulla", Choice::Dismiss, Kind::Secondary),
-                    action("Elimina", Choice::Save, Kind::Danger),
+                    action(t!("Cancel"), Choice::Dismiss, Kind::Secondary),
+                    action(t!("Delete"), Choice::Save, Kind::Danger),
                 ]
                 .spacing(2.0 * GRID)
                 .into(),
             ),
             Self::Update { found } => (
-                "Aggiornamento",
+                t!("Update##title"),
                 format!(
                     "{}\n\n{}",
                     if found.ready {
-                        format!(
-                            "Krusty Code {} è pronto. «Aggiorna» lo riavvia e riapre tutto \
-                             com'è adesso; altrimenti si installa alla prossima apertura.",
-                            found.version
-                        )
+                        tf!("Krusty Code {version} is ready. “Update” restarts it and reopens everything as it is now; otherwise it is installed the next time you open it.", version = found.version)
                     } else {
-                        format!("C'è Krusty Code {}, da scaricare.", found.version)
+                        tf!("Krusty Code {version} is available for download.", version = found.version)
                     },
                     crate::update::plain(&found.notes)
                 ),
                 row![
                     space::horizontal(),
-                    action("Più tardi", Choice::Dismiss, Kind::Secondary),
+                    action(t!("Later"), Choice::Dismiss, Kind::Secondary),
                     action(
                         if found.ready {
-                            "Aggiorna"
+                            t!("Update")
                         } else {
-                            "Apri la pagina"
+                            t!("Open the Page")
                         },
                         Choice::Save,
                         Kind::Primary

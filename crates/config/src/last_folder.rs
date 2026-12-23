@@ -90,7 +90,7 @@ fn read(file: &Path) -> Option<PathBuf> {
 fn write(file: &Path, folder: &Path) -> io::Result<()> {
     let text = folder
         .to_str()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "percorso non UTF-8"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, t!("path is not UTF-8")))?;
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }

@@ -76,7 +76,7 @@ pub fn overrides(root: &Path, include: &str, exclude: &str) -> Result<Override, 
         builder
             .add(glob)
             .map(drop)
-            .map_err(|e| format!("filtro non valido \"{glob}\": {e}"))
+            .map_err(|e| tf!("invalid filter \"{glob}\": {e}", glob, e))
     };
     for glob in split_globs(include) {
         let glob = glob.trim_end_matches('/');

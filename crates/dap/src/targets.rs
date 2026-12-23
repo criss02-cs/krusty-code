@@ -26,7 +26,7 @@ impl Bin {
 /// The programs of the project in `root`; it runs cargo, so not on the
 /// thread of the UI.
 pub fn bins(root: &Path, path: Option<&str>) -> Result<Vec<Bin>, String> {
-    let cargo = find_program("cargo", path).ok_or("cargo non è nel PATH")?;
+    let cargo = find_program("cargo", path).ok_or(t!("cargo is not in the PATH"))?;
     let mut command = Command::new(cargo);
     command
         .args([

@@ -75,9 +75,7 @@ impl App {
     }
 
     fn no_backups(&mut self, e: &std::io::Error) {
-        self.notice = Some(format!(
-            "Le modifiche non salvate non avranno una copia di sicurezza: {e}"
-        ));
+        self.notice = Some(tf!("Unsaved changes will have no backup copy: {e}", e));
     }
 
     fn resume(&mut self, store: Store, loaded: Loaded) {
@@ -86,7 +84,7 @@ impl App {
     }
 
     fn save_session_to(&mut self, store: Store) {
-        let on_error = |e| background::report(format!("Copie di sicurezza non scritte: {e}"));
+        let on_error = |e| background::report(tf!("Backup copies not written: {e}", e));
         match Saver::start(store, on_error) {
             Ok(saver) => {
                 crash::protect(&saver);
@@ -108,13 +106,16 @@ impl App {
         {
             match store.set_aside(&base.join("aside")) {
                 Ok(dir) => {
-                    self.notice = Some(format!("La sessione di prima è in {}", dir.display()));
+                    self.notice = Some(tf!(
+                        "The previous session is in {path}",
+                        path = dir.display()
+                    ));
                     loaded = Loaded::default();
                 }
                 // Starting afresh would overwrite it.
                 Err(e) => self.show_modal(Modal::Error {
-                    title: "Impossibile mettere da parte la sessione".to_owned(),
-                    details: format!("{e}. È stata ripristinata."),
+                    title: t!("Cannot set the session aside").to_owned(),
+                    details: tf!("{e}. It was restored.", e),
                 }),
             }
         }
@@ -163,7 +164,7 @@ impl App {
         match self.session.saver.as_ref().map(|s| s.finish(self.undo())) {
             Some(Ok(())) => true,
             Some(Err(e)) => {
-                self.notice = Some(format!("Copie di sicurezza non scritte: {e}"));
+                self.notice = Some(tf!("Backup copies not written: {e}", e));
                 false
             }
             None => false,
@@ -298,9 +299,9 @@ impl App {
             if let Some(path) = &doc.path
                 && self.ws.find_path(path).is_some()
             {
-                problems.push(format!(
-                    "{}: un'altra versione non salvata è in una tab senza nome",
-                    path.display()
+                problems.push(tf!(
+                    "{name}: another unsaved version is in an unnamed tab",
+                    name = path.display()
                 ));
                 document = recovered(&Doc { path: None, ..doc }, &text);
             }
@@ -330,7 +331,7 @@ impl App {
         self.check_docs(&check);
         if !problems.is_empty() {
             self.show_modal(Modal::Info {
-                title: "Sessione ripristinata in parte".to_owned(),
+                title: t!("Session partly restored").to_owned(),
                 details: problems.join("\n"),
             });
         }
@@ -398,13 +399,11 @@ fn reopen(doc: &Doc, text: Option<&str>, problems: &mut Vec<String>) -> Option<D
         return Some(recovered(doc, text));
     }
     let name = doc.path.as_ref().map_or_else(
-        || "un documento senza nome".to_owned(),
+        || t!("an unnamed document").to_owned(),
         |p| p.display().to_string(),
     );
     if doc.backup.is_some() {
-        problems.push(format!(
-            "{name}: la copia delle modifiche non si può leggere"
-        ));
+        problems.push(tf!("{name}: the copy of its changes cannot be read", name));
     }
     let path = doc.path.as_ref().filter(|p| p.is_file())?;
     Document::open(path)

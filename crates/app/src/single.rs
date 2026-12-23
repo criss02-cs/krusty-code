@@ -375,14 +375,14 @@ fn reply(
     }
     let request: Value = serde_json::from_str(&line)?;
     if request["token"] != token {
-        return Err(io::Error::other("token sbagliato"));
+        return Err(io::Error::other(t!("wrong token")));
     }
     let path = request["path"].as_str().map(PathBuf::from);
     let what = match (path, request["close"].as_str()) {
         (Some(path), _) if path.is_absolute() => What::Open(path),
         (None, Some("ask")) => What::CanClose,
         (None, Some("now")) => What::Close,
-        _ => return Err(io::Error::other("richiesta non valida")),
+        _ => return Err(io::Error::other(t!("invalid request"))),
     };
     let (tx, rx) = channel();
     let sent = requests.unbounded_send(Request::new(what, tx)).is_ok();

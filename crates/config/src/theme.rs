@@ -43,8 +43,9 @@ impl<'de> Deserialize<'de> for Rgba {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let text = String::deserialize(d)?;
         Self::parse(&text).ok_or_else(|| {
-            serde::de::Error::custom(format!(
-                "colore non valido \"{text}\": atteso #rrggbb o #rrggbbaa"
+            serde::de::Error::custom(tf!(
+                "invalid color \"{text}\": expected #rrggbb or #rrggbbaa",
+                text
             ))
         })
     }
@@ -213,7 +214,7 @@ pub struct SyntaxStyle {
 #[derive(Deserialize)]
 #[serde(
     untagged,
-    expecting = "atteso un colore o { color = \"#rrggbb\", italic = true }"
+    expecting = "expected a color or { color = \"#rrggbb\", italic = true }"
 )]
 enum StyleFile {
     Color(Rgba),
@@ -283,21 +284,21 @@ pub fn builtin() -> Vec<Theme> {
 fn parse_complete(text: &str) -> Result<Theme, String> {
     let file: ThemeFile = toml::from_str(text).map_err(|e| e.message().to_owned())?;
     Ok(Theme {
-        name: file.name.ok_or("manca name")?,
-        ui: file.ui.complete().map_err(|f| format!("manca ui.{f}"))?,
+        name: file.name.ok_or(t!("missing name"))?,
+        ui: file.ui.complete().map_err(|f| tf!("missing ui.{f}", f))?,
         diagnostics: file
             .diagnostics
             .complete()
-            .map_err(|f| format!("manca diagnostics.{f}"))?,
+            .map_err(|f| tf!("missing diagnostics.{f}", f))?,
         terminal: file
             .terminal
             .complete()
-            .map_err(|f| format!("manca terminal.{f}"))?,
-        git: file.git.complete().map_err(|f| format!("manca git.{f}"))?,
+            .map_err(|f| tf!("missing terminal.{f}", f))?,
+        git: file.git.complete().map_err(|f| tf!("missing git.{f}", f))?,
         icons: file
             .icons
             .complete()
-            .map_err(|f| format!("manca icons.{f}"))?,
+            .map_err(|f| tf!("missing icons.{f}", f))?,
         syntax: file.syntax,
     })
 }
@@ -314,13 +315,13 @@ pub fn parse(path: &Path, text: &str, themes: &[Theme]) -> Result<Theme, ConfigE
     };
     let base_name = file.inherits.as_deref().unwrap_or(crate::DEFAULT_THEME);
     let base = find(themes, base_name)
-        .ok_or_else(|| error(format!("inherits: tema \"{base_name}\" sconosciuto")))?;
+        .ok_or_else(|| error(tf!("inherits: unknown theme \"{base_name}\"", base_name)))?;
     let name = match file.name {
         Some(name) => name,
         None => path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-            .ok_or_else(|| error("manca name".to_owned()))?,
+            .ok_or_else(|| error(t!("missing name").to_owned()))?,
     };
     let unused = file.ui.unused();
     if !unused.is_empty() {
@@ -343,16 +344,17 @@ pub fn parse(path: &Path, text: &str, themes: &[Theme]) -> Result<Theme, ConfigE
     })
 }
 
-/// The old name of the default theme, still valid in configurations.
-const OLD_DEFAULT: &str = "Scuro";
+/// The old names of the built-in themes, still valid in configurations.
+const OLD_NAMES: [(&str, &str); 2] = [("Scuro", crate::DEFAULT_THEME), ("Chiaro", "Light")];
 
 /// The theme named `name`, case ignored.
 pub fn find<'a>(themes: &'a [Theme], name: &str) -> Option<&'a Theme> {
     let named = |name: &str| themes.iter().find(|t| t.name.eq_ignore_ascii_case(name));
     named(name).or_else(|| {
-        name.eq_ignore_ascii_case(OLD_DEFAULT)
-            .then(|| named(crate::DEFAULT_THEME))
-            .flatten()
+        let (_, new) = OLD_NAMES
+            .iter()
+            .find(|(old, _)| name.eq_ignore_ascii_case(old))?;
+        named(new)
     })
 }
 

@@ -160,10 +160,10 @@ impl App {
         };
         let count = past.hunks().len();
         let state = match &past.diff {
-            State::Reading => "Confronto in corso…".to_owned(),
-            State::Nothing => "Non è un testo, o è troppo grande".to_owned(),
-            State::Ready(_) if count == 0 => "Nessuna differenza nel testo".to_owned(),
-            State::Ready(_) => format!("{} di {count}", compare.at.min(count - 1) + 1),
+            State::Reading => t!("Comparing…").to_owned(),
+            State::Nothing => t!("Not text, or too large").to_owned(),
+            State::Ready(_) if count == 0 => t!("No differences in the text").to_owned(),
+            State::Ready(_) => tf!("{i} of {n}", i = compare.at.min(count - 1) + 1, n = count),
         };
         let body: Element<'_, Message> = match &past.diff {
             State::Ready(diff) => {
@@ -188,13 +188,13 @@ impl App {
             State::Reading | State::Nothing => space().height(Length::Fill).into(),
         };
         let open = tool(
-            "Apri il file",
+            t!("Open File"),
             Msg::OpenFile(past.path.clone()),
             &self.theme,
         );
         // Not if it is gone since.
         let open = past.path.is_file().then_some(open);
-        let tools = row![open, tool("Chiudi", Msg::Leave, &self.theme)].spacing(crate::ui::GRID);
+        let tools = row![open, tool(t!("Close"), Msg::Leave, &self.theme)].spacing(crate::ui::GRID);
         let title = format!("{name}    {commits}    {state}");
         compare_frame(title, count, tools.into(), body, &self.theme)
     }

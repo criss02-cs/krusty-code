@@ -70,7 +70,7 @@ impl App {
         };
         let able = manager.able(doc, head, renames);
         if able.is_empty() {
-            self.notice = Some("Rinomina non disponibile per questo file".into());
+            self.notice = Some(t!("Rename is not available for this file").into());
             return Task::none();
         }
         let prepare = able
@@ -107,7 +107,7 @@ impl App {
         let Some(((start, end), placeholder)) =
             symbol.or_else(|| word_at(rope, pos).map(|r| (r, None)))
         else {
-            self.notice = Some("Niente da rinominare qui".into());
+            self.notice = Some(t!("Nothing to rename here").into());
             return Task::none();
         };
         let old = placeholder.unwrap_or_else(|| rope.slice(start..end).to_string());
@@ -151,11 +151,11 @@ impl App {
                 let response = match *result {
                     Ok(Some(response)) => response,
                     Ok(None) => {
-                        self.notice = Some("Questo elemento non si può rinominare".into());
+                        self.notice = Some(t!("This item cannot be renamed").into());
                         return Task::none();
                     }
                     Err(e) => {
-                        self.notice = Some(format!("Rinomina: {e}"));
+                        self.notice = Some(tf!("Rename: {e}", e));
                         return Task::none();
                     }
                 };
@@ -187,8 +187,8 @@ impl App {
                 };
                 match *result {
                     Ok(Some(edit)) => self.apply_rename(&pending, edit),
-                    Ok(None) => self.notice = Some("Rinomina: nessuna modifica".into()),
-                    Err(e) => self.notice = Some(format!("Rinomina: {e}")),
+                    Ok(None) => self.notice = Some(t!("Rename: no changes").into()),
+                    Err(e) => self.notice = Some(tf!("Rename: {e}", e)),
                 }
                 Task::none()
             }
@@ -241,7 +241,7 @@ impl App {
             Ok(summary) => self.report_rename(&summary),
             Err(e) => {
                 self.show_modal(Modal::Error {
-                    title: "Rinomina non applicata".into(),
+                    title: t!("Rename not applied").into(),
                     details: e,
                 });
             }
@@ -251,22 +251,33 @@ impl App {
     /// A status message for one open file, otherwise a modal with the list.
     fn report_rename(&mut self, summary: &Summary) {
         match summary.files.as_slice() {
-            [] => self.notice = Some("Rinomina: nessuna modifica".into()),
+            [] => self.notice = Some(t!("Rename: no changes").into()),
             [file] if !file.opened => {
-                self.notice = Some(format!("Rinominati {} punti in {}", file.edits, file.label));
+                self.notice = Some(tf!(
+                    "Renamed {n} places in {name}",
+                    n = file.edits,
+                    name = file.label
+                ));
             }
             files => {
                 let edits: usize = files.iter().map(|f| f.edits).sum();
                 let list: Vec<String> = files
                     .iter()
                     .map(|f| {
-                        let note = if f.opened { " (aperto ora)" } else { "" };
+                        let note = if f.opened { t!(" (now open)") } else { "" };
                         format!("{}: {}{note}", f.label, f.edits)
                     })
                     .collect();
                 self.show_modal(Modal::Info {
-                    title: format!("Rinominati {edits} punti in {} file", files.len()),
-                    details: format!("{}\n\nI file modificati non sono salvati.", list.join("\n")),
+                    title: tf!(
+                        "Renamed {edits} places in {n} files",
+                        edits,
+                        n = files.len()
+                    ),
+                    details: tf!(
+                        "{text}\n\nThe changed files are not saved.",
+                        text = list.join("\n")
+                    ),
                 });
             }
         }
@@ -278,7 +289,7 @@ impl App {
             .rename
             .as_ref()
             .filter(|f| f.ticket.doc == self.ws.active_id())?;
-        let input = ui::field("Nuovo nome", &field.text, &self.theme)
+        let input = ui::field(t!("New name"), &field.text, &self.theme)
             .id(INPUT_ID)
             .on_input(|t| Message::Rename(Msg::Input(t)))
             .on_submit(Message::Rename(Msg::Submit))

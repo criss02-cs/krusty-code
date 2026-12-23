@@ -1,0 +1,16 @@
+[package]
+name = "editor-i18n"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lingue dell'interfaccia"
+
+[dependencies]
+sys-locale = "0.3"
+toml = "1"
+
+[dev-dependencies]
+regex = "1"
+
+[lints]
+workspace = true

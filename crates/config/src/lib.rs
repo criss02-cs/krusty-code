@@ -3,6 +3,9 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+#[macro_use]
+extern crate editor_i18n;
+
 mod config;
 pub mod keys;
 mod last_folder;
@@ -13,8 +16,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use config::{
-    Config, DEFAULT_THEME, Debug, Editor, Files, Ignored, Language, Log, LogLevel, Lsp, Terminal,
-    UpdateMode,
+    AUTO_LANGUAGE, Config, DEFAULT_THEME, Debug, Editor, Files, Ignored, Language, Log, LogLevel,
+    Lsp, Terminal, UpdateMode,
 };
 pub use last_folder::{
     backup_dir, instances_dir, last_folder, log_dir, recent_folders, save_last_folder, servers_dir,

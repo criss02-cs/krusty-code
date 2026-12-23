@@ -134,7 +134,7 @@ impl App {
             .ws
             .root()
             .and_then(Path::file_name)
-            .map_or_else(|| "Nessuna cartella".into(), |n| n.to_string_lossy());
+            .map_or_else(|| t!("No folder").into(), |n| n.to_string_lossy());
         let project = ui::pill(
             row![
                 ui::small(shorten(&project, max))
@@ -180,7 +180,7 @@ impl App {
         let toggle = |icon, on, cmd| {
             let button =
                 ui::icon_button(icon, on, theme).on_press(Message::Menu(menu::Msg::Pick(cmd)));
-            let label = crate::commands::info(cmd).label;
+            let label = crate::commands::info(cmd).label();
             let keys = self.keymap.shortcut_text(cmd);
             let words = if keys.is_empty() {
                 label.to_owned()
@@ -229,7 +229,7 @@ impl App {
         let keys = self.keymap.shortcut_text(Cmd::Omnibar);
         let content = row![
             ui::icon(Icon::Search, 14.0, color(ui.muted)),
-            container(ui::label("Cerca file, comandi, simboli…"))
+            container(ui::label(t!("Search files, commands, symbols…")))
                 .width(Length::Fill)
                 .clip(true),
             (!keys.is_empty()).then(|| ui::kbd(&keys, &self.theme)),

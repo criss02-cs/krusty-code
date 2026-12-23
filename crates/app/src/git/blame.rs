@@ -39,21 +39,21 @@ fn ago(seconds: i64) -> String {
     const HOUR: i64 = 60 * MINUTE;
     const DAY: i64 = 24 * HOUR;
     let units = [
-        (365 * DAY, "un anno", "anni"),
-        (30 * DAY, "un mese", "mesi"),
-        (7 * DAY, "una settimana", "settimane"),
-        (DAY, "un giorno", "giorni"),
-        (HOUR, "un'ora", "ore"),
-        (MINUTE, "un minuto", "minuti"),
+        (365 * DAY, t!("a year ago"), n!("{n} years ago")),
+        (30 * DAY, t!("a month ago"), n!("{n} months ago")),
+        (7 * DAY, t!("a week ago"), n!("{n} weeks ago")),
+        (DAY, t!("a day ago"), n!("{n} days ago")),
+        (HOUR, t!("an hour ago"), n!("{n} hours ago")),
+        (MINUTE, t!("a minute ago"), n!("{n} minutes ago")),
     ];
     for (unit, one, many) in units {
         match seconds / unit {
             n if n <= 0 => {}
-            1 => return format!("{one} fa"),
-            n => return format!("{n} {many} fa"),
+            1 => return one.to_owned(),
+            n => return editor_i18n::fill(editor_i18n::text(many), &[("n", &n)]),
         }
     }
-    "adesso".to_owned()
+    t!("just now").to_owned()
 }
 
 impl App {
@@ -149,7 +149,7 @@ impl App {
     /// For the status bar: in short, and the whole.
     pub(crate) fn blame_words(&self, line: usize) -> Option<(String, String)> {
         let Some((origin, _)) = self.origin(line)? else {
-            let words = "Non ancora in un commit".to_owned();
+            let words = t!("Not committed yet").to_owned();
             return Some((words.clone(), words));
         };
         let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
@@ -173,8 +173,8 @@ impl App {
         let found = self.origin(line);
         let Some(Some((origin, line))) = found else {
             self.notice = Some(match found {
-                Some(_) => "La riga non è ancora in un commit".to_owned(),
-                None => "Non si sa di che commit è la riga".to_owned(),
+                Some(_) => t!("This line is not committed yet").to_owned(),
+                None => t!("The commit of this line is not known").to_owned(),
             });
             return Task::none();
         };
@@ -200,7 +200,7 @@ impl App {
             Some((index, files.parent, files.files.into_iter().nth(index)?))
         });
         let Some((index, parent, file)) = found else {
-            self.notice = Some(format!("Commit {} non leggibile", oid.short()));
+            self.notice = Some(tf!("Commit {id} cannot be read", id = oid.short()));
             return Task::none();
         };
         self.show_past((oid, index), parent, file, Some(line))

@@ -64,7 +64,7 @@ pub fn proceed(
 ) -> Result<Proceeded, String> {
     let _turn = turn();
     if has_conflicts(folder, path)? {
-        return Err("Ci sono ancora file in conflitto".to_owned());
+        return Err(t!("There are still files in conflict").to_owned());
     }
     let out = run(folder, &[operation.name(), "--continue"], path)?;
     let went = ok(&format!("git {} --continue", operation.name()), out);

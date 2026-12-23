@@ -140,7 +140,11 @@ impl App {
                     .size(22)
                     .font(ui::SEMIBOLD)
                     .color(color(ui.foreground)),
-                ui::small(format!("Versione {}", env!("CARGO_PKG_VERSION"))).color(muted),
+                ui::small(tf!(
+                    "Version {version}",
+                    version = env!("CARGO_PKG_VERSION")
+                ))
+                .color(muted),
             ]
             .spacing(GRID / 2.0),
             space().width(Length::Fill),
@@ -150,12 +154,12 @@ impl App {
         .align_y(Alignment::Center);
 
         let start = [
-            ("Nuovo file", Cmd::FileNew),
-            ("Apri file…", Cmd::FileOpen),
-            ("Apri cartella…", Cmd::FolderOpen),
-            ("Cerca un file", Cmd::QuickOpen),
-            ("Tutti i comandi", Cmd::Palette),
-            ("Impostazioni", Cmd::Settings),
+            (t!("New File"), Cmd::FileNew),
+            (t!("Open File…"), Cmd::FileOpen),
+            (t!("Open Folder…"), Cmd::FolderOpen),
+            (t!("Find a file"), Cmd::QuickOpen),
+            (t!("All commands"), Cmd::Palette),
+            (t!("Settings"), Cmd::Settings),
         ]
         .into_iter()
         .fold(Column::new().spacing(GRID / 2.0), |list, (words, cmd)| {
@@ -221,20 +225,20 @@ impl App {
             .width(Length::Fill)
             .into()
         };
-        let start = section("Inizia", start.into());
+        let start = section(t!("Start##welcome"), start.into());
         let body: Element<'_, Msg> = if !any_recent {
             start
         } else {
-            row![start, section("Recenti", recent.into())]
+            row![start, section(t!("Recent"), recent.into())]
                 .spacing(6.0 * GRID)
                 .into()
         };
         let page = column![
             title,
             body,
-            ui::small(
-                "Esc o × per chiudere: l'editor resta vuoto. Di nuovo con \"Aiuto: benvenuto\"."
-            )
+            ui::small(t!(
+                "Esc or × to close: the editor stays empty. Again with \"Help: Welcome\"."
+            ))
             .color(muted),
         ]
         .spacing(8.0 * GRID)
@@ -266,10 +270,10 @@ impl App {
         let theme = &self.theme;
         let ui = theme.ui;
         let hints = [
-            ("Cerca un file", Cmd::QuickOpen),
-            ("Tutti i comandi", Cmd::Palette),
-            ("Nuovo file", Cmd::FileNew),
-            ("Benvenuto", Cmd::Welcome),
+            (t!("Find a file"), Cmd::QuickOpen),
+            (t!("All commands"), Cmd::Palette),
+            (t!("New File"), Cmd::FileNew),
+            (t!("Welcome"), Cmd::Welcome),
         ]
         .into_iter()
         .fold(

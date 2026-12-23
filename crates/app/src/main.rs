@@ -2,6 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+#[macro_use]
+extern crate editor_i18n;
+
 mod background;
 mod code_action;
 mod commands;
@@ -869,7 +872,7 @@ impl App {
 
     /// The answer to a command that needs a folder when none is open.
     fn no_folder(&mut self) -> Task<Message> {
-        self.notice = Some("Nessuna cartella aperta: usa File → Apri cartella".to_owned());
+        self.notice = Some(t!("No folder open: use File → Open Folder").to_owned());
         Task::none()
     }
 
@@ -1288,7 +1291,7 @@ impl App {
             Cmd::OutdentLines => self.edit(Action::Edit(Command::OutdentLines)),
             Cmd::ToggleComment | Cmd::AddComment | Cmd::RemoveComment => {
                 if self.doc().editing().comment.is_none() {
-                    self.notice = Some("Nessun commento noto per questo linguaggio".to_owned());
+                    self.notice = Some(t!("No known comment for this language").to_owned());
                 }
                 self.edit(Action::Edit(match cmd {
                     Cmd::AddComment => Command::AddComment,
@@ -1436,7 +1439,7 @@ impl App {
             }
             Err(e) => {
                 self.show_modal(Modal::Error {
-                    title: "Impossibile aprire il file".to_owned(),
+                    title: t!("Cannot open the file").to_owned(),
                     details: format!("{}\n{e}", path.display()),
                 });
                 Task::none()
@@ -1580,7 +1583,7 @@ impl App {
         match clipboard.set_text(text) {
             Ok(()) => true,
             Err(e) => {
-                self.notice = Some(format!("Appunti non disponibili: {e}"));
+                self.notice = Some(tf!("Clipboard not available: {e}", e));
                 false
             }
         }
@@ -1648,10 +1651,10 @@ impl App {
         {
             self.closing = None;
             self.show_modal(Modal::Error {
-                title: "Il file è già aperto in un'altra tab".to_owned(),
-                details: format!(
-                    "{}\nChiudi quella tab o scegli un altro nome.",
-                    path.display()
+                title: t!("The file is already open in another tab").to_owned(),
+                details: tf!(
+                    "{path}\nClose that tab or choose another name.",
+                    path = path.display()
                 ),
             });
             return Task::none();
@@ -1682,7 +1685,7 @@ impl App {
             .get(id)
             .map_or_else(String::new, |d| d.buffer().display_name());
         self.show_modal(Modal::Error {
-            title: format!("Impossibile salvare {name}"),
+            title: tf!("Cannot save {name}", name),
             details: e.to_string(),
         });
         Task::none()
@@ -1718,10 +1721,13 @@ impl App {
         if let Some(doc) = self.ws.get_mut(id) {
             let old = doc.buffer().encoding();
             self.notice = Some(if old == Encoding::Utf8 {
-                "Il file è già in UTF-8".to_owned()
+                t!("The file is already UTF-8").to_owned()
             } else {
                 doc.set_encoding(Encoding::Utf8);
-                format!("Da {} a UTF-8 al prossimo salvataggio", old.label())
+                tf!(
+                    "From {encoding} to UTF-8 at the next save",
+                    encoding = old.label()
+                )
             });
         }
         Task::none()
@@ -2274,12 +2280,14 @@ fn workspace_from_args(path: Option<PathBuf>) -> Result<Workspace, String> {
     }
     let mut ws = Workspace::new(find_root(&path));
     ws.open(&path)
-        .map_err(|e| format!("impossibile aprire {}: {e}", path.display()))?;
+        .map_err(|e| tf!("cannot open {path}: {e}", path = path.display(), e))?;
     Ok(ws)
 }
 
 fn main() -> ExitCode {
     logs::init();
+    // `load_settings` reports a wrong one.
+    let _ = settings::choose_language();
     crash::install();
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let instances = editor_config::instances_dir();

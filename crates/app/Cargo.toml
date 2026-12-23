@@ -10,6 +10,7 @@ name = "krustycode"
 path = "src/main.rs"
 
 [dependencies]
+editor-i18n = { version = "0.4.1", path = "../i18n" }
 arboard = { version = "3.7.0", default-features = false } # solo testo: niente supporto immagini
 editor-config = { version = "0.4.1", path = "../config" }
 editor-core = { version = "0.4.1", path = "../core" }

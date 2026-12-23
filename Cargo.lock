@@ -1230,6 +1230,7 @@ dependencies = [
  "editor-core",
  "editor-dap",
  "editor-git",
+ "editor-i18n",
  "editor-log",
  "editor-lsp",
  "editor-project",
@@ -1260,6 +1261,7 @@ name = "editor-config"
 version = "0.4.1"
 dependencies = [
  "directories",
+ "editor-i18n",
  "serde",
  "toml",
  "tracing",
@@ -1270,6 +1272,7 @@ name = "editor-core"
 version = "0.4.1"
 dependencies = [
  "criterion",
+ "editor-i18n",
  "encoding_rs",
  "regex",
  "ropey",
@@ -1284,6 +1287,7 @@ dependencies = [
 name = "editor-dap"
 version = "0.4.1"
 dependencies = [
+ "editor-i18n",
  "editor-lsp",
  "ignore",
  "serde",
@@ -1296,8 +1300,18 @@ dependencies = [
 name = "editor-git"
 version = "0.4.1"
 dependencies = [
+ "editor-i18n",
  "gix",
  "similar",
+]
+
+[[package]]
+name = "editor-i18n"
+version = "0.4.1"
+dependencies = [
+ "regex",
+ "sys-locale",
+ "toml",
 ]
 
 [[package]]
@@ -1313,6 +1327,7 @@ name = "editor-lsp"
 version = "0.4.1"
 dependencies = [
  "editor-core",
+ "editor-i18n",
  "editor-log",
  "globset",
  "lsp-types",
@@ -1328,6 +1343,7 @@ name = "editor-project"
 version = "0.4.1"
 dependencies = [
  "editor-core",
+ "editor-i18n",
  "grep-matcher",
  "grep-regex",
  "grep-searcher",
@@ -1340,6 +1356,7 @@ name = "editor-session"
 version = "0.4.1"
 dependencies = [
  "editor-core",
+ "editor-i18n",
  "serde",
  "serde_json",
 ]
@@ -1379,6 +1396,7 @@ dependencies = [
 name = "editor-update"
 version = "0.4.1"
 dependencies = [
+ "editor-i18n",
  "minisign",
  "minisign-verify",
  "semver",

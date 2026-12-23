@@ -148,9 +148,9 @@ pub enum Group {
 impl Group {
     fn label(self) -> &'static str {
         match self {
-            Self::Fix => "correzione",
-            Self::Refactor => "refactoring",
-            Self::Source => "file",
+            Self::Fix => t!("fix"),
+            Self::Refactor => t!("refactoring"),
+            Self::Source => t!("file"),
             Self::Other => "",
         }
     }
@@ -211,7 +211,7 @@ impl App {
         let asked = self.ask_code_actions(CodeActionTriggerKind::INVOKED);
         let pending: Requests = asked.iter().map(|(s, id, _)| (*s, *id)).collect();
         if pending.is_empty() {
-            self.notice = Some("Correzioni e refactoring non disponibili per questo file".into());
+            self.notice = Some(t!("Fixes and refactorings are not available for this file").into());
             return Task::batch([flush, focus]);
         }
         let ticket = self.ticket();
@@ -318,9 +318,9 @@ impl App {
                 let problem = match *result {
                     Ok(actions) => {
                         list.add(server, actions.unwrap_or_default());
-                        "Nessuna correzione o refactoring qui".to_owned()
+                        t!("No fixes or refactorings here").to_owned()
                     }
-                    Err(e) => format!("Correzioni e refactoring: {e}"),
+                    Err(e) => tf!("Fixes and refactorings: {e}", e),
                 };
                 if !list.actions.is_empty() || !list.pending.is_empty() {
                     return Task::none();
@@ -430,14 +430,14 @@ impl App {
         action: CodeAction,
     ) -> Task<Message> {
         if action.edit.is_none() && action.command.is_none() {
-            self.notice = Some(format!("{}: nessuna modifica", action.title));
+            self.notice = Some(tf!("{title}: no changes", title = action.title));
             return Task::none();
         }
         if let Some(edit) = action.edit
             && let Err(details) = self.apply_server_edit(basis, edit)
         {
             self.show_modal(Modal::Error {
-                title: format!("«{}» non applicata", action.title),
+                title: tf!("“{title}” not applied", title = action.title),
                 details,
             });
             return Task::none();
@@ -459,9 +459,10 @@ impl App {
             .and_then(|s| s.capabilities.as_ref()?.execute_command_provider.as_ref())
             .is_some_and(|p| p.commands.contains(&command.command));
         let Some(client) = server.and_then(|s| s.client()).filter(|_| known) else {
-            self.notice = Some(format!(
-                "{title}: comando non supportato ({})",
-                command.command
+            self.notice = Some(tf!(
+                "{title}: unsupported command ({command})",
+                title,
+                command = command.command
             ));
             return flush;
         };
@@ -491,7 +492,7 @@ impl App {
         };
         let failure = if self.quitting {
             // The session is already saved.
-            Some("l'editor si sta chiudendo".to_owned())
+            Some(t!("the editor is closing").to_owned())
         } else {
             serde_json::from_value::<ApplyWorkspaceEditParams>(params)
                 .map_err(|e| e.to_string())
@@ -499,7 +500,7 @@ impl App {
                 .err()
         };
         if let Some(reason) = &failure {
-            self.notice = Some(format!("Modifiche del server non applicate: {reason}"));
+            self.notice = Some(tf!("Changes from the server not applied: {reason}", reason));
         }
         // The new text goes before the answer.
         let flush = self.sync_docs();
@@ -526,9 +527,12 @@ impl App {
             .map(|f| f.label.as_str())
             .collect();
         if files.is_empty() {
-            self.notice = Some("Nessuna modifica".into());
+            self.notice = Some(t!("No changes").into());
         } else if !others.is_empty() {
-            self.notice = Some(format!("Modificati, non salvati: {}", others.join(", ")));
+            self.notice = Some(tf!(
+                "Changed, not saved: {names}",
+                names = others.join(", ")
+            ));
         }
         Ok(())
     }

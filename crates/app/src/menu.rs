@@ -53,46 +53,46 @@ impl Menu {
         let entry = |label: &'a str, cmd| entry(label, keymap.shortcut_text(cmd), cmd, theme);
         let entries: Vec<Element<'a, Msg>> = match self.which {
             Which::App => vec![
-                entry("Nuovo file", Cmd::FileNew),
-                entry("Apri file…", Cmd::FileOpen),
-                entry("Apri cartella…", Cmd::FolderOpen),
+                entry(t!("New File"), Cmd::FileNew),
+                entry(t!("Open File…"), Cmd::FileOpen),
+                entry(t!("Open Folder…"), Cmd::FolderOpen),
                 separator(theme),
-                entry("Salva", Cmd::FileSave),
-                entry("Salva con nome…", Cmd::FileSaveAs),
-                entry("Chiudi tab", Cmd::TabClose),
-                entry("Chiudi tutte le tab", Cmd::TabCloseAll),
+                entry(t!("Save"), Cmd::FileSave),
+                entry(t!("Save As…"), Cmd::FileSaveAs),
+                entry(t!("Close Tab"), Cmd::TabClose),
+                entry(t!("Close All Tabs"), Cmd::TabCloseAll),
                 separator(theme),
-                entry("Tutti i comandi…", Cmd::Palette),
-                entry("Impostazioni", Cmd::Settings),
-                entry("Tema…", Cmd::ThemeSelect),
-                entry("Controlla gli aggiornamenti", Cmd::CheckUpdates),
-                entry("Segnala un problema…", Cmd::ReportIssue),
+                entry(t!("All Commands…"), Cmd::Palette),
+                entry(t!("Settings"), Cmd::Settings),
+                entry(t!("Theme…"), Cmd::ThemeSelect),
+                entry(t!("Check for Updates"), Cmd::CheckUpdates),
+                entry(t!("Report a Problem…"), Cmd::ReportIssue),
                 separator(theme),
-                entry("Esci", Cmd::Quit),
+                entry(t!("Quit"), Cmd::Quit),
             ],
             Which::Project => {
                 let mut entries: Vec<Element<'a, Msg>> = Vec::new();
                 if !self.folders.is_empty() {
-                    let title = container(ui::caption("Progetti recenti", theme));
+                    let title = container(ui::caption(t!("Recent projects"), theme));
                     entries.push(title.padding([1.5 * GRID, 2.0 * GRID]).into());
                     entries.extend(self.folders.iter().map(|f| folder(f, theme)));
                     entries.push(separator(theme));
                 }
-                entries.push(entry("Apri cartella…", Cmd::FolderOpen));
+                entries.push(entry(t!("Open Folder…"), Cmd::FolderOpen));
                 entries
             }
             Which::Pane => vec![
-                entry("Dividi a destra", Cmd::SplitRight),
-                entry("Dividi in basso", Cmd::SplitDown),
-                entry("Unisci i pannelli", Cmd::ToggleSplit),
+                entry(t!("Split Right"), Cmd::SplitRight),
+                entry(t!("Split Down"), Cmd::SplitDown),
+                entry(t!("Join Panes"), Cmd::ToggleSplit),
                 separator(theme),
-                entry("Cerca nel file", Cmd::Find),
-                entry("Formatta", Cmd::Format),
-                entry("Formatta la selezione", Cmd::FormatSelection),
-                entry("Anteprima del Markdown", Cmd::MarkdownPreview),
+                entry(t!("Find in File"), Cmd::Find),
+                entry(t!("Format"), Cmd::Format),
+                entry(t!("Format Selection"), Cmd::FormatSelection),
+                entry(t!("Markdown Preview"), Cmd::MarkdownPreview),
                 separator(theme),
-                entry("Chiudi tab", Cmd::TabClose),
-                entry("Chiudi tutte le tab", Cmd::TabCloseAll),
+                entry(t!("Close Tab"), Cmd::TabClose),
+                entry(t!("Close All Tabs"), Cmd::TabCloseAll),
             ],
         };
         let card = ui::popover(Column::with_children(entries).padding(GRID), theme).width(WIDTH);

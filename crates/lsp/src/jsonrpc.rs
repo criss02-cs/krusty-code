@@ -76,7 +76,7 @@ impl Incoming {
                 };
                 Ok(Self::Response { id, result })
             }
-            (None, None) => Err("messaggio senza id né metodo".to_owned()),
+            (None, None) => Err(t!("message without id or method").to_owned()),
         }
     }
 }

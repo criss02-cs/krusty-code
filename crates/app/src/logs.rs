@@ -82,7 +82,7 @@ impl App {
             self.logs.dir.as_ref().map(|d| d.join(editor_log::APP_LOG))
         };
         let Some(path) = path.filter(|p| p.is_file()) else {
-            self.notice = Some("Il log non è disponibile".to_owned());
+            self.notice = Some(t!("The log is not available").to_owned());
             return Task::none();
         };
         let task = self.open(path.clone());

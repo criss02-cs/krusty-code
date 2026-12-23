@@ -92,7 +92,7 @@ impl App {
         });
         Task::perform(work, move |found| {
             let (found, error) =
-                found.unwrap_or_else(|| (Vec::new(), Some("errore interno".to_owned())));
+                found.unwrap_or_else(|| (Vec::new(), Some(t!("internal error").to_owned())));
             Message::Debug(Msg::Choices(generation, ask, found, error))
         })
     }
@@ -119,11 +119,9 @@ impl App {
         match choices.as_slice() {
             [] => {
                 self.show_modal(Modal::Error {
-                    title: "Niente da avviare".to_owned(),
+                    title: t!("Nothing to start").to_owned(),
                     details: error.unwrap_or_else(|| {
-                        "Il debug parte da solo in un progetto Cargo o C# con un programma e con un \
-                         file Python attivo. Per il resto, descrivi cosa avviare in \
-                         [debug.<nome>] nelle impostazioni del progetto."
+                        t!("Debugging works on its own in a Cargo or C# project with a program, and with an active Python file. For anything else, describe what to start in [debug.<name>] in the project settings.")
                             .to_owned()
                     }),
                 });
@@ -132,19 +130,19 @@ impl App {
             [only] if !ask => self.debug_start(only.clone()),
             _ => {
                 let items = choices.into_iter().map(|c| self.choice_item(c)).collect();
-                self.open_locations("Cosa avviare…".to_owned(), items)
+                self.open_locations(t!("What to start…").to_owned(), items)
             }
         }
     }
 
     fn choice_item(&self, choice: Choice) -> Item {
         let (title, detail) = match &choice {
-            Choice::Config(name) => (name.clone(), "configurazione".to_owned()),
+            Choice::Config(name) => (name.clone(), t!("configuration").to_owned()),
             Choice::Bin(bin) => (bin.name.clone(), format!("cargo · {}", bin.package)),
             Choice::Project(path) => (name_of(path), self.label(path)),
             Choice::File => {
                 let path = self.python_file().unwrap_or_default();
-                (self.label(&path), "file attivo".to_owned())
+                (self.label(&path), t!("active file").to_owned())
             }
         };
         Item {
@@ -173,7 +171,7 @@ impl App {
             Ok(launch) => launch,
             Err(details) => {
                 self.show_modal(Modal::Error {
-                    title: "Impossibile avviare il debug".to_owned(),
+                    title: t!("Cannot start debugging").to_owned(),
                     details,
                 });
                 return saves;
@@ -200,7 +198,7 @@ impl App {
         let session = match Session::start(options, emit) {
             Ok(session) => session,
             Err(e) => {
-                self.notice = Some(format!("Debug non avviato: {e}"));
+                self.notice = Some(tf!("Debugging not started: {e}", e));
                 return saves;
             }
         };
@@ -238,7 +236,7 @@ impl App {
             // Only a file: from its folder.
             None => code_path(self.doc())
                 .and_then(|p| p.parent().map(Path::to_path_buf))
-                .ok_or("Nessuna cartella aperta")?,
+                .ok_or(t!("No folder open"))?,
         };
         let places = Places {
             path: self.debug_path(),
@@ -268,7 +266,9 @@ impl App {
                 Ok(launch)
             }
             Choice::File => {
-                let file = self.python_file().ok_or("Il file attivo non è Python")?;
+                let file = self
+                    .python_file()
+                    .ok_or(t!("The active file is not Python"))?;
                 let adapter = self.adapter("debugpy", &places)?;
                 let mut launch = Launch::new(&self.label(&file), adapter, root);
                 launch.program = Some(file);
@@ -280,16 +280,17 @@ impl App {
 
     fn configured(&self, name: &str, root: PathBuf, places: &Places) -> Result<Launch, String> {
         let config = self.settings.config.debug.get(name);
-        let config = config.ok_or_else(|| format!("[debug.{name}] non c'è più"))?;
+        let config = config.ok_or_else(|| tf!("[debug.{name}] is no longer there", name))?;
         let program = match config.program.as_deref() {
-            Some(FILE) => Some(code_path(self.doc()).ok_or("Nessun file attivo da avviare")?),
+            Some(FILE) => Some(code_path(self.doc()).ok_or(t!("No active file to start"))?),
             program => program.map(|p| root.join(p)),
         };
         let cargo = config.cargo.clone().map(Build::Cargo);
         let build = cargo.or_else(|| config.dotnet.clone().map(Build::Dotnet));
         if program.is_none() && build.is_none() && !config.attach {
-            return Err(format!(
-                "In [debug.{name}] manca `cargo`, `dotnet` o `program`"
+            return Err(tf!(
+                "[debug.{name}] needs `cargo`, `dotnet` or `program`",
+                name
             ));
         }
         let python = program
@@ -338,8 +339,13 @@ impl App {
         Ok(Adapter {
             kind,
             name: name.to_owned(),
-            program: program
-                .ok_or_else(|| format!("[dap.{name}]: \"{}\" non trovato", own.command))?,
+            program: program.ok_or_else(|| {
+                tf!(
+                    "[dap.{name}]: \"{command}\" not found",
+                    name,
+                    command = own.command
+                )
+            })?,
             args: if own.args.is_empty() {
                 kind.args()
             } else {

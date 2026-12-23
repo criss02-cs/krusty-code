@@ -253,7 +253,7 @@ impl ProjectSearch {
                     let _ = files.unbounded_send(Item::File(f));
                 })
             });
-            let failed = || Err("ricerca interrotta da un errore interno".to_owned());
+            let failed = || Err(t!("search interrupted by an internal error").to_owned());
             let _ = tx.unbounded_send(Item::Done(result.unwrap_or_else(failed)));
         });
         let generation = self.generation;
@@ -273,25 +273,25 @@ impl ProjectSearch {
     fn status(&self) -> String {
         let (n, files) = (self.total(), self.results.len());
         let found = match (n, files) {
-            (1, _) => "1 risultato".to_owned(),
-            (n, 1) => format!("{n} risultati in 1 file"),
-            (n, f) => format!("{n} risultati in {f} file"),
+            (1, _) => t!("1 result").to_owned(),
+            (n, 1) => tf!("{n} results in 1 file", n),
+            (n, f) => tf!("{n} results in {f} files", n, f),
         };
         match &self.state {
             State::Idle => String::new(),
-            State::Running => format!("Ricerca… {found}"),
+            State::Running => tf!("Searching… {found}", found),
             State::Done(o) => {
                 let mut text = if o.truncated {
-                    format!("{found} (ricerca fermata al limite)")
+                    tf!("{found} (search stopped at the limit)", found)
                 } else if n == 0 {
-                    "Nessun risultato".to_owned()
+                    t!("No results").to_owned()
                 } else {
                     found
                 };
                 match o.unreadable {
                     0 => {}
-                    1 => text.push_str(", 1 elemento non leggibile"),
-                    n => text.push_str(&format!(", {n} elementi non leggibili")),
+                    1 => text.push_str(t!(", 1 item cannot be read")),
+                    n => text.push_str(&tf!(", {n} items cannot be read", n)),
                 }
                 text
             }
@@ -308,33 +308,33 @@ impl ProjectSearch {
         let options = [
             (
                 Icon::Case,
-                "Maiuscole/minuscole",
+                t!("Match case"),
                 q.case_sensitive,
                 Msg::ToggleCase,
             ),
-            (Icon::Word, "Parola intera", q.whole_word, Msg::ToggleWord),
+            (Icon::Word, t!("Whole word"), q.whole_word, Msg::ToggleWord),
             (
                 Icon::Regex,
-                "Espressione regolare",
+                t!("Regular expression"),
                 q.regex,
                 Msg::ToggleRegex,
             ),
         ];
-        let mut query_row = row![input("Cerca", &q.text, Msg::Query).id(QUERY_ID)]
+        let mut query_row = row![input(t!("Find"), &q.text, Msg::Query).id(QUERY_ID)]
             .spacing(0.5 * GRID)
             .align_y(Alignment::Center);
         for (icon, words, on, msg) in options {
             let button = ui::small_icon_button(icon, on, theme).on_press(msg);
             query_row = query_row.push(ui::tip(button, words, tooltip::Position::Bottom, theme));
         }
-        let replace_all = ui::action("Tutto", Kind::Secondary, theme).on_press_maybe(
+        let replace_all = ui::action(t!("All"), Kind::Secondary, theme).on_press_maybe(
             (!self.results.is_empty() && self.state != State::Running).then_some(Msg::ReplaceAll),
         );
         let replace_row = row![
-            input("Sostituisci", &self.replace, Msg::Replace),
+            input(t!("Replace"), &self.replace, Msg::Replace),
             ui::tip(
                 replace_all,
-                "Sostituisci in tutti i file",
+                t!("Replace in all files"),
                 tooltip::Position::Bottom,
                 theme
             ),
@@ -346,18 +346,18 @@ impl ProjectSearch {
             query_row,
             replace_row,
             input(
-                "File da includere (es. *.rs, src)",
+                t!("Files to include (e.g. *.rs, src)"),
                 &self.include,
                 Msg::Include
             ),
-            input("File da escludere", &self.exclude, Msg::Exclude),
+            input(t!("Files to exclude"), &self.exclude, Msg::Exclude),
             row![
                 text(self.status())
                     .size(ui::SMALL)
                     .color(muted)
                     .width(Length::Fill),
                 (!self.excluded.is_empty()).then(|| {
-                    let back = ui::action("Mostra gli esclusi", Kind::Secondary, theme)
+                    let back = ui::action(t!("Show excluded"), Kind::Secondary, theme)
                         .padding([0.5 * GRID, 2.0 * GRID]);
                     back.on_press(Msg::Restore)
                 }),
@@ -379,7 +379,7 @@ impl ProjectSearch {
         let exclude = |path: &Path, line| {
             let button = ui::small_icon_button(Icon::Close, false, theme)
                 .on_press(Msg::Dismiss(path.to_path_buf(), line));
-            ui::tip(button, "Escludi", tooltip::Position::Bottom, theme)
+            ui::tip(button, t!("Exclude"), tooltip::Position::Bottom, theme)
         };
         let mut list = Column::new();
         for (file, line) in self.rows() {
@@ -447,7 +447,7 @@ impl ProjectSearch {
         }
         if self.rows().count() == MAX_ROWS {
             list = list.push(
-                container(ui::small("Altri risultati non mostrati").color(muted))
+                container(ui::small(t!("Other results not shown")).color(muted))
                     .padding([GRID, 2.0 * GRID]),
             );
         }
@@ -590,7 +590,7 @@ impl App {
             if s.query.text.is_empty() {
                 return self.open_project_search();
             }
-            self.notice = Some("Ricerca nel progetto: nessun risultato".to_owned());
+            self.notice = Some(t!("Search in project: no results").to_owned());
             return Task::none();
         };
         let (from, to) = line.ranges.first().copied().unwrap_or((0, 0));
@@ -815,7 +815,7 @@ impl App {
             Ok(id) => id,
             Err(e) => {
                 self.show_modal(Modal::Error {
-                    title: "Impossibile aprire il file".to_owned(),
+                    title: t!("Cannot open the file").to_owned(),
                     details: format!("{}\n{e}", path.display()),
                 });
                 return Task::none();
@@ -880,16 +880,17 @@ impl App {
             files += 1;
             doc.replace(edits, Instant::now());
         }
-        let mut details = format!(
-            "{count} occorrenze sostituite in {files} file. I file restano modificati e non \
-             salvati (quelli che non erano aperti sono ora nelle tab)."
+        let mut details = tf!(
+            "{count} occurrences replaced in {files} files. The files are changed but not saved (those that were not open are now in the tabs).",
+            count,
+            files
         );
         if !errors.is_empty() {
-            details.push_str("\n\nNon modificati:\n");
+            details.push_str(t!("\n\nNot changed:\n"));
             details.push_str(&errors.join("\n"));
         }
         self.show_modal(Modal::Info {
-            title: "Sostituisci nei file".to_owned(),
+            title: t!("Replace in files").to_owned(),
             details,
         });
         self.restart_project_search(true)

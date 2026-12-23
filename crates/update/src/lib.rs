@@ -7,6 +7,9 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+#[macro_use]
+extern crate editor_i18n;
+
 mod fetch;
 mod manifest;
 mod store;
@@ -70,7 +73,7 @@ impl std::fmt::Display for Error {
             Self::Network(e) => write!(f, "{e}"),
             Self::Untrusted(what) => f.write_str(what),
             Self::Io(e) => write!(f, "{e}"),
-            Self::Busy => f.write_str("un'altra finestra sta già controllando"),
+            Self::Busy => f.write_str(t!("another window is already checking")),
         }
     }
 }

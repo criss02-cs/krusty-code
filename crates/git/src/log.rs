@@ -10,7 +10,14 @@ use gix::traverse::commit::simple::CommitTimeOrder::NewestFirst;
 
 use crate::{Oid, discover};
 
-pub(crate) const DATE: CustomFormat = CustomFormat::new("%d/%m/%Y %H:%M");
+/// How dates are written, for `git --date` too.
+pub(crate) fn date() -> &'static str {
+    t!("%Y-%m-%d %H:%M")
+}
+
+pub(crate) fn date_format() -> CustomFormat {
+    CustomFormat::new(date())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RefKind {
@@ -135,7 +142,7 @@ fn read(repo: &gix::Repository, limit: usize) -> gix::Result<Log> {
             author: author.name.to_str_lossy().trim().to_owned(),
             date: author
                 .time()
-                .map(|t| t.format_or_unix(DATE))
+                .map(|t| t.format_or_unix(date_format()))
                 .unwrap_or_default(),
             local_only: local.contains(&info.id),
             refs: names,

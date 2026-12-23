@@ -35,9 +35,9 @@ pub fn save(path: &Path, write: impl Fn(&mut dyn Write) -> io::Result<()>) -> io
     };
     if let Some(meta) = &original {
         if !meta.is_file() {
-            return Err(io::Error::other(format!(
-                "{} non è un file",
-                target.display()
+            return Err(io::Error::other(tf!(
+                "{path} is not a file",
+                path = target.display()
             )));
         }
         // Fails with PermissionDenied on read-only files and denying ACLs,
@@ -102,16 +102,16 @@ fn resolve_symlinks(path: &Path) -> io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     }
-    Err(io::Error::other(format!(
-        "troppi livelli di link simbolici: {}",
-        path.display()
+    Err(io::Error::other(tf!(
+        "too many levels of symbolic links: {path}",
+        path = path.display()
     )))
 }
 
 fn temp_path(target: &Path) -> io::Result<PathBuf> {
     let name = target
         .file_name()
-        .ok_or_else(|| io::Error::other(format!("percorso non valido: {}", target.display())))?;
+        .ok_or_else(|| io::Error::other(tf!("invalid path: {path}", path = target.display())))?;
     let mut tmp_name = OsString::from(".");
     tmp_name.push(name);
     tmp_name.push(format!(".{}.tmp", std::process::id()));
@@ -149,7 +149,11 @@ fn write_in_place(
     }
     Err(io::Error::new(
         e.kind(),
-        format!("{e}. Il contenuto di prima è in {}", copy.display()),
+        tf!(
+            "{e}. The previous content is in {path}",
+            e,
+            path = copy.display()
+        ),
     ))
 }
 

@@ -38,7 +38,7 @@ impl App {
             |locations| locations.as_ref().is_some_and(|l| !l.is_empty()),
         );
         let Some(asked) = asked else {
-            self.notice = Some("Riferimenti non disponibili per questo file".into());
+            self.notice = Some(t!("References are not available for this file").into());
             return Task::none();
         };
         let encoding = asked.encoding;
@@ -66,7 +66,7 @@ impl App {
         let locations = match result {
             Ok(locations) => locations.unwrap_or_default(),
             Err(e) => {
-                self.notice = Some(format!("Riferimenti: {e}"));
+                self.notice = Some(tf!("References: {e}", e));
                 return Task::none();
             }
         };
@@ -81,7 +81,7 @@ impl App {
             })
             .collect();
         if jumps.is_empty() {
-            self.notice = Some("Nessun riferimento trovato".into());
+            self.notice = Some(t!("No references found").into());
             return Task::none();
         }
         jumps.sort_by(|a, b| {
@@ -102,8 +102,8 @@ impl App {
             })
             .collect();
         let title = match items.len() {
-            1 => "1 riferimento".to_owned(),
-            n => format!("{n} riferimenti"),
+            1 => t!("1 reference").to_owned(),
+            n => tf!("{n} references", n),
         };
         self.open_locations(title, items)
     }

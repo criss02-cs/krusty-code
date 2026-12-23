@@ -124,7 +124,7 @@ impl Client {
                     "request_seq": message["seq"],
                     "success": false,
                     "command": command,
-                    "message": "non supportato",
+                    "message": t!("not supported"),
                 }));
             }
             _ => {}
@@ -164,7 +164,7 @@ impl Client {
         }
         async move {
             rx.await
-                .unwrap_or_else(|_| Err("l'adattatore di debug si è fermato".to_owned()))
+                .unwrap_or_else(|_| Err(t!("the debug adapter stopped").to_owned()))
         }
     }
 }
@@ -185,7 +185,7 @@ fn error_text(message: &Value, body: &Value) -> String {
     }
     message["message"]
         .as_str()
-        .unwrap_or("errore sconosciuto")
+        .unwrap_or(t!("unknown error"))
         .to_owned()
 }
 

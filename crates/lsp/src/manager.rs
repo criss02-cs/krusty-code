@@ -475,7 +475,11 @@ impl Manager {
             server.status = Status::NotFound;
             tracing::warn!("{} non trovato nel PATH", server.config.command);
             if let Some(log) = &log {
-                log.write(&server.config.name, "!!", "programma non trovato nel PATH");
+                log.write(
+                    &server.config.name,
+                    "!!",
+                    t!("program not found in the PATH"),
+                );
             }
             return None;
         };
@@ -822,7 +826,7 @@ impl Manager {
         // A new process registers again.
         server.watchers = Watchers::default();
         if !expected {
-            let why = status.unwrap_or_else(|| "connessione chiusa".to_owned());
+            let why = status.unwrap_or_else(|| t!("connection closed").to_owned());
             tracing::error!("{}: si è fermato: {why}", server.config.name);
             server.status = Status::Failed(why);
         } else if !matches!(server.status, Status::Failed(_)) {

@@ -151,10 +151,10 @@ pub fn missing_part(command: &str, failure: &str) -> Option<&'static str> {
             if failure.contains("is not installed for the toolchain")
                 || failure.contains("rustup component add") =>
         {
-            Some("rust-analyzer non installato in rustup")
+            Some(t!("rust-analyzer is not installed in rustup"))
         }
         Recipe::Npm(_) if failure.contains("valid TypeScript installation") => {
-            Some("manca un TypeScript con tsserver")
+            Some(t!("a TypeScript with tsserver is missing"))
         }
         _ => None,
     }
@@ -226,14 +226,17 @@ pub fn install(
     let tool = recipe.tool();
     let Some(program) = find_program(tool, path) else {
         let (provider, url) = recipe.provider();
-        return Err(format!(
-            "{tool} non trovato nel PATH: serve {provider} ({url}). Installalo e riavvia Krusty Code."
+        return Err(tf!(
+            "{tool} not found in the PATH: {provider} is needed ({url}). Install it and restart Krusty Code.",
+            tool,
+            provider,
+            url
         ));
     };
     let dir = dir(base, command);
     if recipe.bin(&dir).is_some() {
         std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("Impossibile creare {}: {e}", dir.display()))?;
+            .map_err(|e| tf!("Cannot create {path}: {e}", path = dir.display(), e))?;
     }
     tracing::info!("installazione di {command}: {}", recipe.command_line(&dir));
     let mut child = Command::new(&program);
@@ -254,16 +257,18 @@ pub fn install(
     }
     let output = child
         .output()
-        .map_err(|e| format!("Impossibile eseguire {}: {e}", program.display()))?;
+        .map_err(|e| tf!("Cannot run {program}: {e}", program = program.display(), e))?;
     if !output.status.success() {
         return Err(failure(tool, &output));
     }
     if let Some(bin) = recipe.bin(&dir)
         && find_installed(base, command).is_none()
     {
-        return Err(format!(
-            "{tool} è finito senza errori, ma {command} non c'è in {}",
-            bin.display()
+        return Err(tf!(
+            "{tool} ended without errors, but {command} is not in {path}",
+            tool,
+            command,
+            path = bin.display()
         ));
     }
     Ok(())
@@ -278,7 +283,7 @@ fn failure(tool: &str, output: &Output) -> String {
     // npm tells the whole story: the end is what matters.
     let tail = lines[lines.len().saturating_sub(12)..].join("\n");
     if tail.is_empty() {
-        format!("{tool} è finito con {}", output.status)
+        tf!("{tool} ended with {status}", tool, status = output.status)
     } else {
         tail
     }

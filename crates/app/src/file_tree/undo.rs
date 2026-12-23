@@ -68,7 +68,7 @@ impl Deleted {
         if std::fs::symlink_metadata(&self.path).is_ok() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("{} esiste già", self.path.display()),
+                tf!("{name} already exists", name = self.path.display()),
             ));
         }
         match &self.entry {

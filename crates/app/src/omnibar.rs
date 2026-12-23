@@ -58,11 +58,11 @@ impl Scope {
 
     fn name(self) -> &'static str {
         match self {
-            Self::All => "Tutto",
-            Self::Files => "File",
-            Self::Commands => "Comandi",
-            Self::Symbols => "Simboli",
-            Self::Line => "Riga",
+            Self::All => t!("All"),
+            Self::Files => t!("Files"),
+            Self::Commands => t!("Commands"),
+            Self::Symbols => t!("Symbols"),
+            Self::Line => t!("Line"),
         }
     }
 
@@ -78,11 +78,11 @@ impl Scope {
 
     fn placeholder(self) -> &'static str {
         match self {
-            Self::All => "Cerca file, comandi, simboli…",
-            Self::Files => "Cerca un file…",
-            Self::Commands => "Cerca un comando…",
-            Self::Symbols => "Cerca un simbolo…",
-            Self::Line => "Numero di riga, o riga:colonna",
+            Self::All => t!("Search files, commands, symbols…"),
+            Self::Files => t!("Search for a file…"),
+            Self::Commands => t!("Search for a command…"),
+            Self::Symbols => t!("Search for a symbol…"),
+            Self::Line => t!("Line number, or line:column"),
         }
     }
 }
@@ -286,9 +286,9 @@ impl Omnibar {
                     self.symbol_rows()
                 };
                 let groups = [
-                    ("File", self.file_rows(GROUP)),
-                    ("Simboli", symbols),
-                    ("Comandi", self.command_rows()),
+                    (t!("Files"), self.file_rows(GROUP)),
+                    (t!("Symbols"), symbols),
+                    (t!("Commands"), self.command_rows()),
                 ];
                 let mut all = Vec::new();
                 for (title, mut rows) in groups {
@@ -332,13 +332,13 @@ impl Omnibar {
         let rows = self.commands.iter().filter_map(|(cmd, keys)| {
             let info = crate::commands::info(*cmd);
             let (score, hits) = search
-                .find(info.label)
+                .find(info.label())
                 // The id matches: no chars to show in the label.
                 .or_else(|| Some((search.find(info.id)?.0 / 2, Vec::new())))?;
             let row = Row {
                 heading: None,
                 mark: Mark::Command,
-                title: info.label.to_owned(),
+                title: info.label().to_owned(),
                 hits,
                 detail: String::new(),
                 keys: keys.clone(),
@@ -364,7 +364,7 @@ impl Omnibar {
         let mut rows = Vec::new();
         for s in &self.symbols {
             if let Some((score, hits)) = search.find(&s.name) {
-                let detail = format!("{} · questo file", s.kind.name());
+                let detail = tf!("{text} · this file", text = s.kind.name());
                 let target = Target::Place(self.doc, s.at);
                 // A little ahead of the same name elsewhere.
                 rows.push((score + 1, row(&s.name, s.kind, detail, hits, target)));
@@ -392,7 +392,7 @@ impl Omnibar {
         Some(Row {
             heading: None,
             mark: Mark::None,
-            title: format!("Vai alla riga {line}"),
+            title: tf!("Go to line {line}", line),
             hits: Vec::new(),
             detail: format!("di {}", self.lines),
             keys: String::new(),
@@ -429,13 +429,13 @@ impl Omnibar {
         }
         let (title, detail, target) = match &fixed.typed {
             Typed::NewBranch => (
-                format!("Crea il branch «{name}»"),
-                "dal commit attuale",
+                tf!("Create branch “{name}”", name),
+                t!("from the current commit"),
                 Target::Branch(Some(editor_git::Switch::New(name.to_owned()))),
             ),
             Typed::Rename(from) if from != name => (
-                format!("Rinomina «{from}» in «{name}»"),
-                "sul remoto resta com'è",
+                tf!("Rename “{from}” to “{name}”", from, name),
+                t!("on the remote it stays as it is"),
                 Target::Git(Box::new(crate::git::Choice::RenameBranch {
                     from: from.clone(),
                     to: name.to_owned(),
@@ -506,13 +506,13 @@ impl Omnibar {
         }
         if self.rows.is_empty() {
             let words = match self.scope {
-                _ if is_list => "Nessun risultato".to_owned(),
-                Scope::Line => format!("Scrivi un numero da 1 a {}", self.lines),
-                Scope::Files if self.files.is_none() => "Nessuna cartella aperta".to_owned(),
+                _ if is_list => t!("No results").to_owned(),
+                Scope::Line => tf!("Type a number from 1 to {n}", n = self.lines),
+                Scope::Files if self.files.is_none() => t!("No folder open").to_owned(),
                 Scope::Files | Scope::All if self.files.as_ref().is_some_and(Files::scanning) => {
-                    "Lettura dei file…".to_owned()
+                    t!("Reading files…").to_owned()
                 }
-                _ => "Nessun risultato".to_owned(),
+                _ => t!("No results").to_owned(),
             };
             let words = ui::label(words).color(color(ui.muted));
             list = list.push(container(words).padding(3.0 * GRID));
@@ -532,19 +532,26 @@ impl Omnibar {
             "Ctrl"
         };
         let footer = row![
-            hint(vec![key(Icon::ArrowUp), key(Icon::ArrowDown)], "naviga"),
+            hint(
+                vec![key(Icon::ArrowUp), key(Icon::ArrowDown)],
+                t!("navigate")
+            ),
             hint(
                 vec![key(Icon::Enter)],
-                if self.is_branches() { "cambia" } else { "apri" }
+                if self.is_branches() {
+                    t!("switch")
+                } else {
+                    t!("open")
+                }
             ),
             (self.scope != Scope::Commands && !self.is_themes() && !self.is_branches()).then(
                 || hint(
                     vec![ui::kbd(primary, theme), key(Icon::Enter)],
-                    "apri a lato"
+                    t!("open to the side")
                 )
             ),
             space::horizontal(),
-            (!is_list).then(|| hint(vec![ui::kbd("Tab", theme)], "cambia ambito")),
+            (!is_list).then(|| hint(vec![ui::kbd("Tab", theme)], t!("change scope"))),
         ]
         .spacing(4.0 * GRID)
         .padding([0.0, 4.0 * GRID])
@@ -708,19 +715,22 @@ impl App {
     /// The themes, the current one selected.
     pub(crate) fn open_themes(&mut self) -> Task<Message> {
         let current = self.settings.config.theme.clone();
+        // The configuration may still have the old name of a theme.
+        let current = editor_config::theme::find(&self.settings.themes, &current)
+            .map_or(current, |t| t.name.clone());
         let names = self.theme_names();
         let selected = names.iter().position(|n| n.eq_ignore_ascii_case(&current));
         let items = names.into_iter().map(|name| Item {
             detail: if name.eq_ignore_ascii_case(&current) {
-                "attuale".to_owned()
+                t!("current").to_owned()
             } else {
                 String::new()
             },
-            title: name.clone(),
+            title: crate::theme::shown_name(&name).to_owned(),
             target: Target::Theme(name),
         });
         let fixed = Fixed {
-            placeholder: "Tema…".to_owned(),
+            placeholder: t!("Theme…").to_owned(),
             items: items.collect(),
             previous_theme: Some(current),
             typed: Typed::Nothing,
@@ -742,7 +752,7 @@ impl App {
     /// The branches; a name typed that is not there makes a new one.
     pub(crate) fn open_branch_list(&mut self, items: Vec<Item>) -> Task<Message> {
         let fixed = Fixed {
-            placeholder: "Branch… (un nome nuovo lo crea)".to_owned(),
+            placeholder: t!("Branch… (a new name creates it)").to_owned(),
             items,
             previous_theme: None,
             typed: Typed::NewBranch,
@@ -755,7 +765,7 @@ impl App {
     /// A new name for `branch`, starting from the one it has.
     pub(crate) fn open_branch_name(&mut self, branch: String) -> Task<Message> {
         let fixed = Fixed {
-            placeholder: format!("Nuovo nome per «{branch}»…"),
+            placeholder: tf!("New name for “{branch}”…", branch),
             items: Vec::new(),
             previous_theme: None,
             typed: Typed::Rename(branch.clone()),
@@ -1101,6 +1111,25 @@ mod tests {
             app.outline.of(app.ws.active_id()).len() == 2
         });
         (dir, ui)
+    }
+
+    #[test]
+    fn a_theme_with_its_old_name_is_the_current_one() {
+        use crate::ui_test::{TempDir, Ui};
+        let dir = TempDir::new("tema-vecchio");
+        let mut ui = Ui::new(editor_core::Workspace::new(&dir.0));
+        ui.app.settings.themes = editor_config::theme::builtin();
+        ui.app.settings.config.theme = "Chiaro".to_owned();
+        let _ = ui.app.open_themes();
+        let omnibar = ui.app.omnibar.as_ref().unwrap();
+        let fixed = omnibar.fixed.as_ref().unwrap();
+        let current: Vec<_> = fixed
+            .items
+            .iter()
+            .filter(|i| !i.detail.is_empty())
+            .collect();
+        assert_eq!(current.len(), 1);
+        assert!(matches!(&current[0].target, Target::Theme(name) if name == "Light"));
     }
 
     #[test]

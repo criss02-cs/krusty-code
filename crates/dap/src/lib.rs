@@ -8,6 +8,9 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+#[macro_use]
+extern crate editor_i18n;
+
 pub mod adapters;
 mod build;
 mod client;

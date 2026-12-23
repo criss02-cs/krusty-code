@@ -88,9 +88,9 @@ impl App {
                 let range = match versions {
                     Some((versions, enc)) => {
                         let version = file.version.or_else(|| basis.versions.get(&id).copied());
-                        versions
-                            .map_range(version, e.range, enc)
-                            .ok_or_else(|| format!("{} è cambiato", self.label(&file.path)))?
+                        versions.map_range(version, e.range, enc).ok_or_else(|| {
+                            tf!("{name} has changed", name = self.label(&file.path))
+                        })?
                     }
                     // Not on the server: its text is what the server read.
                     None => {
@@ -172,7 +172,7 @@ fn file_edits(edit: WorkspaceEdit) -> Result<Vec<FileEdits>, String> {
     let mut out: Vec<FileEdits> = Vec::new();
     let mut push = |uri: &Uri, version: Option<i32>, edits: Vec<TextEdit>| {
         let path =
-            uri::to_path(uri).ok_or_else(|| format!("URI non supportato: {}", uri.as_str()))?;
+            uri::to_path(uri).ok_or_else(|| tf!("Unsupported URI: {uri}", uri = uri.as_str()))?;
         match out.iter_mut().find(|f| f.path == path) {
             Some(file) => file.edits.extend(edits),
             None => out.push(FileEdits {
@@ -204,8 +204,7 @@ fn file_edits(edit: WorkspaceEdit) -> Result<Vec<FileEdits>, String> {
                         )?;
                     }
                     DocumentChangeOperation::Op(_) => {
-                        return Err("Il server vuole creare, rinominare o eliminare file: \
-                                    non è supportato."
+                        return Err(t!("The server wants to create, rename or delete files: this is not supported.")
                             .into());
                     }
                 }

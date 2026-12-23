@@ -26,7 +26,7 @@ impl ConfigError {
             line: None,
             column: None,
             snippet: None,
-            message: format!("impossibile leggere il file: {e}"),
+            message: tf!("cannot read the file: {e}", e),
         }
     }
 
@@ -58,9 +58,9 @@ impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.path.display())?;
         if let Some(line) = self.line {
-            write!(f, ", riga {line}")?;
+            f.write_str(&tf!(", line {line}", line))?;
             if let Some(column) = self.column {
-                write!(f, ", colonna {column}")?;
+                f.write_str(&tf!(", column {column}", column))?;
             }
         }
         write!(f, ": {}", self.message)?;
@@ -120,7 +120,7 @@ pub fn from_sources(sources: &[(PathBuf, String)]) -> Loaded {
                 line: None,
                 column: None,
                 snippet: None,
-                message: format!("configurazione unita non valida: {}", e.message()),
+                message: tf!("invalid merged configuration: {e}", e = e.message()),
             });
             Config::default()
         }

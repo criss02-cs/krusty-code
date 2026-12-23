@@ -32,7 +32,7 @@ pub fn stash(folder: &Path, message: &str, path: Option<&OsStr>) -> Result<(), S
     ok("git stash", run(folder, &args, path)?)?;
     // With nothing to put aside git is content too.
     if top(folder, path)? == before {
-        return Err("Non c'è niente da mettere da parte".to_owned());
+        return Err(t!("There is nothing to stash").to_owned());
     }
     Ok(())
 }
@@ -49,7 +49,7 @@ pub fn stashes(folder: &Path, path: Option<&OsStr>) -> Result<Vec<Stash>, String
     let args = [
         "stash",
         "list",
-        "--date=format:%d/%m/%Y %H:%M",
+        &format!("--date=format:{}", crate::log::date()),
         "--format=%H%x00%gs%x00%cd",
     ];
     let out = ok("git stash", run(folder, &args, path)?)?;
@@ -79,7 +79,7 @@ fn on(folder: &Path, stash: &Stash, what: &str, path: Option<&OsStr>) -> Result<
     let _turn = turn();
     let all = stashes(folder, path)?;
     let at = all.iter().position(|s| s.id == stash.id);
-    let at = at.ok_or("Queste modifiche non sono più tra quelle messe da parte")?;
+    let at = at.ok_or(t!("These changes are no longer among the stashed ones"))?;
     let name = format!("stash@{{{at}}}");
     ok(
         "git stash",
@@ -91,7 +91,7 @@ fn on(folder: &Path, stash: &Stash, what: &str, path: Option<&OsStr>) -> Result<
 /// The files changed, against the commit they were put aside on; the new
 /// ones that git did not know are in a commit of their own.
 pub fn stash_files(folder: &Path, stash: &Stash) -> Result<CommitFiles, String> {
-    let id = stash.commit().ok_or("Id non valido")?;
+    let id = stash.commit().ok_or(t!("Invalid id"))?;
     let mut files = CommitFiles::read(folder, id)?;
     if let Some(untracked) = third_parent(folder, id) {
         files

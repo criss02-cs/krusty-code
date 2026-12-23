@@ -17,134 +17,48 @@ use crate::theme::AppTheme;
 use crate::{App, Message, widget};
 
 /// Written when "Apri impostazioni" finds no file: every setting with its
-/// default, commented out.
-pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` davanti a una riga per cambiarla.
-# Il file `.krustycode/config.toml` nella radice di un progetto vince su questo.
+/// default, commented out. A language without its own has the English one.
+const EXAMPLES: [(&str, &str); 2] = [
+    ("en", include_str!("../assets/settings/en.toml")),
+    ("it", include_str!("../assets/settings/it.toml")),
+];
 
-# Tema: "Carapace", "Chiaro", "VS Code", "Visual Studio 2026" o il nome di un tema nella
-# cartella `themes` accanto a questo file (un .toml con [ui], [syntax], [diagnostics];
-# `inherits` per partire da un altro tema).
-# theme = "Carapace"
+pub(crate) fn example() -> &'static str {
+    let code = editor_i18n::current().code;
+    let found = EXAMPLES.iter().find(|(c, _)| *c == code);
+    found.unwrap_or(&EXAMPLES[0]).1
+}
 
-[editor]
-# font_family = "JetBrains Mono"
-# font_size = 13.5
-# line_height = 22
-# Il messaggio di una diagnostica anche alla fine della sua riga.
-# inline_diagnostics = true
-# Tipi e nomi dei parametri mostrati dal server in mezzo al codice.
-# inlay_hints = true
-# La lampadina accanto alla riga del cursore, se c'è una correzione o un refactoring.
-# lightbulb = true
-# Le altre occorrenze del simbolo sotto il cursore, evidenziate.
-# occurrences = true
-# Chi ha cambiato per ultimo la riga del cursore, nella barra di stato (git).
-# blame = true
-# I nomi colorati secondo quello che sono per il server (tipi, parametri...).
-# semantic_tokens = true
-# tab_size = 4
-# insert_spaces = true
-# Il rientro del testo vince su tab_size/insert_spaces (.editorconfig vince su tutto).
-# detect_indentation = true
-# Parentesi e virgolette a coppie.
-# auto_close_brackets = true
-# Le righe incollate prendono il rientro del punto in cui finiscono.
-# indent_on_paste = true
-# Formattazione al salvataggio (di default solo per Rust).
-# format_on_save = false
-# Al salvataggio, se il server lo sa fare: le correzioni sicure, e gli import in ordine
-# (senza quelli non usati).
-# fix_on_save = true
-# organize_imports_on_save = true
+/// The choice of the installer, next to the program (`krustycode.iss`).
+const INSTALLED: &str = "language.txt";
 
-# Per linguaggio (il nome come nella barra di stato, maiuscole ignorate;
-# C# si scrive anche csharp).
-# [languages.python]
-# tab_size = 4
-# format_on_save = true
-# fix_on_save = false
-# organize_imports_on_save = false
-# lsp = { command = "pylsp", args = [] }
-
-# Impostazioni dei server, per nome (quello nella barra di stato) e per sezione, con
-# gli stessi nomi di VS Code. Valgono subito; `init_options` dal prossimo avvio del server.
-# [lsp.rust-analyzer.settings.rust-analyzer]
-# check.command = "clippy"
-# [lsp.pyright.settings.python.analysis]
-# typeCheckingMode = "strict"
-# [lsp.typescript-language-server.settings.typescript.inlayHints]
-# includeInlayParameterNameHints = "all"
-# [lsp.typescript-language-server.init_options]
-# preferences.quotePreference = "single"
-
-# Cosa avviare con il debug (F5), per nome. Senza niente qui: i programmi di Cargo, i progetti
-# C# e il file Python attivo. `cargo` o `dotnet` compilano; altrimenti si avvia `program`,
-# dalla radice del progetto (`${file}`: il file attivo). `options` va all'adattatore com'è,
-# con i nomi del launch.json di VS Code.
-# [debug.server]
-# cargo = ["build", "--bin", "server"]
-# args = ["--porta", "8080"]
-# env = { RUST_LOG = "debug" }
-# [debug.sito]
-# dotnet = ["build", "src/Sito/Sito.csproj", "-f", "net8.0"]
-# [debug.script]
-# adapter = "debugpy"
-# program = "strumenti/script.py"
-# cwd = "strumenti"
-# options = { justMyCode = false }
-# [debug.collegati]
-# adapter = "codelldb"
-# attach = true
-# options = { pid = 1234 }
-# Un adattatore che l'editor non trova da solo (conosce codelldb, lldb-dap, debugpy
-# e netcoredbg).
-# [dap.go]
-# command = "dlv"
-# args = ["dap"]
-
-[files]
-# File ignorati da .gitignore nell'albero: "dim" (in grigio) o "hide".
-# ignored = "dim"
-# Alcuni file sotto un altro: package-lock.json sotto package.json,
-# appsettings.Development.json sotto appsettings.json, i file di un componente
-# Angular sotto il suo .ts e quelli di Blazor sotto il .razor.
-# nest = true
-
-[git]
-# Ogni quanti minuti controllare da solo il remoto (fetch); 0: solo quando lo si chiede.
-# fetch_every = 0
-
-[updates]
-# Le versioni nuove di Krusty Code: "auto" le scarica e le installa al prossimo avvio (dove
-# non si può lo dice soltanto), "notify" lo dice soltanto, "off" non controlla. Vale solo nel
-# file globale.
-# mode = "auto"
-
-[terminal]
-# La shell e i suoi argomenti. Di default PowerShell su Windows ("cmd" per il prompt
-# dei comandi), altrove quella di sistema.
-# shell = "/bin/zsh"
-# args = ["-l"]
-# Righe conservate sopra lo schermo.
-# scrollback = 10000
-# Comandi le cui scorciatoie valgono anche nel terminale: le altre vanno alla shell.
-# app_keys = ["terminal.toggle", "omnibar.open", "file.quick_open", "palette.open", "settings.open"]
-# Chiede prima di chiudere un terminale con un programma in esecuzione.
-# confirm_close = true
-
-[log]
-# Quanto si scrive nel log ("Apri log" nella palette): "off", "error", "warn",
-# "info", "debug" o "trace".
-# level = "info"
-# Nel log LSP anche tutti i messaggi scambiati con i server (con il testo dei file).
-# lsp_messages = false
-
-# Scorciatoie: per ogni id di comando una combinazione, un elenco, o "" per toglierla.
-# Gli id sono nella palette dei comandi (Ctrl+Shift+P).
-[keys]
-# "file.save" = "ctrl+s"
-# "palette.open" = ["ctrl+shift+p", "f1"]
-"#;
+/// The language of the interface: that of the global configuration, of the
+/// installer, of the system. The error is an unknown one in the configuration.
+pub(crate) fn choose_language() -> Result<(), String> {
+    // The tests read the texts, and run together.
+    if cfg!(test) {
+        return Ok(());
+    }
+    let wanted = editor_config::load_for(None).config.language;
+    let installed = std::env::current_exe()
+        .ok()
+        .and_then(|exe| std::fs::read_to_string(exe.with_file_name(INSTALLED)).ok())
+        .unwrap_or_default();
+    let known = editor_i18n::set(&wanted);
+    if !known {
+        editor_i18n::set(editor_i18n::choose(&[&installed]));
+    }
+    if known || wanted == editor_config::AUTO_LANGUAGE {
+        return Ok(());
+    }
+    let names: Vec<&str> = editor_i18n::LANGUAGES.iter().map(|l| l.code).collect();
+    let names = names.join(", ");
+    Err(tf!(
+        "unknown language \"{wanted}\"; available: auto, {names}",
+        wanted,
+        names
+    ))
+}
 
 /// What the app keeps of the configuration.
 #[derive(Debug, Default)]
@@ -253,7 +167,9 @@ pub fn describe(errors: &[ConfigError]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    text.push_str("\n\nI file con errori sono ignorati: valgono gli altri e i valori di default.");
+    text.push_str(t!(
+        "\n\nFiles with errors are ignored: the others and the default values apply."
+    ));
     text
 }
 
@@ -264,13 +180,15 @@ impl App {
         match editor_config::migrate(self.ws.root()) {
             Ok(moved) if !moved.is_empty() => {
                 let list: Vec<_> = moved.iter().map(|p| p.display().to_string()).collect();
-                self.notice = Some(format!("Configurazione spostata in {}", list.join(", ")));
+                self.notice = Some(tf!("Configuration moved to {path}", path = list.join(", ")));
                 // The tree may have been read before the move.
                 self.sidebar.tree.refresh_all();
             }
             Ok(_) => {}
-            Err(e) => self.notice = Some(format!("Configurazione non spostata: {e}")),
+            Err(e) => self.notice = Some(tf!("Configuration not moved: {e}", e)),
         }
+        // Before the errors of the configuration are written.
+        let language = choose_language();
         let loaded = editor_config::load_for(self.ws.root());
         let mut errors = self.settings.set(loaded);
         self.updates.mode = editor_config::load_for(None).config.updates.mode;
@@ -282,9 +200,9 @@ impl App {
             manager.set_registry(servers);
             let at_start = manager.set_settings(server_settings);
             if !at_start.is_empty() {
-                self.notice = Some(format!(
-                    "init_options: dal prossimo avvio di {}",
-                    at_start.join(", ")
+                self.notice = Some(tf!(
+                    "init_options: from the next start of {names}",
+                    names = at_start.join(", ")
                 ));
             }
         }
@@ -302,11 +220,14 @@ impl App {
             view.refresh(self.ws.root());
         }
         key_errors.extend(self.terminals.set_app_keys(&self.settings.config.terminal));
-        key_errors.extend(
-            unknown
-                .iter()
-                .map(|name| format!("[lsp]: server \"{name}\" sconosciuto; disponibili: {names}")),
-        );
+        key_errors.extend(unknown.iter().map(|name| {
+            tf!(
+                "[lsp]: unknown server \"{name}\"; available: {names}",
+                name,
+                names
+            )
+        }));
+        key_errors.extend(language.err());
         errors.extend(key_errors.into_iter().map(|message| ConfigError {
             path: PathBuf::new(),
             line: None,
@@ -321,16 +242,17 @@ impl App {
                 line: None,
                 column: None,
                 snippet: None,
-                message: format!(
-                    "tema \"{name}\" sconosciuto; disponibili: {}",
-                    self.theme_names().join(", ")
+                message: tf!(
+                    "unknown theme \"{name}\"; available: {names}",
+                    name,
+                    names = self.theme_names().join(", ")
                 ),
             });
             self.apply_theme(editor_config::DEFAULT_THEME);
         }
         if !errors.is_empty() {
             self.show_modal(Modal::Error {
-                title: "Errori nella configurazione".to_owned(),
+                title: t!("Errors in the configuration").to_owned(),
                 details: describe(&errors),
             });
         }
@@ -359,7 +281,7 @@ impl App {
         }
         if let Err(e) = result {
             self.show_modal(Modal::Error {
-                title: "Impossibile salvare il tema".to_owned(),
+                title: t!("Cannot save the theme").to_owned(),
                 details: format!("{}\n{e}", path.display()),
             });
         }
@@ -413,8 +335,8 @@ impl App {
         };
         let Some(path) = path else {
             self.show_modal(Modal::Error {
-                title: "Impostazioni non disponibili".to_owned(),
-                details: "Cartella home non trovata.".to_owned(),
+                title: t!("Settings not available").to_owned(),
+                details: t!("Home folder not found.").to_owned(),
             });
             return Task::none();
         };
@@ -422,10 +344,10 @@ impl App {
             let created = path
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&path, EXAMPLE));
+                .and_then(|()| std::fs::write(&path, example()));
             if let Err(e) = created {
                 self.show_modal(Modal::Error {
-                    title: "Impossibile creare il file delle impostazioni".to_owned(),
+                    title: t!("Cannot create the settings file").to_owned(),
                     details: format!("{}\n{e}", path.display()),
                 });
                 return Task::none();
@@ -441,7 +363,7 @@ impl App {
 fn write_theme(path: &std::path::Path, name: &str) -> Result<(), String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => EXAMPLE.to_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => example().to_owned(),
         Err(e) => return Err(e.to_string()),
     };
     let text = set_theme(&text, name).map_err(|e| e.to_string())?;
@@ -468,22 +390,24 @@ mod tests {
 
     #[test]
     fn the_example_is_valid_and_all_defaults() {
-        let loaded = editor_config::from_sources(&[(PathBuf::from("x"), EXAMPLE.to_owned())]);
-        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
-        assert_eq!(loaded.config, Config::default());
-        // Uncommented, every line is still valid.
-        let uncommented: String = EXAMPLE
-            .lines()
-            .map(|l| {
-                l.strip_prefix("# ")
-                    .filter(|r| r.contains('=') || r.starts_with('['))
-                    .unwrap_or(l)
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let loaded = editor_config::from_sources(&[(PathBuf::from("x"), uncommented)]);
-        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
-        assert!(loaded.config.format_on_save("Python"));
+        for (_, example) in EXAMPLES {
+            let loaded = editor_config::from_sources(&[(PathBuf::from("x"), example.to_owned())]);
+            assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+            assert_eq!(loaded.config, Config::default());
+            // Uncommented, every line is still valid.
+            let uncommented: String = example
+                .lines()
+                .map(|l| {
+                    l.strip_prefix("# ")
+                        .filter(|r| r.contains('=') || r.starts_with('['))
+                        .unwrap_or(l)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let loaded = editor_config::from_sources(&[(PathBuf::from("x"), uncommented)]);
+            assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+            assert!(loaded.config.format_on_save("Python"));
+        }
     }
 
     #[test]
@@ -492,7 +416,7 @@ mod tests {
         let path = dir.0.join("nuova/config.toml");
         write_theme(&path, "Chiaro").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text, set_theme(EXAMPLE, "Chiaro").unwrap());
+        assert_eq!(text, set_theme(example(), "Chiaro").unwrap());
         // Latin-1, and broken TOML.
         for bytes in [&b"# perch\xe9\nfont_size = 15\n"[..], b"[editor\n"] {
             std::fs::write(&path, bytes).unwrap();
@@ -503,7 +427,7 @@ mod tests {
 
     #[test]
     fn the_theme_is_written_keeping_the_rest() {
-        let text = set_theme(EXAMPLE, "Chiaro").unwrap();
+        let text = set_theme(example(), "Chiaro").unwrap();
         assert!(text.contains("# font_size = 13.5"));
         let loaded = editor_config::from_sources(&[(PathBuf::from("x"), text.clone())]);
         assert_eq!(loaded.config.theme, "Chiaro");

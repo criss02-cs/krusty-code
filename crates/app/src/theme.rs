@@ -178,6 +178,15 @@ fn resolve(theme: &BTreeMap<String, SyntaxStyle>, name: &str) -> Option<(ct::Col
     }
 }
 
+/// The name of a theme for the user; in the configuration it is always the same.
+pub fn shown_name(name: &str) -> &str {
+    if name.eq_ignore_ascii_case("Light") || name.eq_ignore_ascii_case("Chiaro") {
+        t!("Light##theme")
+    } else {
+        name
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -555,8 +555,8 @@ impl Sidebar {
     pub fn no_folder<'a>(theme: &AppTheme) -> Element<'a, Message> {
         let open = crate::menu::Msg::Pick(crate::commands::Cmd::FolderOpen);
         column![
-            ui::label("Nessuna cartella aperta").color(color(theme.ui.muted)),
-            ui::action("Apri cartella", Kind::Primary, theme).on_press(Message::Menu(open)),
+            ui::label(t!("No folder open")).color(color(theme.ui.muted)),
+            ui::action(t!("Open Folder"), Kind::Primary, theme).on_press(Message::Menu(open)),
         ]
         .spacing(3.0 * GRID)
         .padding(4.0 * GRID)
@@ -587,8 +587,8 @@ impl Sidebar {
         };
         let views = ui::segmented(
             [
-                segment("File", Mode::Files, 0),
-                segment("Cerca", Mode::Search, 0),
+                segment(t!("Files"), Mode::Files, 0),
+                segment(t!("Find"), Mode::Search, 0),
                 segment("Git", Mode::Git, changes),
             ],
             theme,
@@ -635,24 +635,24 @@ impl Sidebar {
         let mut items = Column::new();
         if markdown {
             items = items
-                .push(entry("Apri l'anteprima", MenuAction::OpenPreview))
+                .push(entry(t!("Open Preview"), MenuAction::OpenPreview))
                 .push(separator());
         }
         items = items
-            .push(entry("Nuovo file", MenuAction::NewFile))
-            .push(entry("Nuova cartella", MenuAction::NewFolder));
+            .push(entry(t!("New File"), MenuAction::NewFile))
+            .push(entry(t!("New Folder"), MenuAction::NewFolder));
         if !is_root {
             let one = self.chosen().len() < 2;
             items = items
                 .push(separator())
-                .push(one.then(|| entry("Rinomina", MenuAction::Rename)))
-                .push(entry("Elimina", MenuAction::Delete));
+                .push(one.then(|| entry(t!("Rename"), MenuAction::Rename)))
+                .push(entry(t!("Delete"), MenuAction::Delete));
         }
         items = items
             .push(separator())
-            .push(entry("Copia percorso", MenuAction::CopyPath))
+            .push(entry(t!("Copy Path"), MenuAction::CopyPath))
             .push(entry(
-                "Copia percorso relativo",
+                t!("Copy Relative Path"),
                 MenuAction::CopyRelativePath,
             ));
         let card = ui::popover(items.padding(GRID), theme).width(230);
@@ -683,7 +683,7 @@ fn is_free(from: &Path, to: &Path) -> std::io::Result<()> {
     if to.exists() && !is_same_entry(from, to) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
-            format!("{} esiste già", to.display()),
+            tf!("{name} already exists", name = to.display()),
         ));
     }
     Ok(())
@@ -699,7 +699,10 @@ fn can_move(moves: &[(PathBuf, PathBuf)]) -> std::io::Result<()> {
         if moves[..i].iter().any(|(_, other)| other == to) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
-                format!("Più elementi diventerebbero {}", to.display()),
+                tf!(
+                    "More than one item would become {name}",
+                    name = to.display()
+                ),
             ));
         }
     }
@@ -724,7 +727,7 @@ fn file_name(path: &Path) -> String {
 fn names(paths: &[PathBuf]) -> String {
     match paths {
         [path] => format!("«{}»", file_name(path)),
-        _ => format!("{} elementi", paths.len()),
+        _ => tf!("{n} items", n = paths.len()),
     }
 }
 
@@ -886,7 +889,7 @@ impl App {
                 let paths = sidebar.chosen_with(path);
                 let name = match paths.as_slice() {
                     [path] => file_name(path),
-                    paths => format!("{} elementi", paths.len()),
+                    paths => tf!("{n} items", n = paths.len()),
                 };
                 self.show_modal(Modal::ConfirmDelete { paths, name });
                 Task::none()
@@ -908,7 +911,7 @@ impl App {
                 if let Some(clipboard) = &mut self.clipboard
                     && let Err(e) = clipboard.set_text(text)
                 {
-                    self.notice = Some(format!("Appunti non disponibili: {e}"));
+                    self.notice = Some(tf!("Clipboard not available: {e}", e));
                 }
                 Task::none()
             }
@@ -950,7 +953,7 @@ impl App {
         };
         result.unwrap_or_else(|e| {
             self.show_modal(Modal::Error {
-                title: "Operazione non riuscita".to_owned(),
+                title: t!("Operation failed").to_owned(),
                 details: e.to_string(),
             });
             Task::none()
@@ -1012,7 +1015,7 @@ impl App {
         for path in paths {
             if let Err(e) = undo::to_trash(path) {
                 self.show_modal(Modal::Error {
-                    title: "Impossibile spostare nel cestino".to_owned(),
+                    title: t!("Cannot move to the trash").to_owned(),
                     details: format!("{}\n{e}", path.display()),
                 });
                 break;
@@ -1037,9 +1040,13 @@ impl App {
             Some(mut copies) => {
                 copies.retain(|c| gone.contains(&c.path));
                 self.sidebar.trash.push(undo::Step::Deleted(copies));
-                format!("{what} nel cestino{}", self.undo_hint())
+                tf!(
+                    "{what} moved to the trash{hint}",
+                    what,
+                    hint = self.undo_hint()
+                )
             }
-            None => format!("{what} nel cestino"),
+            None => tf!("{what} moved to the trash", what),
         });
         self.sidebar.scroll_to_selected()
     }
@@ -1048,7 +1055,7 @@ impl App {
     fn undo_hint(&self) -> String {
         self.keymap
             .shortcut(crate::commands::Cmd::Undo)
-            .map_or_else(String::new, |k| format!(" ({k} nell'albero per annullare)"))
+            .map_or_else(String::new, |k| tf!(" ({k} in the tree to undo)", k))
     }
 
     /// Ctrl+Z in the tree: the last deletion comes back, what was moved or
@@ -1066,7 +1073,7 @@ impl App {
         for deleted in deleted {
             if let Err(e) = deleted.restore() {
                 self.show_modal(Modal::Error {
-                    title: "Impossibile ripristinare".to_owned(),
+                    title: t!("Cannot restore").to_owned(),
                     details: e.to_string(),
                 });
                 break;
@@ -1077,9 +1084,9 @@ impl App {
         if !restored.is_empty() {
             let what = names(&restored);
             self.notice = Some(if restored.len() == 1 {
-                format!("{what} ripristinato")
+                tf!("{what} restored", what)
             } else {
-                format!("{what} ripristinati")
+                tf!("{what} restored##many", what)
             });
             self.sidebar.mark(restored);
         }
@@ -1100,7 +1107,7 @@ impl App {
         if asked.is_empty() {
             return self.finish_move(moving, Vec::new());
         }
-        self.notice = Some("Aggiornamento degli import…".to_owned());
+        self.notice = Some(t!("Updating imports…").to_owned());
         let asked: Vec<_> = asked
             .into_iter()
             .map(|(encoding, answer)| (self.edit_basis(encoding), answer))
@@ -1132,7 +1139,7 @@ impl App {
                     Err(e) => problem = Some(e),
                 },
                 Some(None) => {}
-                None => problem = Some("il server non ha risposto".to_owned()),
+                None => problem = Some(t!("the server did not answer").to_owned()),
             }
         }
         let mut done = Vec::new();
@@ -1156,15 +1163,25 @@ impl App {
             self.undo_hint()
         };
         let verb = match (renamed, to.len()) {
-            (true, 1) => "rinominato",
-            (true, _) => "rinominati",
-            (false, 1) => "spostato",
-            (false, _) => "spostati",
+            (true, 1) => t!("renamed"),
+            (true, _) => t!("renamed##many"),
+            (false, 1) => t!("moved"),
+            (false, _) => t!("moved##many"),
         };
         self.notice = Some(match (problem, changed) {
-            (Some(e), _) => format!("{what} {verb}, ma gli import non sono aggiornati: {e}"),
+            (Some(e), _) => tf!(
+                "{what} {verb}, but imports were not updated: {e}",
+                what,
+                verb,
+                e
+            ),
             (None, 0) => format!("{what} {verb}{hint}"),
-            (None, n) => format!("{what} {verb}; import aggiornati in {n} file, da salvare"),
+            (None, n) => tf!(
+                "{what} {verb}; imports updated in {n} files, to be saved",
+                what,
+                verb,
+                n
+            ),
         });
         self.sidebar.mark(to);
         self.sidebar.scroll_to_selected()
@@ -1172,7 +1189,7 @@ impl App {
 
     fn move_failed(&mut self, e: &std::io::Error) {
         self.show_modal(Modal::Error {
-            title: "Operazione non riuscita".to_owned(),
+            title: t!("Operation failed").to_owned(),
             details: e.to_string(),
         });
     }
@@ -1230,7 +1247,7 @@ impl App {
         self.git.compare = None;
         if let Err(e) = self.ws.open(path) {
             self.show_modal(Modal::Error {
-                title: "Impossibile aprire il file".to_owned(),
+                title: t!("Cannot open the file").to_owned(),
                 details: format!("{}\n{e}", path.display()),
             });
         }

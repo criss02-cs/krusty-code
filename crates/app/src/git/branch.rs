@@ -38,12 +38,12 @@ impl App {
         let branches = match result.map(|r| *r) {
             Some(Ok(Some(branches))) => branches,
             Some(Ok(None)) => {
-                self.notice = Some("La cartella non è in un repository git".to_owned());
+                self.notice = Some(t!("The folder is not in a git repository").to_owned());
                 return Task::none();
             }
             Some(Err(e)) => {
                 self.show_modal(Modal::Error {
-                    title: "Impossibile leggere i branch".to_owned(),
+                    title: t!("Cannot read the branches").to_owned(),
                     details: e,
                 });
                 return Task::none();
@@ -59,7 +59,7 @@ impl App {
         if let Some(name) = &current {
             items.push(Item {
                 title: name.clone(),
-                detail: "attuale".to_owned(),
+                detail: t!("current").to_owned(),
                 target: Target::Branch(None),
             });
         }
@@ -75,7 +75,7 @@ impl App {
         for name in branches.remote {
             items.push(Item {
                 title: name.clone(),
-                detail: "remoto".to_owned(),
+                detail: t!("remote").to_owned(),
                 target: Target::Branch(Some(Switch::Track(name))),
             });
         }
@@ -87,7 +87,7 @@ impl App {
         let mut local = branches.local;
         local.retain(|name| Some(name) != branches.current.as_ref());
         if local.is_empty() {
-            self.notice = Some("Non ci sono altri branch locali da eliminare".to_owned());
+            self.notice = Some(t!("There are no other local branches to delete").to_owned());
             return Task::none();
         }
         let items = local.into_iter().map(|name| Item {
@@ -95,14 +95,14 @@ impl App {
             detail: String::new(),
             target: Target::Git(Box::new(Choice::DeleteBranch(name))),
         });
-        self.open_locations("Branch locale da eliminare…".to_owned(), items.collect())
+        self.open_locations(t!("Local branch to delete…").to_owned(), items.collect())
     }
 
     /// The name of the branch in use, to be changed.
     pub(crate) fn start_branch_rename(&mut self) -> Task<Message> {
         let head = self.git.snapshot.as_ref().and_then(|s| s.head.as_ref());
         let Some(Head::Branch(name)) = head else {
-            self.notice = Some("Nessun branch in uso da rinominare".to_owned());
+            self.notice = Some(t!("No current branch to rename").to_owned());
             return Task::none();
         };
         let name = name.clone();
@@ -114,7 +114,7 @@ impl App {
             Op::Branch,
             move |root, path| {
                 editor_git::rename_branch(root, &from, &to, path)?;
-                Ok(format!("Branch «{from}» rinominato in «{to}»"))
+                Ok(tf!("Branch “{from}” renamed to “{to}”", from, to))
             },
             |result| Msg::Done(Op::Branch, result),
         )
@@ -127,7 +127,7 @@ impl App {
             Op::Branch,
             move |root, path| {
                 let id = editor_git::delete_branch(root, &name, force, path)?;
-                Ok(format!("Branch «{name}» eliminato (era a {id})"))
+                Ok(tf!("Branch “{name}” deleted (it was at {id})", name, id))
             },
             move |result| Msg::BranchDeleted(branch.clone(), force, result),
         )
@@ -182,7 +182,7 @@ impl App {
                     Switch::Track(name) => name.split_once('/').map_or(name.as_str(), |(_, b)| b),
                 };
                 if aside {
-                    editor_git::stash(root, &format!("Prima del cambio su {name}"), path)?;
+                    editor_git::stash(root, &tf!("Before switching to {name}", name), path)?;
                 }
                 if let Err(e) = editor_git::switch(root, &to, path) {
                     if aside && let Some(last) = editor_git::stashes(root, path)?.first() {
@@ -191,7 +191,7 @@ impl App {
                     return Err(e);
                 }
                 Ok(if aside {
-                    format!("Branch: {name} (le modifiche sono da parte)")
+                    tf!("Branch: {name} (your changes are stashed)", name)
                 } else {
                     format!("Branch: {name}")
                 })

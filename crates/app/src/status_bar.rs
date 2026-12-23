@@ -77,9 +77,9 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
         ];
         let content = content.spacing(1.5 * GRID).align_y(Alignment::Center);
         let (message, explain) = match (server.install, server.restart) {
-            (Some(id), _) => (Msg::Install(id), "Installa il server"),
-            (None, Some(id)) => (Msg::Restart(id), "Riavvia il server"),
-            (None, None) => (Msg::Run(Cmd::OpenLspLog), "Apri il log del server"),
+            (Some(id), _) => (Msg::Install(id), t!("Install the server")),
+            (None, Some(id)) => (Msg::Restart(id), t!("Restart the server")),
+            (None, None) => (Msg::Run(Cmd::OpenLspLog), t!("Open the server log")),
         };
         let pill = ui::pill(content, PillTone::Normal, Some(message), theme);
         left = left.push(tip(pill, explain));
@@ -100,7 +100,7 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
     .spacing(2.0 * GRID);
     let show = Msg::Run(Cmd::Problems);
     let pill = ui::pill(content, PillTone::Normal, Some(show), theme);
-    left = left.push(tip(pill, "Mostra i problemi"));
+    left = left.push(tip(pill, t!("Show problems")));
     if let Some(message) = info.message {
         let muted = color(theme.ui.muted);
         let content = row![
@@ -124,12 +124,16 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
         left = left.push(ui::tip(pill, whole, tooltip::Position::Top, theme));
     }
 
-    let place = format!("Riga {}, Col {}", info.line, info.column);
+    let place = tf!(
+        "Ln {line}, Col {column}",
+        line = info.line,
+        column = info.column
+    );
     let place = ui::pill(ui::small(place), PillTone::Normal, None, theme);
     let indent = match info.indent {
-        Indent::Tabs => "Tabulazioni".to_owned(),
-        Indent::Spaces(1) => "1 spazio".to_owned(),
-        Indent::Spaces(n) => format!("{n} spazi"),
+        Indent::Tabs => t!("Tabs").to_owned(),
+        Indent::Spaces(1) => t!("1 space").to_owned(),
+        Indent::Spaces(n) => tf!("{n} spaces", n),
     };
     let ending = match info.line_ending {
         LineEnding::Lf => "LF",
@@ -138,7 +142,7 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
     let language = info.language.map(|language| {
         let pill = ui::pill(ui::small(language), PillTone::Accent, None, theme);
         if info.huge {
-            tip(pill, "File enorme: senza colori né server")
+            tip(pill, t!("Huge file: no colors or servers"))
         } else {
             pill
         }
@@ -147,7 +151,7 @@ pub fn view<'a>(info: Info<'a>, theme: &AppTheme) -> Element<'a, Msg> {
         row![]
     } else {
         row![
-            tip(place, "Vai alla riga"),
+            tip(place, t!("Go to line")),
             words(indent),
             words(format!("{} · {ending}", info.encoding.label())),
             language,

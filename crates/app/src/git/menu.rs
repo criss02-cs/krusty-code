@@ -53,17 +53,17 @@ pub enum Action {
 impl Action {
     fn label(self) -> &'static str {
         match self {
-            Self::OpenChanges => "Apri le modifiche",
-            Self::OpenFile => "Apri il file",
-            Self::OpenHead => "Apri il file (HEAD)",
-            Self::Discard => "Scarta le modifiche",
-            Self::Stage => "Metti in staging",
-            Self::Unstage => "Togli dallo staging",
-            Self::Ignore => "Aggiungi a .gitignore",
-            Self::RevealInSystem if cfg!(target_os = "macos") => "Mostra nel Finder",
-            Self::RevealInSystem if cfg!(windows) => "Mostra in Esplora file",
-            Self::RevealInSystem => "Apri la cartella",
-            Self::RevealInTree => "Mostra nell'albero",
+            Self::OpenChanges => t!("Open Changes"),
+            Self::OpenFile => t!("Open File"),
+            Self::OpenHead => t!("Open File (HEAD)"),
+            Self::Discard => t!("Discard Changes"),
+            Self::Stage => t!("Stage"),
+            Self::Unstage => t!("Unstage"),
+            Self::Ignore => t!("Add to .gitignore"),
+            Self::RevealInSystem if cfg!(target_os = "macos") => t!("Reveal in Finder"),
+            Self::RevealInSystem if cfg!(windows) => t!("Show in File Explorer"),
+            Self::RevealInSystem => t!("Open Containing Folder"),
+            Self::RevealInTree => t!("Show in the Tree"),
         }
     }
 
@@ -164,7 +164,7 @@ impl App {
             }
             Action::RevealInSystem => {
                 if let Err(e) = reveal(&path) {
-                    self.notice = Some(format!("Impossibile mostrare il file: {e}"));
+                    self.notice = Some(tf!("Cannot show the file: {e}", e));
                 }
                 Task::none()
             }
@@ -178,7 +178,7 @@ impl App {
     /// The text of the last commit, in a tab of its own.
     pub(super) fn head_read(&mut self, read: Option<(PathBuf, String)>) {
         let Some((path, text)) = read else {
-            self.notice = Some("Il file non è nell'ultimo commit, o non è un testo".to_owned());
+            self.notice = Some(t!("The file is not in the last commit, or is not text").to_owned());
             return;
         };
         let doc = Document::from_buffer(Buffer::version(&text, path, "HEAD"));
@@ -260,7 +260,7 @@ impl App {
     pub(super) fn stage_changes(&mut self, pick: impl Fn(&Hunk) -> Option<Hunk>) -> Task<Message> {
         // The index takes the bytes of the file, and these are of the text.
         if self.doc().buffer().encoding() != Encoding::Utf8 {
-            self.notice = Some("Il file non è in UTF-8: va messo in staging intero".into());
+            self.notice = Some(t!("The file is not UTF-8: it can only be staged whole").into());
             return Task::none();
         }
         let Some((path, base, text, hunks)) = self
@@ -269,12 +269,13 @@ impl App {
             .filter(|d| d.revision == self.doc().revision())
             .and_then(|d| Some((d.path.clone(), d.base.clone()?, d.text.clone(), &d.hunks)))
         else {
-            self.notice = Some("git non conosce ancora il file: va messo in staging intero".into());
+            self.notice =
+                Some(t!("git does not know the file yet: it can only be staged whole").into());
             return Task::none();
         };
         let hunks: Vec<Hunk> = hunks.iter().filter_map(pick).collect();
         if hunks.is_empty() {
-            self.notice = Some("Nessuna modifica da mettere in staging su queste righe".into());
+            self.notice = Some(t!("No changes to stage on these lines").into());
             return Task::none();
         }
         let file = path.clone();
@@ -297,15 +298,17 @@ impl App {
             Some(Ok(false)) if op == FileOp::Discard => return self.delete_files(&[path]),
             // The list says the rest.
             Some(Ok(_)) => match op {
-                FileOp::Discard => self.notice = Some(format!("«{name}» come nell'ultimo commit")),
-                FileOp::StageLines => self.notice = Some(format!("«{name}»: righe in staging")),
+                FileOp::Discard => {
+                    self.notice = Some(tf!("“{name}” is back to the last commit", name))
+                }
+                FileOp::StageLines => self.notice = Some(tf!("“{name}”: lines staged", name)),
                 FileOp::Stage | FileOp::Unstage => {}
             },
             Some(Err(details)) => {
                 let title = match op {
-                    FileOp::Discard => "Modifiche non scartate",
-                    FileOp::Unstage => "Non tolto dallo staging",
-                    FileOp::Stage | FileOp::StageLines => "Staging non riuscito",
+                    FileOp::Discard => t!("Changes not discarded"),
+                    FileOp::Unstage => t!("Not unstaged"),
+                    FileOp::Stage | FileOp::StageLines => t!("Staging failed"),
                 };
                 self.show_modal(Modal::Error {
                     title: title.to_owned(),
@@ -327,10 +330,10 @@ impl App {
         match append_line(&root.join(".gitignore"), &line) {
             Ok(()) => {
                 self.git.commits_changed();
-                self.notice = Some(format!("{line} aggiunto a .gitignore"));
+                self.notice = Some(tf!("{line} added to .gitignore", line));
             }
             Err(e) => self.show_modal(Modal::Error {
-                title: "Impossibile scrivere .gitignore".to_owned(),
+                title: t!("Cannot write .gitignore").to_owned(),
                 details: e.to_string(),
             }),
         }

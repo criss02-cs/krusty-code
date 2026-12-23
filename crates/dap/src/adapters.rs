@@ -81,9 +81,7 @@ pub fn native(places: &Places) -> Result<Adapter, String> {
     find("codelldb", places)
         .or_else(|_| find("lldb-dap", places))
         .map_err(|_| {
-            "Per il debug di Rust, C e C++ serve CodeLLDB: installa l'estensione CodeLLDB di \
-             VS Code (l'editor la trova da solo) o metti `codelldb` nel PATH. Va bene anche \
-             `lldb-dap` di LLVM."
+            t!("Debugging Rust, C and C++ needs CodeLLDB: install the CodeLLDB extension of VS Code (the editor finds it on its own) or put `codelldb` in the PATH. LLVM's `lldb-dap` works too.")
                 .to_owned()
         })
 }
@@ -100,20 +98,17 @@ pub fn find(name: &str, places: &Places) -> Result<Adapter, String> {
         Kind::Other => on_path(name),
     };
     let missing = match kind {
-        Kind::Debugpy => "Python non è nel PATH".to_owned(),
+        Kind::Debugpy => t!("Python is not in the PATH").to_owned(),
         Kind::NetCoreDbg if cfg!(windows) => {
-            "Per il debug di C# serve netcoredbg. Nel terminale:\n\n\
-             winget install Samsung.NetCoreDbg"
+            t!("Debugging C# needs netcoredbg. In the terminal:\n\nwinget install Samsung.NetCoreDbg")
                 .to_owned()
         }
-        Kind::NetCoreDbg => "Per il debug di C# serve netcoredbg: scaricalo da \
-                             github.com/Samsung/netcoredbg/releases e mettilo nel PATH, o \
-                             indicalo in [dap.netcoredbg] command."
+        Kind::NetCoreDbg => t!("Debugging C# needs netcoredbg: download it from github.com/Samsung/netcoredbg/releases and put it in the PATH, or set it in [dap.netcoredbg] command.")
             .to_owned(),
         Kind::Other => {
-            format!("L'adattatore \"{name}\" non è nel PATH: indicalo in [dap.{name}] command")
+            tf!("The adapter \"{name}\" is not in the PATH: set it in [dap.{name}] command", name)
         }
-        _ => format!("{name} non trovato"),
+        _ => tf!("{name} not found", name),
     };
     Ok(Adapter {
         kind,

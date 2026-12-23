@@ -119,7 +119,7 @@ fn is_binary(b: u8) -> bool {
 fn not_text() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "non è un file di testo, o la sua codifica non è riconosciuta",
+        t!("not a text file, or its encoding is not recognized"),
     )
 }
 

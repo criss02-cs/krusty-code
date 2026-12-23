@@ -140,16 +140,16 @@ impl Running {
 
     fn state_text(&self) -> String {
         let reason = match self.state {
-            State::Building => return "compilazione…".to_owned(),
-            State::Starting => return "avvio…".to_owned(),
-            State::Running => return "in esecuzione".to_owned(),
+            State::Building => return t!("building…").to_owned(),
+            State::Starting => return t!("starting…").to_owned(),
+            State::Running => return t!("running").to_owned(),
             State::Stopped => self.stop.as_ref().map(|s| s.reason.as_str()),
         };
         match reason.unwrap_or_default() {
-            "breakpoint" => "fermo a un breakpoint".to_owned(),
-            "exception" => "fermo per un errore".to_owned(),
-            "pause" => "in pausa".to_owned(),
-            "entry" => "fermo all'inizio".to_owned(),
+            "breakpoint" => t!("stopped at a breakpoint").to_owned(),
+            "exception" => t!("stopped on an error").to_owned(),
+            "pause" => t!("paused").to_owned(),
+            "entry" => t!("stopped at the start").to_owned(),
             _ => "fermo".to_owned(),
         }
     }
@@ -224,7 +224,7 @@ impl App {
         match code_path(doc) {
             Some(path) => self.toggle_breakpoint_of(&path, line),
             None => {
-                self.notice = Some("In questo file non ci sono righe su cui fermarsi".to_owned());
+                self.notice = Some(t!("This file has no lines to stop at").to_owned());
             }
         }
     }
@@ -394,7 +394,7 @@ impl App {
                 if let Some(clipboard) = &mut self.clipboard
                     && let Err(e) = clipboard.set_text(text)
                 {
-                    self.notice = Some(format!("Appunti non disponibili: {e}"));
+                    self.notice = Some(tf!("Clipboard not available: {e}", e));
                 }
             }
         }
@@ -445,7 +445,7 @@ impl App {
     #[cfg(not(test))]
     fn open_page(&mut self, page: &str) {
         if let Err(e) = crate::preview::open_external(page) {
-            self.notice = Some(format!("{NOTICE}browser non aperto: {e}"));
+            self.notice = Some(format!("{NOTICE}{}", tf!("browser not opened: {e}", e)));
         }
     }
 
@@ -468,8 +468,8 @@ impl App {
         match end {
             Ok(code) => {
                 let text = match code {
-                    Some(code) => format!("Il programma è finito con codice {code}\n"),
-                    None => "Debug terminato\n".to_owned(),
+                    Some(code) => tf!("The program ended with code {code}\n", code),
+                    None => t!("Debugging ended\n").to_owned(),
                 };
                 debug.console.push(Source::Console, &text);
             }

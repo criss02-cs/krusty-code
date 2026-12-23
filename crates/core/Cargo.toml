@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+editor-i18n = { version = "0.4.1", path = "../i18n" }
 encoding_rs = "0.8.44" # Windows-1252; la versione di grep-searcher
 regex = "1.13.2"
 serde = { version = "1.0.230", features = ["derive"] } # l'undo che si salva

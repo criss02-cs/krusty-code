@@ -164,7 +164,7 @@ impl Terminals {
         for id in &config.app_keys {
             match by_id(id) {
                 Some(info) => self.app_keys.push(info.cmd),
-                None => errors.push(format!("terminal.app_keys: comando sconosciuto \"{id}\"")),
+                None => errors.push(tf!("terminal.app_keys: unknown command \"{id}\"", id)),
             }
         }
         errors
@@ -333,7 +333,7 @@ impl App {
             Ok(terminal) => terminal,
             Err(e) => {
                 self.show_modal(Modal::Error {
-                    title: "Impossibile avviare la shell".to_owned(),
+                    title: t!("Cannot start the shell").to_owned(),
                     details: e.to_string(),
                 });
                 return if self.terminals.tabs.is_empty() {
@@ -418,7 +418,7 @@ impl App {
             Notice::Exit(code) => {
                 if code != 0 {
                     let name = self.terminal_title(id);
-                    self.notice = Some(format!("Terminale «{name}» terminato con codice {code}"));
+                    self.notice = Some(tf!("Terminal “{name}” ended with code {code}", name, code));
                 }
                 return self.terminals.close(id);
             }
@@ -660,7 +660,7 @@ impl App {
         if let Some(clipboard) = &mut self.clipboard
             && let Err(e) = clipboard.set_text(text)
         {
-            self.notice = Some(format!("Appunti non disponibili: {e}"));
+            self.notice = Some(tf!("Clipboard not available: {e}", e));
         }
     }
 
@@ -706,7 +706,7 @@ impl App {
             theme.diagnostics.warning
         };
         let label = row![
-            ui::label("Problemi").font(ui::MEDIUM),
+            ui::label(t!("Problems")).font(ui::MEDIUM),
             (errors + warnings > 0).then(|| ui::badge(errors + warnings, tint, theme)),
         ]
         .spacing(1.5 * GRID)
@@ -757,13 +757,13 @@ impl App {
             button(Icon::Plus, Msg::New),
             space().width(Length::Fill),
             t.find.as_ref().filter(|_| t.cover.is_none()).map(|find| {
-                let field = ui::field("Cerca nel terminale", &find.text, theme)
+                let field = ui::field(t!("Find in the terminal"), &find.text, theme)
                     .id(FIND_ID)
                     .on_input(|text| Message::Term(Msg::FindInput(text)))
                     .width(60.0 * GRID);
                 row![
                     // Always there: the field would lose the keyboard.
-                    ui::small(if find.missing { "Nessun risultato" } else { "" })
+                    ui::small(if find.missing { t!("No results") } else { "" })
                         .color(color(theme.ui.muted)),
                     field,
                     button(Icon::ArrowUp, Msg::Find { up: true }),

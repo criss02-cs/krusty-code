@@ -179,7 +179,7 @@ impl Lsp {
         if self.installing.as_ref() == Some(command) {
             return ServerStatus {
                 state: State::Busy,
-                text: format!("{name}: installazione…"),
+                text: tf!("{name}: installing…", name),
                 restart: None,
                 install: None,
             };
@@ -194,20 +194,23 @@ impl Lsp {
             _ => State::Down,
         };
         let (text, restart) = match &server.status {
-            Status::Starting => (format!("{name}: avvio…"), None),
+            Status::Starting => (tf!("{name}: starting…", name), None),
             Status::Running => match self.progress.get(&server.id).and_then(|p| p.last()) {
                 Some((_, p)) => (format!("{name}: {}", p.text()), None),
                 None => (name.clone(), None),
             },
             Status::NotFound if install.is_some() => {
-                (format!("{name} non installato: clic per installarlo"), None)
+                (tf!("{name} not installed: click to install it", name), None)
             }
-            Status::NotFound => (format!("{name} non trovato ({command} nel PATH)"), None),
+            Status::NotFound => (
+                tf!("{name} not found ({command} in the PATH)", name, command),
+                None,
+            ),
             Status::Failed(why) => match install::missing_part(command, why) {
-                Some(part) => (format!("{part}: clic per installarlo"), None),
-                None => (format!("{name} si è fermato: {why}"), Some(server.id)),
+                Some(part) => (tf!("{part}: click to install it", part), None),
+                None => (tf!("{name} stopped: {why}", name, why), Some(server.id)),
             },
-            Status::Stopped => (format!("{name}: fermo"), Some(server.id)),
+            Status::Stopped => (tf!("{name}: stopped", name), Some(server.id)),
         };
         ServerStatus {
             text,
@@ -392,7 +395,7 @@ impl App {
                     Some(path) => manager.set_path(path),
                     None => {
                         self.notice = Some(
-                            "PATH della shell non disponibile: qualche server potrebbe mancare"
+                            t!("The shell's PATH is not available: some servers may be missing")
                                 .to_owned(),
                         );
                     }
@@ -421,12 +424,12 @@ impl App {
                     .map_or_else(|| command.clone(), |s| s.config.name.clone());
                 return match result {
                     Ok(()) => {
-                        self.notice = Some(format!("{name} installato"));
+                        self.notice = Some(tf!("{name} installed", name));
                         Task::batch(manager.retry(&command).into_iter().map(started))
                     }
                     Err(details) => {
                         self.show_modal(Modal::Error {
-                            title: format!("Installazione di {name} non riuscita"),
+                            title: tf!("Installing {name} failed", name),
                             details,
                         });
                         Task::none()
@@ -499,13 +502,16 @@ impl App {
             Some(server) if missing(server) => self.install_server(server.id),
             Some(server) => {
                 self.notice = Some(match install::recipe(&server.config.command) {
-                    Some(_) => format!("{} è già installato", server.config.name),
-                    None => format!("{}: installazione non prevista", server.config.name),
+                    Some(_) => tf!("{name} is already installed", name = server.config.name),
+                    None => tf!(
+                        "{name}: cannot be installed from here",
+                        name = server.config.name
+                    ),
                 });
                 Task::none()
             }
             None => {
-                self.notice = Some("Nessun server per questo documento".to_owned());
+                self.notice = Some(t!("No server for this document").to_owned());
                 Task::none()
             }
         }
@@ -518,11 +524,11 @@ impl App {
         let servers = manager.map(|m| m.servers_of(id).map(|s| (s.id, s.config.name.clone())));
         let servers: Vec<_> = servers.into_iter().flatten().collect();
         if servers.is_empty() {
-            self.notice = Some("Nessun server per questo documento".to_owned());
+            self.notice = Some(t!("No server for this document").to_owned());
             return Task::none();
         }
         let names: Vec<_> = servers.iter().map(|(_, name)| name.as_str()).collect();
-        self.notice = Some(format!("Riavvio: {}", names.join(", ")));
+        self.notice = Some(tf!("Restarting: {names}", names = names.join(", ")));
         let restarts = servers.into_iter();
         Task::batch(restarts.map(|(id, _)| self.lsp_message(Msg::Restart(id))))
     }
@@ -531,7 +537,7 @@ impl App {
     /// install it.
     pub(crate) fn install_server(&mut self, id: ServerId) -> Task<Message> {
         if let Some(command) = &self.lsp.installing {
-            self.notice = Some(format!("Installazione di {command} in corso"));
+            self.notice = Some(tf!("Installing {command}", command));
             return Task::none();
         }
         let Some(manager) = &mut self.lsp.manager else {
@@ -555,22 +561,24 @@ impl App {
             (None, _) => {
                 let (provider, url) = recipe.provider();
                 Modal::Info {
-                    title: format!("Serve {provider}"),
-                    details: format!(
-                        "{name} si installa con {tool}, che non è nel PATH. Installa {provider} \
-                         da {url}, poi {retry}.",
+                    title: tf!("{provider} is needed", provider),
+                    details: tf!(
+                        "{name} is installed with {tool}, which is not in the PATH. Install {provider} from {url}, then {retry}.",
+                        name,
                         tool = recipe.tool(),
+                        provider,
+                        url,
                         retry = if cfg!(windows) {
-                            "riprova"
+                            t!("try again")
                         } else {
-                            "riavvia Krusty Code e riprova"
+                            t!("restart Krusty Code and try again")
                         }
                     ),
                 }
             }
             (Some(_), None) => Modal::Error {
-                title: format!("Installazione di {name}"),
-                details: "Cartella dei dati dell'utente non disponibile".to_owned(),
+                title: tf!("Installing {name}", name),
+                details: t!("The user's data folder is not available").to_owned(),
             },
             (Some(_), Some(base)) => Modal::ConfirmInstall {
                 line: recipe.command_line(&install::dir(base, &command)),
@@ -600,7 +608,7 @@ impl App {
         };
         Task::perform(work, move |result| {
             let result =
-                result.unwrap_or_else(|| Err("L'installazione si è interrotta".to_owned()));
+                result.unwrap_or_else(|| Err(t!("The installation was interrupted").to_owned()));
             Message::Lsp(Msg::Installed(command, result))
         })
     }

@@ -115,7 +115,7 @@ impl Keymap {
         let mut errors = Vec::new();
         for id in overrides.keys() {
             if by_id(id).is_none() {
-                errors.push(format!("[keys]: comando sconosciuto \"{id}\""));
+                errors.push(tf!("[keys]: unknown command \"{id}\"", id));
             }
         }
         let mut bindings = Vec::new();

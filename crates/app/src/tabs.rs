@@ -127,9 +127,9 @@ fn show_choice<'a>(shown: Show, theme: &AppTheme) -> Element<'a, Msg> {
         (content, shown == show, Msg::Show(show))
     };
     let segments = [
-        segment(Icon::Code, "Testo", Show::Text),
-        segment(Icon::Split, "Testo e anteprima", Show::Side),
-        segment(Icon::Eye, "Anteprima", Show::Only),
+        segment(Icon::Code, t!("Text"), Show::Text),
+        segment(Icon::Split, t!("Text and preview"), Show::Side),
+        segment(Icon::Eye, t!("Preview"), Show::Only),
     ];
     container(ui::segmented(segments, theme))
         .width(3.0 * 8.0 * GRID)
@@ -171,7 +171,7 @@ fn tab<'a>(
         icon,
         name,
         (!dir.is_empty()).then(|| ui::label(dir.to_owned()).color(color(ui.muted))),
-        deleted.then(|| ui::small("(eliminato)").color(color(theme.diagnostics.error))),
+        deleted.then(|| ui::small(t!("(deleted)")).color(color(theme.diagnostics.error))),
         container(mark).center(if modified { 16.0 } else { 2.0 * GRID }),
     ]
     .spacing(1.5 * GRID)

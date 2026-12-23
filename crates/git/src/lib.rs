@@ -6,6 +6,9 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+#[macro_use]
+extern crate editor_i18n;
+
 mod blame;
 mod branch;
 mod commit;

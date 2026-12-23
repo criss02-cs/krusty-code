@@ -86,7 +86,7 @@ pub async fn run(
     output: impl Fn(Output, String),
 ) -> Result<PathBuf, String> {
     let (tool, args) = build.tool();
-    let program = find_program(tool, path).ok_or_else(|| format!("{tool} non è nel PATH"))?;
+    let program = find_program(tool, path).ok_or_else(|| tf!("{tool} is not in the PATH", tool))?;
     output(Output::Console, format!("{tool} {}\n", args.join(" ")));
     let mut command = Command::new(program);
     match build {
@@ -110,7 +110,7 @@ pub async fn run(
     command.creation_flags(crate::session::CREATE_NO_WINDOW);
     let mut child = command.spawn().map_err(|e| format!("{tool}: {e}"))?;
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        return Err(format!("{tool}: output non disponibile"));
+        return Err(tf!("{tool}: output not available", tool));
     };
     let mut programs = Vec::new();
     let status = {
@@ -134,33 +134,30 @@ pub async fn run(
     };
     let status = status.map_err(|e| format!("{tool}: {e}"))?;
     if !status.success() {
-        return Err("La compilazione non è riuscita: vedi la console".to_owned());
+        return Err(t!("The build failed: see the console").to_owned());
     }
     programs.sort();
     programs.dedup();
     match (programs.as_slice(), build) {
         ([program], Build::Dotnet(_)) if program.extension().is_some_and(|e| e == "exe") => Err(
-            "Il progetto è per .NET Framework: si può fare il debug solo di .NET \
-                 (Core) 3.1 o successivo"
+            t!("The project targets .NET Framework: only .NET (Core) 3.1 or later can be debugged")
                 .to_owned(),
         ),
         ([program], _) => Ok(program.clone()),
-        ([], _) => Err(format!("{tool} non ha prodotto nessun programma")),
+        ([], _) => Err(tf!("{tool} did not produce any program", tool)),
         (many, Build::Cargo(_)) => {
             let names = many.iter().filter_map(|p| p.file_stem());
             let names: Vec<_> = names.map(|n| n.to_string_lossy()).collect();
-            Err(format!(
-                "cargo ha prodotto più programmi ({}): sceglierne uno, per esempio con --bin",
-                names.join(", ")
+            Err(tf!(
+                "cargo produced several programs ({names}): choose one, for example with --bin",
+                names = names.join(", ")
             ))
         }
         (many, Build::Dotnet(_)) => {
             let names: Vec<_> = many.iter().map(|p| p.to_string_lossy()).collect();
-            Err(format!(
-                "Il progetto si compila per più versioni di .NET: sceglierne una in \
-                 [debug.<nome>], per esempio dotnet = [\"build\", \"App.csproj\", \"-f\", \
-                 \"net8.0\"]\n{}",
-                names.join("\n")
+            Err(tf!(
+                "The project builds for several versions of .NET: choose one in [debug.<name>], for example dotnet = [\"build\", \"App.csproj\", \"-f\", \"net8.0\"]\n{e}",
+                e = names.join("\n")
             ))
         }
     }

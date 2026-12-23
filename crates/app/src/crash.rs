@@ -35,10 +35,10 @@ pub fn install() {
     std::panic::set_hook(Box::new(move |info| {
         default(info);
         let current = thread::current();
-        let name = current.name().unwrap_or("senza nome");
+        let name = current.name().unwrap_or(t!("Unnamed"));
         tracing::error!("panic ({name}): {}", message(info));
         if current.id() != ui {
-            background::report(format!("Errore interno ({name}): {}", message(info)));
+            background::report(tf!("Internal error ({name}): {e}", name, e = message(info)));
         } else if !CRASHED.swap(true, Ordering::Relaxed) {
             crashed(&message(info));
         }

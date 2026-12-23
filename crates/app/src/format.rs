@@ -63,9 +63,9 @@ impl What {
 
     fn words(self) -> &'static str {
         match self {
-            Self::Fix => "Correzioni al salvataggio",
-            Self::UnusedImports | Self::Imports => "Import al salvataggio",
-            Self::Format | Self::Lines(..) => "Formattazione",
+            Self::Fix => t!("Fixes on save"),
+            Self::UnusedImports | Self::Imports => t!("Imports on save"),
+            Self::Format | Self::Lines(..) => t!("Formatting"),
         }
     }
 }
@@ -164,7 +164,7 @@ impl App {
     fn format_what(&mut self, what: What) -> Task<Message> {
         let doc = self.ws.active_id();
         if !self.can_do(doc, what) {
-            self.notice = Some("Formattazione non disponibile per questo file".into());
+            self.notice = Some(t!("Formatting is not available for this file").into());
             return Task::none();
         }
         self.request_format(doc, what, false)
@@ -366,7 +366,7 @@ impl App {
                 }
             }
             Some(Err(e)) => self.notice = Some(format!("{words}: {e}")),
-            None => self.notice = Some(format!("{words}: il server non ha risposto")),
+            None => self.notice = Some(tf!("{words}: the server did not answer", words)),
         }
         if !pending.save {
             return Task::none();
@@ -389,7 +389,7 @@ impl App {
             return Ok(());
         }
         if !only_changes(&edit, &self.ws, pending.doc) {
-            return Err("il server vuole cambiare altri file".into());
+            return Err(t!("the server wants to change other files").into());
         }
         let encoding = self.lsp.manager().and_then(|m| m.server_of(pending.doc));
         let basis = Basis {

@@ -201,7 +201,7 @@ impl Session {
             // A panic of ours must not leave a session that never ends.
             let end = work
                 .await
-                .unwrap_or_else(|_| Err("errore interno dell'editor".to_owned()));
+                .unwrap_or_else(|_| Err(t!("internal error of the editor").to_owned()));
             ending.emit(Event::Ended(end));
         });
         Ok(Self {
@@ -359,7 +359,7 @@ impl Session {
         let client = self.shared.state().client.clone();
         let answer = client.map(|client| client.request(command, args));
         async move {
-            let answer = answer.ok_or("il programma non è ancora partito")?;
+            let answer = answer.ok_or(t!("the program has not started yet"))?;
             decode(answer.await?, key)
         }
     }
@@ -380,7 +380,7 @@ fn decode<T: DeserializeOwned>(mut body: Value, key: &str) -> Result<T, String> 
     } else {
         body[key].take()
     };
-    serde_json::from_value(value).map_err(|e| format!("risposta non valida: {e}"))
+    serde_json::from_value(value).map_err(|e| tf!("invalid response: {e}", e))
 }
 
 async fn threads(client: &Client) -> Vec<Thread> {
@@ -470,7 +470,7 @@ impl Shared {
         );
         let init = tokio::select! {
             init = tokio::time::timeout(START_TIMEOUT, init) => {
-                init.map_err(|_| "l'adattatore di debug non risponde")??
+                init.map_err(|_| t!("the debug adapter does not respond"))??
             }
             () = self.stop.notified() => return Ok(None),
         };
@@ -492,7 +492,7 @@ impl Shared {
                 biased;
                 event = process.events.recv() => match event {
                     Some(event) => event,
-                    None => return Err("l'adattatore di debug si è fermato".to_owned()),
+                    None => return Err(t!("the debug adapter stopped").to_owned()),
                 },
                 answer = &mut started, if waiting => {
                     waiting = false;
@@ -593,7 +593,7 @@ impl Shared {
                     }
                 }
                 Err(e) => {
-                    let text = format!("Breakpoint di {}: {e}\n", path.display());
+                    let text = tf!("Breakpoints of {name}: {e}\n", name = path.display(), e);
                     this.emit(Event::Output(Output::Console, text));
                 }
             }
@@ -726,10 +726,10 @@ impl Process {
             readers.push(tokio::spawn(read_lines(stderr, forward)));
         }
         let name = adapter.name.clone();
-        let stdout = child.stdout.take().ok_or("stdout non disponibile")?;
+        let stdout = child.stdout.take().ok_or(t!("stdout not available"))?;
         let (client, events) = match listener {
             None => {
-                let stdin = child.stdin.take().ok_or("stdin non disponibile")?;
+                let stdin = child.stdin.take().ok_or(t!("stdin not available"))?;
                 Client::connect(stdout, stdin, name, options.log.clone(), &shared.rt)
             }
             Some(listener) => {
@@ -737,11 +737,11 @@ impl Process {
                 readers.push(tokio::spawn(read_lines(stdout, forward)));
                 let accepted = tokio::select! {
                     accepted = tokio::time::timeout(START_TIMEOUT, listener.accept()) => {
-                        accepted.map_err(|_| "l'adattatore di debug non risponde")?
+                        accepted.map_err(|_| t!("the debug adapter does not respond"))?
                     }
                     status = child.wait() => {
                         let status = status.map_err(failed)?;
-                        return Err(format!("l'adattatore di debug è uscito: {status}"));
+                        return Err(tf!("the debug adapter exited: {status}", status));
                     }
                 };
                 let (stream, _) = accepted.map_err(failed)?;
@@ -784,8 +784,7 @@ impl Process {
         let last = self.last_line.lock().ok().and_then(|l| l.clone());
         match last {
             Some(line) if line.contains("No module named") && line.contains("debugpy") => {
-                "Manca debugpy: installalo con `python -m pip install debugpy` (nell'ambiente \
-                 virtuale del progetto, se c'è)"
+                t!("debugpy is missing: install it with `python -m pip install debugpy` (in the project's virtual environment, if there is one)")
                     .to_owned()
             }
             Some(line) => format!("{error}\n{line}"),

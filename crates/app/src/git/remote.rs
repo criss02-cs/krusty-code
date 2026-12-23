@@ -41,31 +41,31 @@ pub enum Op {
 impl Op {
     fn running(self) -> &'static str {
         match self {
-            Op::Commit => "Commit in corso…",
-            Op::Push => "Push in corso…",
-            Op::Pull => "Pull in corso…",
-            Op::Fetch => "Controllo…",
-            Op::Stash | Op::Unstash | Op::DropStash => "Stash in corso…",
-            Op::Branch => "Branch…",
-            Op::Continue => "Continuo…",
-            Op::Abort => "Interrompo…",
-            Op::Switch => "Cambio…",
+            Op::Commit => t!("Committing…"),
+            Op::Push => t!("Pushing…"),
+            Op::Pull => t!("Pulling…"),
+            Op::Fetch => t!("Checking…"),
+            Op::Stash | Op::Unstash | Op::DropStash => t!("Stashing…"),
+            Op::Branch => t!("Branch…"),
+            Op::Continue => t!("Continuing…"),
+            Op::Abort => t!("Aborting…"),
+            Op::Switch => t!("Switching…"),
         }
     }
 
     fn failed(self) -> &'static str {
         match self {
-            Op::Commit => "Commit non riuscito",
-            Op::Push => "Push non riuscito",
-            Op::Pull => "Pull non riuscito",
-            Op::Fetch => "Remoto non raggiunto",
-            Op::Stash => "Modifiche non messe da parte",
-            Op::Unstash => "Modifiche non riprese",
-            Op::DropStash => "Modifiche non eliminate",
-            Op::Branch => "Branch non modificato",
-            Op::Continue => "Impossibile continuare",
-            Op::Abort => "Impossibile interrompere",
-            Op::Switch => "Impossibile cambiare branch",
+            Op::Commit => t!("Commit failed"),
+            Op::Push => t!("Push failed"),
+            Op::Pull => t!("Pull failed"),
+            Op::Fetch => t!("Remote not reached"),
+            Op::Stash => t!("Changes not stashed"),
+            Op::Unstash => t!("Changes not restored"),
+            Op::DropStash => t!("Changes not deleted"),
+            Op::Branch => t!("Branch not changed"),
+            Op::Continue => t!("Cannot continue"),
+            Op::Abort => t!("Cannot abort"),
+            Op::Switch => t!("Cannot switch branch"),
         }
     }
 }
@@ -74,7 +74,7 @@ impl Git {
     /// Above the changed files: the message, Commit, push and pull.
     pub(super) fn commit_box(&self, theme: &AppTheme) -> Element<'_, Msg> {
         let idle = self.busy.is_none();
-        let mut field = ui::field("Messaggio del commit", &self.message, theme).id(MESSAGE_ID);
+        let mut field = ui::field(t!("Commit message"), &self.message, theme).id(MESSAGE_ID);
         if idle {
             field = field.on_input(Msg::Message).on_submit(Msg::Run(Op::Commit));
         }
@@ -83,9 +83,9 @@ impl Git {
             && !self.message.trim().is_empty()
             && (self.amend.is_some() || self.change_count() > 0);
         let commit = if self.amend.is_some() {
-            "Correggi"
+            t!("Amend")
         } else {
-            "Commit"
+            t!("Commit")
         };
         let commit = ui::action(commit, Kind::Primary, theme)
             .padding([GRID, 3.0 * GRID])
@@ -111,9 +111,9 @@ impl Git {
         let state = match (self.busy, staged) {
             (Some(op), _) => op.running().to_owned(),
             // What the button does.
-            (None, 0) if self.amend.is_some() => "nessun file".to_owned(),
+            (None, 0) if self.amend.is_some() => t!("no files").to_owned(),
             (None, 0) => String::new(),
-            (None, n) => format!("{n} in staging"),
+            (None, n) => tf!("{n} staged", n),
         };
         let buttons = row![
             commit,
@@ -124,15 +124,15 @@ impl Git {
                 Icon::Refresh,
                 Op::Fetch,
                 0,
-                "Fetch: controlla se il remoto ha commit nuovi".to_owned()
+                t!("Fetch: checks whether the remote has new commits").to_owned()
             ),
             remote(
                 Icon::ArrowDown,
                 Op::Pull,
                 to_pull,
                 match to_pull {
-                    0 => "Pull: prende i commit del remoto".to_owned(),
-                    n => format!("Pull: commit da prendere {}", away(n)),
+                    0 => t!("Pull: gets the commits from the remote").to_owned(),
+                    n => tf!("Pull: commits to get {n}", n = away(n)),
                 }
             ),
             remote(
@@ -140,8 +140,8 @@ impl Git {
                 Op::Push,
                 to_push,
                 match to_push {
-                    0 => "Push: manda i commit al remoto".to_owned(),
-                    n => format!("Push: commit da mandare {}", away(n)),
+                    0 => t!("Push: sends the commits to the remote").to_owned(),
+                    n => tf!("Push: commits to send {n}", n = away(n)),
                 }
             ),
         ]
@@ -155,16 +155,16 @@ impl Git {
                 PillTone::Normal
             };
             let press = idle.then_some(Msg::ToggleAmend);
-            let pill = ui::pill(ui::small("Correggi l'ultimo"), tone, press, theme);
-            let words = "Il commit sostituisce l'ultimo: messaggio e file in staging";
+            let pill = ui::pill(ui::small(t!("Amend last")), tone, press, theme);
+            let words = t!("The commit replaces the last one: its message and the staged files");
             ui::tip(pill, words, iced::widget::tooltip::Position::Bottom, theme)
         });
         let stashes = self.snapshot.as_ref().map_or(0, |s| s.stashes);
         let stashes = (stashes > 0).then(|| {
-            let words = ui::small(format!("Da parte: {stashes}"));
+            let words = ui::small(tf!("Stashes: {stashes}", stashes));
             let press = idle.then_some(Msg::Stashes);
             let pill = ui::pill(words, PillTone::Normal, press, theme);
-            let words = "Le modifiche messe da parte: guardarle, riprenderle";
+            let words = t!("Stashed changes: view them, restore them");
             ui::tip(pill, words, iced::widget::tooltip::Position::Bottom, theme)
         });
         let published = self.amend.is_some()
@@ -173,8 +173,7 @@ impl Git {
                 .as_ref()
                 .is_some_and(|s| matches!(s.away, Some((0, _))));
         let warning = published.then(|| {
-            let words = "L'ultimo commit è già sul remoto: dopo averlo corretto il push verrà \
-                         rifiutato, a meno di forzarlo dal terminale.";
+            let words = t!("The last commit is already on the remote: once amended, the push will be rejected unless you force it from the terminal.");
             ui::small(words)
                 .wrapping(iced::widget::text::Wrapping::Word)
                 .color(color(theme.diagnostics.warning))
@@ -260,20 +259,20 @@ impl App {
                 Op::Commit => {
                     let done = editor_git::commit(root, &message, amend, path)?;
                     let what = match (amend, done.all) {
-                        (true, _) => "corretto l'ultimo",
-                        (false, true) => "tutte le modifiche",
-                        (false, false) => "i file in staging",
+                        (true, _) => t!("last one amended"),
+                        (false, true) => t!("all changes"),
+                        (false, false) => t!("the staged files"),
                     };
-                    Ok(format!("Commit {}: {what}", done.id))
+                    Ok(tf!("Commit {id}: {what}", id = done.id, what))
                 }
-                Op::Push => editor_git::push(root, path).map(|()| "Push fatto".to_owned()),
-                Op::Pull => editor_git::pull(root, path).map(|()| "Pull fatto".to_owned()),
+                Op::Push => editor_git::push(root, path).map(|()| t!("Push done").to_owned()),
+                Op::Pull => editor_git::pull(root, path).map(|()| t!("Pull done").to_owned()),
                 Op::Fetch => {
-                    editor_git::fetch(root, path).map(|()| "Remoto controllato".to_owned())
+                    editor_git::fetch(root, path).map(|()| t!("Remote checked").to_owned())
                 }
                 // What was being written says what they are.
                 Op::Stash => editor_git::stash(root, if amend { "" } else { &message }, path)
-                    .map(|()| "Modifiche messe da parte".to_owned()),
+                    .map(|()| t!("Changes stashed").to_owned()),
                 // Not without saying which.
                 Op::Unstash
                 | Op::DropStash
@@ -330,13 +329,13 @@ impl App {
     ) -> Task<Message> {
         let stashes = match result {
             Some(Ok(stashes)) if stashes.is_empty() => {
-                self.notice = Some("Non ci sono modifiche messe da parte".to_owned());
+                self.notice = Some(t!("There are no stashed changes").to_owned());
                 return Task::none();
             }
             Some(Ok(stashes)) => stashes,
             Some(Err(details)) => {
                 self.show_modal(Modal::Error {
-                    title: "Impossibile leggere le modifiche messe da parte".to_owned(),
+                    title: t!("Cannot read the stashed changes").to_owned(),
                     details,
                 });
                 return Task::none();
@@ -348,7 +347,7 @@ impl App {
             detail: stash.date.clone(),
             target: Target::Git(Box::new(Choice::ShowStash(stash))),
         });
-        self.open_locations("Modifiche messe da parte…".to_owned(), items.collect())
+        self.open_locations(t!("Stashed changes…").to_owned(), items.collect())
     }
 
     pub(super) fn show_stash(&mut self, stash: Stash) -> Task<Message> {
@@ -372,7 +371,7 @@ impl App {
             Some(Ok(files)) => files,
             Some(Err(details)) => {
                 self.show_modal(Modal::Error {
-                    title: "Impossibile leggere le modifiche messe da parte".to_owned(),
+                    title: t!("Cannot read the stashed changes").to_owned(),
                     details,
                 });
                 return Task::none();
@@ -386,12 +385,12 @@ impl App {
         };
         let mut items = vec![
             item(
-                "Riprendi le modifiche",
-                "tornano nei file",
+                t!("Restore the changes"),
+                t!("they go back to the files"),
                 Choice::Unstash(stash.clone()),
             ),
             item(
-                "Elimina senza riprenderle",
+                t!("Delete without restoring"),
                 "",
                 Choice::DropStash(stash.clone()),
             ),
@@ -402,16 +401,16 @@ impl App {
                 let shown = file.path.strip_prefix(root).unwrap_or(&file.path);
                 let shown = shown.to_string_lossy().replace('\\', "/");
                 let what = match file.status {
-                    Status::New | Status::Untracked => "nuovo",
-                    Status::Deleted => "eliminato",
-                    Status::Modified | Status::Conflict => "modificato",
+                    Status::New | Status::Untracked => t!("new"),
+                    Status::Deleted => t!("deleted"),
+                    Status::Modified | Status::Conflict => t!("modified"),
                 };
                 let parent = files.parent;
                 let choice = Choice::StashFile((commit, index), parent, file);
                 items.push(item(&shown, what, choice));
             }
         }
-        self.open_locations(format!("{}: guarda o riprendi…", stash.message), items)
+        self.open_locations(tf!("{name}: view or restore…", name = stash.message), items)
     }
 
     pub(crate) fn drop_stash(&mut self, stash: Stash) -> Task<Message> {
@@ -419,7 +418,7 @@ impl App {
             Op::DropStash,
             move |root, path| {
                 editor_git::drop_stash(root, &stash, path)
-                    .map(|()| "Modifiche da parte eliminate".to_owned())
+                    .map(|()| t!("Stashed changes deleted").to_owned())
             },
             |result| Msg::Done(Op::DropStash, result),
         )
@@ -429,7 +428,7 @@ impl App {
         self.git_task(
             Op::Unstash,
             move |root, path| {
-                editor_git::unstash(root, &stash, path).map(|()| "Modifiche riprese".to_owned())
+                editor_git::unstash(root, &stash, path).map(|()| t!("Changes restored").to_owned())
             },
             |result| Msg::Done(Op::Unstash, result),
         )
@@ -447,9 +446,7 @@ impl App {
                         self.git.amend = None;
                     }
                     if unsaved > 0 {
-                        words.push_str(&format!(
-                            " ({unsaved} file con modifiche non salvate: è entrato il testo sul disco)"
-                        ));
+                        words.push_str(&tf!(" ({unsaved} files with unsaved changes: the text on disk was committed)", unsaved));
                     }
                 }
                 if op == Op::Stash {
@@ -457,7 +454,7 @@ impl App {
                         self.git.message.clear();
                     }
                     if unsaved > 0 {
-                        words.push_str(&format!(" (non quelle di {unsaved} file non salvati)"));
+                        words.push_str(&tf!(" (not those of {unsaved} unsaved files)", unsaved));
                     }
                 }
                 self.notice = Some(words);

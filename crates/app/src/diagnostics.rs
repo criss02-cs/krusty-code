@@ -36,10 +36,10 @@ impl Severity {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Error => "errore",
-            Self::Warning => "avviso",
-            Self::Info => "info",
-            Self::Hint => "suggerimento",
+            Self::Error => t!("error"),
+            Self::Warning => t!("warning"),
+            Self::Info => t!("info"),
+            Self::Hint => t!("hint"),
         }
     }
 }

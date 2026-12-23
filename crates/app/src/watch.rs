@@ -124,8 +124,9 @@ impl App {
                         *slot = Some(w);
                     }
                 }
-                Err(e) => background::report(format!(
-                    "Le modifiche fatte da altri programmi non si vedranno: {e}"
+                Err(e) => background::report(tf!(
+                    "Changes made by other programs will not be seen: {e}",
+                    e
                 )),
             }
         });
@@ -154,8 +155,9 @@ impl App {
             }) {
                 Ok(watcher) => self.watch.outside_watcher = Some(watcher),
                 Err(e) => {
-                    self.notice = Some(format!(
-                        "Le modifiche ai file fuori dalla cartella non si vedranno: {e}"
+                    self.notice = Some(tf!(
+                        "Changes to files outside the folder will not be seen: {e}",
+                        e
                     ));
                     return;
                 }
@@ -283,7 +285,8 @@ impl App {
                 Ok(DiskChange::Unchanged | DiskChange::Reloaded | DiskChange::Deleted) => {}
                 Err(e) => {
                     let name = doc.buffer().display_name();
-                    self.notice = Some(format!("{name} è cambiato ma non si può rileggere: {e}"));
+                    self.notice =
+                        Some(tf!("{name} changed but cannot be read again: {e}", name, e));
                 }
             }
         }
@@ -317,7 +320,7 @@ impl App {
             doc.keep_mine(hash);
         } else if let Err(e) = doc.reload_from_disk(Instant::now()) {
             self.show_modal(Modal::Error {
-                title: "Impossibile ricaricare il file".to_owned(),
+                title: t!("Cannot reload the file").to_owned(),
                 details: e.to_string(),
             });
         }

@@ -26,8 +26,8 @@ pub struct CommitFiles {
 
 impl CommitFiles {
     pub fn read(folder: &Path, commit: Oid) -> Result<Self, String> {
-        let repo = discover(folder).ok_or("nessun repository")?;
-        let names = Names::new(&repo, folder).ok_or("nessuna cartella di lavoro")?;
+        let repo = discover(folder).ok_or(t!("no repository"))?;
+        let names = Names::new(&repo, folder).ok_or(t!("no working folder"))?;
         read(&repo, &names, commit).map_err(|e| e.to_string())
     }
 }

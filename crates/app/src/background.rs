@@ -32,7 +32,7 @@ pub fn run<T: Send + 'static>(
 pub fn start(name: &'static str, f: impl FnOnce() + Send + 'static) {
     let thread = std::thread::Builder::new().name(name.to_owned());
     if let Err(e) = thread.spawn(f) {
-        report(format!("Impossibile avviare un thread ({name}): {e}"));
+        report(tf!("Cannot start a thread ({name}): {e}", name, e));
     }
 }
 

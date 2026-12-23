@@ -13,6 +13,9 @@ use crate::keys::Bindings;
 pub struct Config {
     /// Name of the theme (built-in or in the themes folder).
     pub theme: String,
+    /// A code of `editor_i18n::LANGUAGES`, or `auto`: that of the installer or of
+    /// the system. Only of the global file.
+    pub language: String,
     pub editor: Editor,
     /// By language: the key is the language's name, case ignored
     /// (`rust`, `typescript`, `tsx`...).
@@ -37,6 +40,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             theme: DEFAULT_THEME.to_owned(),
+            language: AUTO_LANGUAGE.to_owned(),
             editor: Editor::default(),
             languages: BTreeMap::new(),
             lsp: BTreeMap::new(),
@@ -53,6 +57,7 @@ impl Default for Config {
 }
 
 pub const DEFAULT_THEME: &str = "Carapace";
+pub const AUTO_LANGUAGE: &str = "auto";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -337,8 +342,9 @@ fn font_size<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     if (6.0..=72.0).contains(&size) {
         Ok(size)
     } else {
-        Err(serde::de::Error::custom(format!(
-            "font_size deve essere tra 6 e 72, non {size}"
+        Err(serde::de::Error::custom(tf!(
+            "font_size must be between 6 and 72, not {size}",
+            size
         )))
     }
 }
@@ -348,8 +354,9 @@ fn line_height<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error>
     if (8.0..=144.0).contains(&height) {
         Ok(Some(height))
     } else {
-        Err(serde::de::Error::custom(format!(
-            "line_height deve essere tra 8 e 144, non {height}"
+        Err(serde::de::Error::custom(tf!(
+            "line_height must be between 8 and 144, not {height}",
+            height
         )))
     }
 }
@@ -359,8 +366,9 @@ fn scrollback<'de, D: Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
     if lines <= 100_000 {
         Ok(lines)
     } else {
-        Err(serde::de::Error::custom(format!(
-            "scrollback deve essere al più 100000, non {lines}"
+        Err(serde::de::Error::custom(tf!(
+            "scrollback must be at most 100000, not {lines}",
+            lines
         )))
     }
 }
@@ -370,8 +378,9 @@ fn tab_size<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     if (1..=16).contains(&size) {
         Ok(size)
     } else {
-        Err(serde::de::Error::custom(format!(
-            "tab_size deve essere tra 1 e 16, non {size}"
+        Err(serde::de::Error::custom(tf!(
+            "tab_size must be between 1 and 16, not {size}",
+            size
         )))
     }
 }

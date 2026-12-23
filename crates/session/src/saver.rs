@@ -91,8 +91,8 @@ impl Saver {
         let _ = self.tx.send(Msg::Flush { crash, undo, reply });
         rx.recv_timeout(FLUSH_TIMEOUT).unwrap_or_else(|e| {
             Err(match e {
-                RecvTimeoutError::Timeout => "il disco non risponde".to_owned(),
-                RecvTimeoutError::Disconnected => "errore interno".to_owned(),
+                RecvTimeoutError::Timeout => t!("the disk does not respond").to_owned(),
+                RecvTimeoutError::Disconnected => t!("internal error").to_owned(),
             })
         })
     }

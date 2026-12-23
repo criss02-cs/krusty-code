@@ -348,7 +348,7 @@ impl App {
             .and_then(|id| self.ws.get(id))
             .is_some_and(is_markdown);
         if !markdown && show != Show::Text {
-            self.notice = Some("L'anteprima è per i file Markdown".to_owned());
+            self.notice = Some(t!("The preview is for Markdown files").to_owned());
             return Task::none();
         }
         if show == Show::Text {
@@ -395,9 +395,9 @@ impl App {
         let lower = url.to_ascii_lowercase();
         let known = ["http://", "https://", "mailto:"];
         if !known.iter().any(|p| lower.starts_with(p)) {
-            self.notice = Some(format!("Link non previsto: {url}"));
+            self.notice = Some(tf!("Unexpected link: {url}", url));
         } else if let Err(e) = open_external(url) {
-            self.notice = Some(format!("Impossibile aprire il link: {e}"));
+            self.notice = Some(tf!("Cannot open the link: {e}", e));
         }
     }
 
@@ -749,7 +749,7 @@ fn image_view<'a>(
             } else {
                 alt.to_owned()
             };
-            ui::label(format!("[immagine: {words}]"))
+            ui::label(tf!("[image: {words}]", words))
                 .size(ui::TEXT)
                 .color(color(theme.ui.muted))
                 .into()

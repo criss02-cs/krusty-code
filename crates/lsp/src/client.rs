@@ -69,10 +69,10 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ServerGone => f.write_str("il server non è in esecuzione"),
-            Self::Timeout => f.write_str("il server non risponde"),
-            Self::Response(e) => write!(f, "errore del server: {e}"),
-            Self::Decode(e) => write!(f, "risposta non valida: {e}"),
+            Self::ServerGone => f.write_str(t!("the server is not running")),
+            Self::Timeout => f.write_str(t!("the server does not respond")),
+            Self::Response(e) => f.write_str(&tf!("server error: {e}", e)),
+            Self::Decode(e) => f.write_str(&tf!("invalid response: {e}", e)),
         }
     }
 }
@@ -177,7 +177,7 @@ impl Client {
             command.spawn()?
         };
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err(io::Error::other("stdio del server non disponibile"));
+            return Err(io::Error::other(t!("server stdio not available")));
         };
         let last_err = Arc::new(Mutex::new(None));
         if let Some(stderr) = child.stderr.take() {
@@ -275,7 +275,7 @@ impl Client {
                     Ok(None) => break,
                     Err(e) => {
                         if let Some(log) = &log {
-                            log.write(&name, "!!", &format!("lettura fallita: {e}"));
+                            log.write(&name, "!!", &tf!("read failed: {e}", e));
                         }
                         break;
                     }
@@ -352,7 +352,7 @@ impl Client {
                     }
                     Err(e) => {
                         if let Some(log) = &log {
-                            log.write(&name, "!!", &format!("messaggio non valido: {e}"));
+                            log.write(&name, "!!", &tf!("invalid message: {e}", e));
                         }
                     }
                 }
@@ -378,7 +378,14 @@ impl Client {
                 None => None,
             };
             if let Some(log) = &log {
-                log.write(&name, "!!", &format!("connessione chiusa ({status:?})"));
+                log.write(
+                    &name,
+                    "!!",
+                    &tf!(
+                        "connection closed ({status})",
+                        status = format!("{:?}", status)
+                    ),
+                );
             }
             let _ = events.send(ServerEvent {
                 server: id,
@@ -398,7 +405,7 @@ impl Client {
                     process,
                     event: Event::Closed {
                         expected: false,
-                        status: Some("errore interno dell'editor".to_owned()),
+                        status: Some(t!("internal error of the editor").to_owned()),
                     },
                 });
             }
@@ -596,7 +603,7 @@ fn answer(
         "workspace/workspaceFolders" => Ok(serde_json::to_value(folders).unwrap_or(Value::Null)),
         _ => Err(ResponseError {
             code: METHOD_NOT_FOUND,
-            message: format!("metodo non supportato: {method}"),
+            message: tf!("unsupported method: {method}", method),
             data: None,
         }),
     }

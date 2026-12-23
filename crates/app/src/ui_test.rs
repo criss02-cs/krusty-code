@@ -68,6 +68,10 @@ impl Ui {
 
     pub fn sized(ws: Workspace, size: Size) -> Self {
         crate::ui::load_fonts();
+        // To look at the pictures; the tests expect Italian.
+        if let Ok(code) = std::env::var("KRUSTY_LANG") {
+            editor_i18n::set(&code);
+        }
         let mut app = App::new(ws);
         app.clipboard = None;
         let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(

@@ -87,7 +87,7 @@ impl Store {
             let base = &self.source.base;
             let text = fetch::text(&format!("{base}/latest.json"))?;
             let signature = fetch::text(&format!("{base}/latest.json.minisig"))?;
-            let not_text = |_| Error::Untrusted("contenuto non leggibile");
+            let not_text = |_| Error::Untrusted(t!("content cannot be read"));
             let signature = String::from_utf8(signature).map_err(not_text)?;
             Manifest::verified(&text, &signature, &self.source.keys)?;
             // Meanwhile a start may have tried to install.

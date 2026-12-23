@@ -66,22 +66,26 @@ impl App {
         match running.map(|r| r.state) {
             None => {
                 bar = bar
-                    .push(button(Icon::Play, "Avvia", Cmd::DebugStart))
-                    .push(button(Icon::More, "Scegli cosa avviare", Cmd::DebugSelect));
+                    .push(button(Icon::Play, t!("Start"), Cmd::DebugStart))
+                    .push(button(
+                        Icon::More,
+                        t!("Choose what to start"),
+                        Cmd::DebugSelect,
+                    ));
             }
             Some(state) => {
                 if state == State::Stopped {
                     bar = bar
-                        .push(button(Icon::Play, "Continua", Cmd::DebugStart))
-                        .push(button(Icon::StepOver, "Riga successiva", Cmd::StepOver))
-                        .push(button(Icon::StepInto, "Entra", Cmd::StepInto))
-                        .push(button(Icon::StepOut, "Esci dalla funzione", Cmd::StepOut));
+                        .push(button(Icon::Play, t!("Continue"), Cmd::DebugStart))
+                        .push(button(Icon::StepOver, t!("Step over"), Cmd::StepOver))
+                        .push(button(Icon::StepInto, t!("Step into"), Cmd::StepInto))
+                        .push(button(Icon::StepOut, t!("Step out"), Cmd::StepOut));
                 } else if state == State::Running {
-                    bar = bar.push(button(Icon::Pause, "Pausa", Cmd::DebugPause));
+                    bar = bar.push(button(Icon::Pause, t!("Pause"), Cmd::DebugPause));
                 }
                 bar = bar
-                    .push(button(Icon::Reset, "Riavvia", Cmd::DebugRestart))
-                    .push(button(Icon::Maximize, "Ferma", Cmd::DebugStop));
+                    .push(button(Icon::Reset, t!("Restart"), Cmd::DebugRestart))
+                    .push(button(Icon::Maximize, t!("Stop"), Cmd::DebugStop));
             }
         }
         bar.into()
@@ -117,7 +121,7 @@ impl App {
         let running = self.debug.running.as_ref();
         let stop = running.and_then(|r| r.stop.as_ref().map(|s| (r, s)));
         if let Some((running, stop)) = stop {
-            list = list.push(self.debug_title("Stack"));
+            list = list.push(self.debug_title(t!("Stack")));
             for (i, frame) in stop.frames.iter().enumerate() {
                 let place = frame.path().and_then(|p| p.file_name());
                 let place = place.map(|n| format!("{}:{}", n.to_string_lossy(), frame.line));
@@ -136,7 +140,7 @@ impl App {
                 list = list.push(row.on_press(Message::Debug(Msg::Frame(i))));
             }
             if stop.threads.len() > 1 {
-                list = list.push(self.debug_title("Thread"));
+                list = list.push(self.debug_title(t!("Threads")));
                 for thread in stop.threads.iter().take(MAX_ROWS) {
                     let state = chosen(thread.id == stop.thread);
                     let row = ui::list_row(ui::label(thread.name.as_str()), state, theme);
@@ -144,9 +148,9 @@ impl App {
                 }
             }
         }
-        list = list.push(self.debug_title("Breakpoint"));
+        list = list.push(self.debug_title(t!("Breakpoints")));
         if self.debug.breakpoints.is_empty() {
-            list = list.push(self.hint("Un clic accanto al numero di riga ne mette uno"));
+            list = list.push(self.hint(t!("Click next to a line number to add one")));
         }
         for (path, b) in self
             .debug
@@ -183,14 +187,14 @@ impl App {
     fn variables_column(&self) -> Part<'_> {
         let theme = &self.theme;
         let muted = color(theme.ui.muted);
-        let mut list = column![self.debug_title("Variabili")];
+        let mut list = column![self.debug_title(t!("Variables"))];
         let rows = self.debug.variables.rows();
         if rows.is_empty() {
             let running = self.debug.running.is_some();
             let words = if running {
-                "Si vedono quando il programma è fermo"
+                t!("They appear when the program is paused")
             } else {
-                "F5 avvia il programma e si ferma ai breakpoint"
+                t!("F5 starts the program and stops at breakpoints")
             };
             list = list.push(self.hint(words));
         }
@@ -232,7 +236,7 @@ impl App {
             });
         }
         if more {
-            list = list.push(self.hint("Altre variabili non mostrate"));
+            list = list.push(self.hint(t!("Other variables not shown")));
         }
         scroll(list)
     }
@@ -251,15 +255,15 @@ impl App {
         let copy = ui::small_icon_button(Icon::Restore, false, theme)
             .on_press(Message::Debug(Msg::CopyConsole));
         let title = row![
-            self.debug_title("Console"),
+            self.debug_title(t!("Console")),
             iced::widget::space::horizontal(),
-            ui::tip(copy, "Copia tutto", tooltip::Position::Top, theme),
+            ui::tip(copy, t!("Copy all"), tooltip::Position::Top, theme),
         ]
         .padding(Padding::ZERO.right(2.0 * GRID))
         .align_y(Alignment::Center);
         let stopped = self.debug.stopped().is_some();
         let input = stopped.then(|| {
-            let field = ui::field("Un'espressione da valutare", &self.debug.input, theme)
+            let field = ui::field(t!("An expression to evaluate"), &self.debug.input, theme)
                 .id(INPUT_ID)
                 .on_input(|text| Message::Debug(Msg::Input(text)))
                 .on_submit(Message::Debug(Msg::Evaluate));

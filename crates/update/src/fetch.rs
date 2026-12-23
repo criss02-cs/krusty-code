@@ -68,11 +68,11 @@ pub fn check(package: &Package, mut from: impl Read, out: &mut impl Write) -> Re
         size += n as u64;
     }
     if size != package.size {
-        return Err(Error::Untrusted("il pacchetto non è intero"));
+        return Err(Error::Untrusted(t!("the package is incomplete")));
     }
     let hex: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if !hex.eq_ignore_ascii_case(&package.sha256) {
-        return Err(Error::Untrusted("il pacchetto non è quello firmato"));
+        return Err(Error::Untrusted(t!("the package is not the signed one")));
     }
     Ok(())
 }

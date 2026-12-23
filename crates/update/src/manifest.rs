@@ -29,16 +29,16 @@ pub struct Package {
 impl Manifest {
     /// Nothing of `text` is read before one of `keys` says it is ours.
     pub(crate) fn verified(text: &[u8], signature: &str, keys: &[String]) -> Result<Self, Error> {
-        let signature =
-            Signature::decode(signature).map_err(|_| Error::Untrusted("firma non leggibile"))?;
+        let signature = Signature::decode(signature)
+            .map_err(|_| Error::Untrusted(t!("signature cannot be read")))?;
         let valid = keys.iter().any(|key| {
             let key = PublicKey::decode(key).or_else(|_| PublicKey::from_base64(key.trim()));
             key.is_ok_and(|key| key.verify(text, &signature, false).is_ok())
         });
         if !valid {
-            return Err(Error::Untrusted("firma non valida"));
+            return Err(Error::Untrusted(t!("invalid signature")));
         }
-        serde_json::from_slice(text).map_err(|_| Error::Untrusted("contenuto non leggibile"))
+        serde_json::from_slice(text).map_err(|_| Error::Untrusted(t!("content cannot be read")))
     }
 
     /// Betas are never proposed, not even to who has an older one.

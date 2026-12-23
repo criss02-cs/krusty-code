@@ -79,14 +79,14 @@ impl Kind {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Function => "funzione",
-            Self::Struct => "tipo",
+            Self::Function => t!("function"),
+            Self::Struct => t!("type"),
             Self::Enum => "enum",
-            Self::Interface => "interfaccia",
+            Self::Interface => t!("interface"),
             Self::Object => "impl",
-            Self::Module => "modulo",
-            Self::Constant => "costante",
-            Self::Section => "sezione",
+            Self::Module => t!("module"),
+            Self::Constant => t!("constant"),
+            Self::Section => t!("section"),
         }
     }
 
@@ -421,7 +421,7 @@ impl App {
         let theme = &self.theme;
         let open = !self.outline.collapsed;
         let title =
-            ui::fold_title("Struttura", open, theme).on_press(Message::Outline(Msg::Toggle));
+            ui::fold_title(t!("Outline"), open, theme).on_press(Message::Outline(Msg::Toggle));
         let title = column![
             ui::divider(theme),
             container(title).padding([GRID, 1.5 * GRID])
@@ -506,7 +506,7 @@ impl App {
                 let doc = self.ws.get(id);
                 let name = doc
                     .filter(|d| d.buffer().version_of().is_some())
-                    .map_or_else(|| "Senza nome".to_owned(), |d| d.buffer().display_name());
+                    .map_or_else(|| t!("Unnamed").to_owned(), |d| d.buffer().display_name());
                 parts.push(ui::crumb(name, muted, None, theme));
             }
         }

@@ -86,7 +86,7 @@ pub fn switch(folder: &Path, to: &Switch, path: Option<&OsStr>) -> Result<(), St
     };
     // Never an option.
     if name.is_empty() || name.starts_with('-') {
-        return Err(format!("Nome di branch non valido: «{name}»"));
+        return Err(tf!("Invalid branch name: “{name}”", name));
     }
     let mut args = args.to_vec();
     args.push(name);
