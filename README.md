@@ -4,17 +4,23 @@
 
 <h1 align="center">Krusty Code</h1>
 
-<p align="center">A native code editor, written in Rust, built for everyday use.</p>
+<p align="center">A lightweight code editor for Windows and macOS, with built-in debugging for C#, Rust and
+Python.<br>No Electron, no telemetry.</p>
 
-![Design mockup of the Krusty Code main window](docs/design/Finestra%20principale@2x.png)
+<p align="center">
+  <a href="https://github.com/criss02-cs/krusty-code/releases/latest"><strong>Download</strong></a> ·
+  <a href="#features">Features</a> ·
+  <a href="#compared-with-vs-code">Compared with VS Code</a> ·
+  <a href="https://github.com/criss02-cs/krusty-code/issues">Report a problem</a>
+</p>
 
-<p align="center"><em>Design mockup: the app may differ in the details.</em></p>
+![Opening a C# file by name, completing a method, stopping at a breakpoint and looking at the change in git](docs/images/demo.gif)
 
 Krusty Code brings the editor, language servers, git, a terminal and a debugger together in one
-program. It is not based on Electron: the interface is drawn with
-[iced](https://github.com/iced-rs/iced) and the text with cosmic-text.
+program, written in Rust: the interface is drawn with [iced](https://github.com/iced-rs/iced) and the
+text with cosmic-text.
 
-The project is young (version 0.4) and under active development. The interface is in
+The project is young (version 0.5) and under active development. The interface is in
 English and Italian.
 
 ## Features
@@ -29,6 +35,10 @@ English and Italian.
 - **Integrated terminal** with multiple tabs.
 - **Split panes**, Markdown preview, themes and configurable shortcuts.
 - **No lost work**: tabs, unsaved changes and undo history come back when you reopen the editor.
+
+| Debugging a C# program | Changes since the last commit |
+|---|---|
+| ![Stopped at a breakpoint, with the stack, the variables and the console](docs/images/debug.png) | ![Side-by-side diff and the list of commits, in the light theme](docs/images/light.png) |
 
 ### Languages
 
@@ -46,6 +56,21 @@ English and Italian.
 Language servers are not bundled. When one is missing, the status bar offers to install it; this
 requires rustup, Node.js or the .NET SDK, depending on the language. Debuggers must be installed
 separately.
+
+## Compared with VS Code
+
+Opening this repository on a MacBook with an M2 Pro, both editors without extensions or language
+servers:
+
+| | Krusty Code | VS Code |
+|---|---|---|
+| Text visible after | **369 ms** | 936 ms |
+| Memory | **148 MB** | 1.94 GB |
+| CPU when idle | **0.9%** | 3.0% |
+| Processes | **1** | 14 |
+
+Median values, measured in December 2026 on that one Mac, before version 0.5; Windows was not
+measured. [Method, other scenarios and limits](docs/benchmark-vscode.md).
 
 ## Installation
 
@@ -120,7 +145,6 @@ cargo fmt --all
   (in Italian)
 - [ROADMAP.md](ROADMAP.md): what is done and what is missing
 - [docs/benchmark-vscode.md](docs/benchmark-vscode.md): performance compared with VS Code
-  (in Italian)
 
 The project is developed with the help of [Claude Code](https://claude.com/claude-code).
 
