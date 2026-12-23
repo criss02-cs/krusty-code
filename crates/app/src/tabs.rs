@@ -1,6 +1,8 @@
 //! Barra delle tab di un pannello: una pill per documento. Il punto delle
 //! modifiche non salvate lascia il posto alla × sotto il mouse.
 
+use std::path::Path;
+
 use editor_core::{DocId, Document, PaneId, Workspace};
 use iced::widget::{Id, container, hover, mouse_area, row, scrollable, space, stack};
 use iced::{Alignment, Element, Length, Padding, mouse};
@@ -56,17 +58,7 @@ pub fn view<'a>(
     let active = ws.active_in(pane);
     let labels = if blank { Vec::new() } else { ws.labels(pane) };
     let tabs = labels.into_iter().map(|(id, label)| {
-        let doc = ws.get(id);
-        let tab = tab(
-            id,
-            &label,
-            Some(id) == active,
-            focused,
-            doc.is_some_and(Document::is_modified),
-            // Deleted on disk (file watcher): still open, marked.
-            doc.is_some_and(Document::is_deleted),
-            theme,
-        );
+        let tab = tab(id, &label, ws.get(id), Some(id) == active, focused, theme);
         let line = |side| {
             let accent = color(theme.ui.accent);
             let line = container(space().width(2).height(6.0 * GRID))
@@ -147,13 +139,21 @@ fn show_choice<'a>(shown: Show, theme: &AppTheme) -> Element<'a, Msg> {
 fn tab<'a>(
     id: DocId,
     label: &str,
+    doc: Option<&Document>,
     active: bool,
     focused: bool,
-    modified: bool,
-    deleted: bool,
     theme: &AppTheme,
 ) -> Element<'a, Msg> {
     let ui = theme.ui;
+    let modified = doc.is_some_and(Document::is_modified);
+    // Deleted on disk (file watcher): still open, marked.
+    let deleted = doc.is_some_and(Document::is_deleted);
+    // An old text of a file has the file's icon; no file, the generic one.
+    let path = doc.map(Document::buffer).and_then(|buffer| {
+        let version = buffer.version_of().map(|(path, _)| path);
+        buffer.path().or(version)
+    });
+    let icon = ui::file_mark(path.unwrap_or(Path::new("")), theme);
     // Two files with the same name: the folder after it.
     let (dir, name) = label.rsplit_once('/').unwrap_or(("", label));
     let name = ui::label(name.to_owned()).font(ui::MEDIUM);
@@ -168,6 +168,7 @@ fn tab<'a>(
         space().into()
     };
     let content = row![
+        icon,
         name,
         (!dir.is_empty()).then(|| ui::label(dir.to_owned()).color(color(ui.muted))),
         deleted.then(|| ui::small("(eliminato)").color(color(theme.diagnostics.error))),

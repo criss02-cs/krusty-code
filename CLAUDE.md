@@ -685,7 +685,7 @@ Regole per ogni vista nuova:
   (test `text_is_readable`).
 - Font inclusi: Inter (interfaccia: 11/12/13/14) e JetBrains Mono (codice 13,5/22). Mai
   widget, decorazioni, icone o emoji di sistema: l'aspetto è lo stesso ovunque. Icone = Lucide
-  in `assets/icons`, nell'elenco di `ui/icon.rs`. Quelle dei file (albero, ricerca, git, problemi,
+  in `assets/icons`, nell'elenco di `ui/icon.rs`. Quelle dei file (albero, tab, ricerca, git, problemi,
   omnibar: `ui::file_mark`) sono di Seti, come in VS Code: SVG in `assets/icons/files`, scelti dal nome
   in `ui/file_icon.rs`, colori in `[icons]` dei temi; le cartelle hanno solo la freccia. Unica immagine a colori: il marchio
   (`ui::mark`, `assets/logo.png`) nella barra del titolo; `Icon::Logo` (le graffe) resta nella
