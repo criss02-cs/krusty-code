@@ -3,6 +3,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+mod brackets;
 pub mod highlight;
 pub mod language;
 pub mod outline;

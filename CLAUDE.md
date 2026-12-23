@@ -161,6 +161,7 @@ crates/syntax (editor-syntax) tree-sitter 0.27 + grammatiche
   outline.rs      simboli di un file con una query per linguaggio
   language.rs     registro LANGUAGES (estensioni, grammatica, query), for_path
   highlight.rs    NAMES, Highlight (capture → nome con fallback), Span
+  brackets.rs     parentesi colorate per livello (`punctuation.bracket.1..3`)
   template.rs     espressioni nell'HTML (`{{ }}`, `@if`, binding) colorate come TypeScript
   syntax.rs       Syntax: edit, parse (budget), ParseJob, highlight_lines,
                   bracket_pair
@@ -795,6 +796,10 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
 - `Highlight` = indice in `NAMES` (i nomi che un tema può colorare); una capture si
   risolve nel nome più lungo che ne è prefisso per componenti
   (`function.method.call` → `function.method`), una volta sola al caricamento.
+- Parentesi per livello (`brackets.rs`): `punctuation.bracket.1`, `.2`, `.3` e da capo, dall'albero e non
+  dalle query; una parentesi senza compagna non ha livello. Tutti i tipi contano insieme, `<>` solo per
+  i tipi di C# e TypeScript; niente in HTML e Markdown, come in VS Code. Solo il tema "VS Code" dà
+  loro un colore. Di un nodo con molti figli si guardano solo i primi, gli ultimi e i visibili.
 - `bracket_pair(byte)`: la parentesi subito dopo il cursore (o prima) e la sua
   compagna tra i figli dello stesso nodo padre. Le parentesi dentro stringhe e
   commenti non sono nodi `(`/`)` e quindi sono ignorate.

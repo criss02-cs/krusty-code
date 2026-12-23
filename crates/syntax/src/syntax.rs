@@ -22,6 +22,7 @@ use tree_sitter::{
     TextProvider, Tree,
 };
 
+use crate::brackets;
 use crate::highlight::{Highlight, Span};
 use crate::language::{LanguageConfig, Loaded, by_name};
 use crate::template::{Template, comparisons};
@@ -363,11 +364,13 @@ impl Syntax {
         let mut paint: Vec<Option<Highlight>> = vec![None; end - start];
         let (query, highlights) = (&self.lang.query, &self.lang.highlights);
         paint_captures(&mut paint, start..end, rope, tree, query, highlights);
+        brackets::paint(&mut paint, &(start..end), tree, self.lang.name);
         // The layers are inside the nodes of the first tree: they win.
         for (tree, layer) in self.layers.trees.iter().zip(&self.lang.layers) {
             if let Some(tree) = tree {
                 let (query, highlights) = (&layer.lang.query, &layer.lang.highlights);
                 paint_captures(&mut paint, start..end, rope, tree, query, highlights);
+                brackets::paint(&mut paint, &(start..end), tree, layer.lang.name);
             }
         }
         for (r, highlight) in self.layers.template.marks(&(start..end)) {

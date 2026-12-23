@@ -831,3 +831,65 @@ fn control_words_have_their_own_name() {
         &[],
     );
 }
+
+/// The levels of the brackets of `text`, `-` for those without.
+fn levels(f: &Fixture, lines: std::ops::Range<usize>) -> String {
+    let rope = f.doc.rope();
+    let spans = f.syntax.highlight_lines(rope, lines.clone());
+    let mut out = String::new();
+    for (line, spans) in lines.zip(spans) {
+        let text = rope.line(line).to_string();
+        for (i, _) in text.match_indices(['(', ')', '[', ']', '{', '}', '<', '>']) {
+            let span = spans.iter().find(|s| s.start <= i && i < s.end);
+            let level = span.and_then(|s| s.highlight.name().strip_prefix("punctuation.bracket."));
+            out += level.unwrap_or("-");
+        }
+    }
+    out
+}
+
+#[test]
+fn brackets_have_the_level_they_are_nested_at() {
+    let check = |lang: &str, text: &str, expected: &str| {
+        let f = Fixture::new(lang, text);
+        let all = 0..f.doc.rope().len_lines();
+        assert_eq!(levels(&f, all), expected, "{lang}: {text}");
+    };
+    check("Rust", "fn f() { g([(1, (2))]); }", "111231221321");
+    // Not in strings and comments, nor the `<` of Rust.
+    check("Rust", "fn f(a: Vec<u8>) { g(\"(\"); } // (", "1--112-21-");
+    // Without a partner.
+    check("Rust", "fn f() { ) }", "111-1");
+    check("JSON", "{\"a\": [[1], {}]}", "12333321");
+    check("Python", "f([1], f\"{x}\")", "122--1");
+    check(
+        "TypeScript",
+        "let a: Map<string, (x: A<B>) => void> = f(a < b);",
+        "12332-11-1",
+    );
+    check(
+        "C#",
+        "class A { List<int> F() { return a < b; } }",
+        "122222-21",
+    );
+    check("Shell", "a=$(b $(c))\n", "1221");
+    check("SCSS", "a { b { c: d(1); } }", "123321");
+    check("Markdown", "a [b](c)\n", "----");
+    check("HTML", "<p>(a)</p><script>f([])</script>", "--------1221--");
+}
+
+#[test]
+fn levels_do_not_depend_on_the_lines_asked() {
+    let row = "  [1, {\"a\": 2}],\n";
+    let f = Fixture::new("JSON", &format!("[\n{}  0\n]\n", row.repeat(5000)));
+    assert_eq!(levels(&f, 0..2), "12332");
+    assert_eq!(levels(&f, 2500..2502), "23322332");
+    assert_eq!(levels(&f, 5000..5003), "23321");
+    let mut f = Fixture::new("Rust", RUST);
+    let pos = f.pos("let n");
+    f.run(Command::SetCursor { pos, extend: false })
+        .run(Command::InsertText("{ (".into()))
+        .check()
+        .run(Command::InsertText(") }".into()))
+        .check();
+}

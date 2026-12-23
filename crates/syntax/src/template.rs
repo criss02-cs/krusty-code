@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use editor_core::ropey::Rope;
 use tree_sitter::{InputEdit, Node, Parser, Tree};
 
+use crate::brackets;
 use crate::highlight::Highlight;
 use crate::language::by_name;
 use crate::syntax::{paint_captures, runs};
@@ -401,7 +402,15 @@ impl Scan<'_> {
         let rope = Rope::from_str(text);
         let mut paint = vec![None; text.len()];
         let all = 0..text.len();
-        paint_captures(&mut paint, all, &rope, &tree, &lang.query, &lang.highlights);
+        paint_captures(
+            &mut paint,
+            all.clone(),
+            &rope,
+            &tree,
+            &lang.query,
+            &lang.highlights,
+        );
+        brackets::paint(&mut paint, &all, &tree, lang.name);
         if header {
             let keyword = Highlight::resolve("keyword");
             let string = Highlight::resolve("string");
