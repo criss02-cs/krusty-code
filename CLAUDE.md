@@ -662,7 +662,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
 - **Impostazioni con controlli** (`settings_ui.rs`, Ctrl+, = `settings.open`, anche nel
   menu): un dialogo al centro della finestra, sopra un velo; Esc, ×, Ctrl+, o un clic fuori lo
   chiudono e la tastiera torna a chi l'aveva. Finché è aperto i tasti non arrivano a ciò che sta
-  dietro; un comando lo chiude prima di partire. Globali / Progetto: i
+  dietro; un comando lo chiude prima di partire. Il campo in cima ha la tastiera all'apertura e filtra
+  (`SettingsUi::sections`): tutte le parole, in titolo, descrizione, scelte, sezione o nome nel file. Globali / Progetto: i
   valori mostrati sono quelli che valgono in quell'ambito (il file globale da solo, oppure
   unito al progetto). Ogni scelta (`segmented`) o campo (Invio) scrive **una chiave** nel
   file dell'ambito con `toml_edit` (`set_key`: commenti e resto restano; un file mancante

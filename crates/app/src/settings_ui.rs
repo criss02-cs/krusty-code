@@ -326,9 +326,6 @@ impl Key {
     }
 }
 
-/// Only in the global settings.
-const UPDATES: &str = n!("Updates");
-
 /// The sections, in order.
 const SECTIONS: [(&str, &[Key]); 7] = [
     (
@@ -366,7 +363,7 @@ const SECTIONS: [(&str, &[Key]); 7] = [
         &[Key::Shell, Key::Scrollback, Key::ConfirmClose],
     ),
     (n!("Log"), &[Key::LogLevel, Key::LspMessages]),
-    (UPDATES, &[Key::Updates]),
+    (n!("Updates"), &[Key::Updates]),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,6 +375,7 @@ pub enum Scope {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Close,
+    Filter(String),
     Scope(Scope),
     /// A choice: the value to write (`None`: remove the key).
     Set(Key, Option<Value>),
@@ -392,8 +390,9 @@ pub enum Msg {
     Theme,
 }
 
-/// No widget has it: the keyboard leaves what is behind the dialog.
-const DIALOG_ID: Id = Id::new("settings-dialog");
+/// The field that filters: it has the keyboard when the dialog opens.
+const FILTER_ID: Id = Id::new("settings-filter");
+const LIST_ID: Id = Id::new("settings-list");
 /// The largest size of the dialog, and what stays free around it.
 const DIALOG: iced::Size = iced::Size::new(860.0, 680.0);
 const MARGIN: f32 = 8.0 * GRID;
@@ -401,6 +400,7 @@ const MARGIN: f32 = 8.0 * GRID;
 /// The dialog, while it is open.
 pub struct SettingsUi {
     scope: Scope,
+    filter: String,
     /// The text typed in the fields, not applied yet.
     drafts: HashMap<Key, String>,
     errors: HashMap<Key, String>,
@@ -533,10 +533,58 @@ fn languages() -> Vec<&'static str> {
     names
 }
 
+/// Whether every word of `filter` is in one of `texts`, case ignored.
+fn matches(filter: &str, texts: &[&str]) -> bool {
+    let texts: Vec<_> = texts.iter().map(|t| t.to_lowercase()).collect();
+    let filter = filter.to_lowercase();
+    let mut words = filter.split_whitespace();
+    words.all(|word| texts.iter().any(|t| t.contains(word)))
+}
+
 impl SettingsUi {
+    /// The theme is not a `Key`: its list is the omnibar's.
+    fn shows_theme(&self) -> bool {
+        matches(
+            &self.filter,
+            &[
+                t!("Theme"),
+                t!("Always global; ↑/↓ show it before you choose it"),
+            ],
+        )
+    }
+
+    /// The settings to show, by section: those of the scope that the filter
+    /// finds in their words, in their choices or in their name in the file.
+    fn sections(&self) -> Vec<(&'static str, Vec<Key>)> {
+        let shown = |section: &str, key: Key| {
+            // Only in the global settings.
+            if self.scope == Scope::Project && matches!(key, Key::Language | Key::Updates) {
+                return false;
+            }
+            let (table, name) = key.path();
+            let mut texts = vec![section, key.title(), key.help(), table, name];
+            let choices = key.choices(&self.shown).unwrap_or_default();
+            texts.extend(choices.iter().map(|(words, ..)| *words));
+            if key == Key::FormatOnSave {
+                texts.extend(languages());
+            }
+            matches(&self.filter, &texts)
+        };
+        SECTIONS
+            .iter()
+            .map(|(title, keys)| {
+                let title = editor_i18n::text(title);
+                let keys = keys.iter().copied().filter(|&k| shown(title, k));
+                (title, keys.collect::<Vec<_>>())
+            })
+            .filter(|(_, keys)| !keys.is_empty())
+            .collect()
+    }
+
     fn new(root: Option<&Path>) -> Self {
         let mut this = Self {
             scope: Scope::Global,
+            filter: String::new(),
             drafts: HashMap::new(),
             errors: HashMap::new(),
             shown: Config::default(),
@@ -576,7 +624,7 @@ impl App {
         self.settings_ui = Some(SettingsUi::new(self.ws.root()));
         self.sidebar.focused = false;
         self.terminals.lend_focus();
-        operation::focus(DIALOG_ID)
+        operation::focus(FILTER_ID)
     }
 
     pub(crate) fn close_settings_ui(&mut self) -> Task<Message> {
@@ -588,7 +636,7 @@ impl App {
     /// it, unless the dialog is still there.
     pub(crate) fn give_focus_back(&mut self) -> Task<Message> {
         if self.settings_ui.is_some() {
-            return operation::focus(DIALOG_ID);
+            return operation::focus(FILTER_ID);
         }
         self.terminals.take_back()
     }
@@ -600,6 +648,11 @@ impl App {
         };
         match msg {
             Msg::Close => return self.close_settings_ui(),
+            Msg::Filter(text) => {
+                view.filter = text;
+                let top = scrollable::AbsoluteOffset { x: 0.0, y: 0.0 };
+                return operation::scroll_to(LIST_ID, top);
+            }
             Msg::Scope(Scope::Project) if root.is_none() => return self.no_folder(),
             Msg::Scope(scope) => {
                 view.scope = scope;
@@ -743,37 +796,36 @@ impl App {
         };
         let mut list = Column::new().spacing(3.0 * GRID);
         list = list.push(ui::small(where_).color(muted));
-        // The theme: the list with its preview is the omnibar's.
-        list = list.push(section_title(t!("Theme"), theme));
-        let theme_row = row![
-            describe(
-                t!("Theme"),
-                t!("Always global; ↑/↓ show it before you choose it"),
-                theme
-            ),
-            container(ui::pill(
-                ui::label(crate::theme::shown_name(&self.settings.config.theme).to_owned()),
-                PillTone::Normal,
-                Some(Msg::Theme),
-                theme
-            ))
-            .width(CONTROL)
-            .align_x(Alignment::End),
-            space().width(RESET),
-        ]
-        .spacing(3.0 * GRID)
-        .align_y(Alignment::Center);
-        list = list.push(theme_row);
-        for (title, keys) in SECTIONS {
-            if title == UPDATES && view.scope == Scope::Project {
-                continue;
-            }
-            list = list.push(section_title(editor_i18n::text(title), theme));
-            for &key in keys {
-                // Only in the global settings too.
-                if key == Key::Language && view.scope == Scope::Project {
-                    continue;
-                }
+        let sections = view.sections();
+        let shows_theme = view.shows_theme();
+        if sections.is_empty() && !shows_theme {
+            list = list.push(ui::label(t!("No setting found")).color(muted));
+        }
+        if shows_theme {
+            list = list.push(section_title(t!("Theme"), theme));
+            let theme_row = row![
+                describe(
+                    t!("Theme"),
+                    t!("Always global; ↑/↓ show it before you choose it"),
+                    theme
+                ),
+                container(ui::pill(
+                    ui::label(crate::theme::shown_name(&self.settings.config.theme).to_owned()),
+                    PillTone::Normal,
+                    Some(Msg::Theme),
+                    theme
+                ))
+                .width(CONTROL)
+                .align_x(Alignment::End),
+                space().width(RESET),
+            ]
+            .spacing(3.0 * GRID)
+            .align_y(Alignment::Center);
+            list = list.push(theme_row);
+        }
+        for (title, keys) in sections {
+            list = list.push(section_title(title, theme));
+            for key in keys {
                 list = list.push(self.setting_row(view, key));
                 if key == Key::FormatOnSave {
                     list = list.push(self.language_row(view));
@@ -784,11 +836,16 @@ impl App {
         list = list
             .push(ui::small(t!("Languages, servers and shortcuts: \"Open File\".")).color(muted));
         let body = scrollable(container(list).padding([0.0, 5.0 * GRID]))
+            .id(LIST_ID)
             .direction(ui::list_bar())
             .style(ui::scroll_style(ui))
             .height(Length::Fill);
+        let filter = ui::field(t!("Search settings"), &view.filter, theme)
+            .id(FILTER_ID)
+            .on_input(Msg::Filter);
         let content = column![
             container(header).padding([3.0 * GRID, 5.0 * GRID]),
+            container(filter).padding(iced::Padding::from([0.0, 5.0 * GRID]).bottom(3.0 * GRID)),
             ui::divider(theme),
             container(body).padding([2.0 * GRID, 0.0]),
         ];
@@ -949,6 +1006,47 @@ mod tests {
         .unwrap();
         let config = editor_config::from_sources(&[(PathBuf::from("x"), text)]).config;
         assert_eq!(config.files.ignored, Ignored::Hide);
+    }
+
+    #[test]
+    fn the_settings_are_filtered() {
+        use iced::keyboard::{Modifiers, key::Named};
+
+        use crate::ui_test::{MOD, TempDir, Ui};
+        let dir = TempDir::new("settings-filter");
+        let mut ui = Ui::new(editor_core::Workspace::new(&dir.0));
+        ui.chord(",", MOD);
+        let keys = |ui: &Ui| -> Vec<Key> {
+            let sections = ui.app.settings_ui.as_ref().unwrap().sections();
+            sections.into_iter().flat_map(|(_, keys)| keys).collect()
+        };
+        assert_eq!(keys(&ui).len(), Key::ALL.len());
+        // The field has the keyboard at once; words in any order and case.
+        ui.type_text("SALVATAGGIO formatta");
+        assert_eq!(keys(&ui), [Key::FormatOnSave]);
+        ui.shot("settings-filter");
+        ui.find("Formatta al salvataggio");
+        assert!(ui.find_all("Tema").is_empty());
+        let filter = |ui: &mut Ui, text: &str| {
+            ui.send(Message::SettingsUi(Msg::Filter(text.to_owned())));
+            keys(ui)
+        };
+        // The name in the file, a section, a choice, a language.
+        assert_eq!(filter(&mut ui, "tab_size"), [Key::TabSize]);
+        assert!(filter(&mut ui, "terminale").contains(&Key::Scrollback));
+        assert_eq!(filter(&mut ui, "italiano"), [Key::Language]);
+        assert_eq!(filter(&mut ui, "typescript"), [Key::FormatOnSave]);
+        // The language is only global.
+        ui.send(Message::SettingsUi(Msg::Scope(Scope::Project)));
+        assert!(filter(&mut ui, "italiano").is_empty());
+        ui.find("Nessuna impostazione trovata");
+        assert!(filter(&mut ui, "tema").is_empty());
+        ui.find("Tema");
+        ui.key(Named::Escape, Modifiers::empty());
+        assert!(ui.app.settings_ui.is_none());
+        // Opened again, it starts from all of them.
+        ui.chord(",", MOD);
+        assert_eq!(keys(&ui).len(), Key::ALL.len());
     }
 
     #[test]

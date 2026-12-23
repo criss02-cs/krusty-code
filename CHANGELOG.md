@@ -9,6 +9,7 @@ release, and what the editor shows when it finds an update.
   `Language` in the settings changes it at once. By default it is that of the system. The "Chiaro"
   theme is now called "Light" in English; the old name still works.
 - **Icons for the files** in the tree and in the tabs, as in VS Code.
+- **Search in the settings**: a field at the top of the window shows only those that match.
 
 ## 0.4.1
 
