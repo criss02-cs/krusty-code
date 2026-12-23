@@ -3,6 +3,19 @@
 What changes for those who use Krusty Code. The section of a version is also the text of its
 release, and what the editor shows when it finds an update.
 
+## 0.4.1
+
+- **Two new themes, "VS Code" and "Visual Studio 2026"**, with the colors of those editors: brackets
+  colored by level, and in red those without a partner. Choose them with Ctrl+K Ctrl+T.
+- **C#**: types, methods and namespaces have their colors even without a language server; with one,
+  constants, fields and enum members too.
+- **Rust**: numbers no longer have the color of constants, nor do variables while rust-analyzer is
+  loading the project.
+- The heights of the commit list and of the outline can be changed by dragging; a double click
+  restores them.
+- Fixed: long diagnostic messages at the end of a line no longer cover the lines nearby; those that
+  are cut end with "…".
+
 ## 0.4.0
 
 The first public version.
