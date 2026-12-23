@@ -536,6 +536,9 @@ fn look() {
     assert!(ui.app.apply_theme("VS Code"));
     ui.frame();
     ui.shot("vscode");
+    assert!(ui.app.apply_theme("Visual Studio 2026"));
+    ui.frame();
+    ui.shot("visualstudio");
     ui.app.apply_theme("Carapace");
 
     ui.app.settings.config.terminal.shell = Some("/bin/sh".into());

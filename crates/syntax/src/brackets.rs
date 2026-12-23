@@ -1,6 +1,7 @@
 //! Brackets colored by how deeply they are nested, as VS Code does: the names
 //! are `punctuation.bracket.1`, `.2` and `.3`, then from the first again. All
-//! the kinds of brackets count together; one without its partner has no level.
+//! the kinds of brackets count together. One without its partner is
+//! `punctuation.bracket.unmatched`.
 
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -16,10 +17,16 @@ static LEVELS: LazyLock<Vec<Highlight>> = LazyLock::new(|| {
         .collect()
 });
 
+static UNMATCHED: LazyLock<Option<Highlight>> =
+    LazyLock::new(|| Highlight::resolve("punctuation.bracket.unmatched"));
+
 /// Of a node with more children than twice this, only the first and the last
 /// ones are looked at, and those in the range: the brackets of a long list are
 /// at its ends.
 const EDGE: u32 = 64;
+
+/// Past this many nodes the errors are not looked into (~3 ms).
+const MAX_NODES: usize = 20_000;
 
 /// Paints the brackets of `tree`, of the language `lang`, in `range` (bytes).
 pub(crate) fn paint(
@@ -33,14 +40,45 @@ pub(crate) fn paint(
         return;
     }
     let generics = matches!(lang, "C#" | "TypeScript" | "TSX");
+    let mut set = |at: usize, highlight: Option<Highlight>| {
+        if range.contains(&at) {
+            paint[at - range.start] = highlight;
+        }
+    };
+    let Some(errors) = Errors::of(tree, range) else {
+        return balanced(tree.root_node(), 0, range, generics, &mut set);
+    };
+    for (node, level) in errors.balanced {
+        balanced(node, level, range, generics, &mut set);
+    }
+    for (at, level) in errors.levels {
+        set(at, name(level));
+    }
+    for at in errors.unmatched {
+        set(at, *UNMATCHED);
+    }
+}
+
+fn name(level: usize) -> Option<Highlight> {
+    LEVELS.get(level % LEVELS.len().max(1)).copied()
+}
+
+/// The brackets of `node`, which has no errors, inside `level` others.
+fn balanced(
+    node: Node,
+    level: usize,
+    range: &Range<usize>,
+    generics: bool,
+    set: &mut impl FnMut(usize, Option<Highlight>),
+) {
     // Not recursive: a tree can be deeper than the stack.
-    let mut nodes = vec![(tree.root_node(), 0)];
+    let mut nodes = vec![(node, level)];
     while let Some((node, level)) = nodes.pop() {
         let children = children(node, range);
         let pairs = pairs(node, &children, generics);
         let mut inside = level;
         for (child, pair) in children.iter().zip(&pairs) {
-            let bracket = match pair {
+            let level = match pair {
                 Some(Side::Open) => {
                     inside += 1;
                     inside - 1
@@ -50,20 +88,120 @@ pub(crate) fn paint(
                     inside
                 }
                 None => {
-                    let visible = child.start_byte() < range.end && range.start < child.end_byte();
-                    if visible && child.child_count() > 0 {
+                    if child.child_count() > 0 && overlaps(*child, range) {
                         nodes.push((*child, inside));
                     }
                     continue;
                 }
             };
-            // Only the bracket of `$(`.
-            let at = child.end_byte().saturating_sub(1);
-            if !child.is_missing() && range.contains(&at) {
-                paint[at - range.start] = Some(LEVELS[bracket % LEVELS.len()]);
+            if !child.is_missing() {
+                set(last_byte(*child), name(level));
             }
         }
     }
+}
+
+fn overlaps(node: Node, range: &Range<usize>) -> bool {
+    node.start_byte() < range.end && range.start < node.end_byte()
+}
+
+/// Where the bracket is: only the last char of `$(`.
+fn last_byte(node: Node) -> usize {
+    node.end_byte().saturating_sub(1)
+}
+
+/// The brackets of a text with errors. There the nodes say little about who
+/// closes whom, so they are matched in the order of the text; what has no
+/// errors inside is balanced, and is skipped.
+#[derive(Default)]
+struct Errors<'t> {
+    /// Those with a partner: where, and the level.
+    levels: Vec<(usize, usize)>,
+    unmatched: Vec<usize>,
+    /// The nodes without errors in the range, and the level around them.
+    balanced: Vec<(Node<'t>, usize)>,
+}
+
+struct Open {
+    at: usize,
+    close: &'static str,
+    /// `None`: not only a bracket (`${`).
+    level: Option<usize>,
+    /// Of what is inside.
+    inside: usize,
+}
+
+impl<'t> Errors<'t> {
+    /// `None`: too many nodes.
+    fn of(tree: &'t Tree, range: &Range<usize>) -> Option<Self> {
+        let mut found = Self::default();
+        let mut open: Vec<Open> = Vec::new();
+        let mut cursor = tree.walk();
+        for _ in 0..MAX_NODES {
+            let node = cursor.node();
+            if node.has_error() && !in_string(node) && cursor.goto_first_child() {
+                continue;
+            }
+            let level = open.last().map_or(0, |o| o.inside);
+            let kind = node.kind();
+            if node.child_count() > 0 {
+                if overlaps(node, range) {
+                    found.balanced.push((node, level));
+                }
+            } else if node.is_named() || node.is_missing() {
+                // Not a bracket of the text.
+            } else if let Some(close) = closed_by(kind) {
+                let colored = is_colored(kind);
+                open.push(Open {
+                    at: last_byte(node),
+                    close,
+                    level: colored.then_some(level),
+                    inside: level + usize::from(colored),
+                });
+            } else if matches!(kind, ")" | "]" | "}") {
+                let at = last_byte(node);
+                if let Some(i) = open.iter().rposition(|o| o.close == kind) {
+                    let mut closed = open.drain(i..);
+                    if let Some((start, level)) = closed.next().and_then(|o| Some((o.at, o.level?)))
+                    {
+                        found.levels.extend([(start, level), (at, level)]);
+                    }
+                    found.unmatched.extend(closed.map(|o| o.at));
+                } else if node.parent().is_none_or(|p| p.kind() != "case_item") {
+                    found.unmatched.push(at);
+                }
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    found.unmatched.extend(open.into_iter().map(|o| o.at));
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Not `${` and `#{`.
+fn is_colored(kind: &str) -> bool {
+    !kind.ends_with('{') || kind == "{"
+}
+
+/// What closes the bracket `kind`: `<(` and `${` are too, but not `((`, closed
+/// by `))`.
+fn closed_by(kind: &str) -> Option<&'static str> {
+    match kind.as_bytes() {
+        [b'['] => Some("]"),
+        [.., b'(', b'('] | [.., b'{', b'{'] => None,
+        [.., b'('] => Some(")"),
+        [.., b'{'] => Some("}"),
+        _ => None,
+    }
+}
+
+/// The braces in the strings of Python.
+fn in_string(node: Node) -> bool {
+    matches!(node.kind(), "interpolation" | "format_specifier")
 }
 
 #[derive(Clone, Copy)]
@@ -104,8 +242,7 @@ fn children<'t>(node: Node<'t>, range: &Range<usize>) -> Vec<Node<'t>> {
 /// Which of `children` are brackets with a partner among them.
 fn pairs(parent: Node, children: &[Node], generics: bool) -> Vec<Option<Side>> {
     let mut sides = vec![None; children.len()];
-    // The braces in the strings of Python.
-    if matches!(parent.kind(), "interpolation" | "format_specifier") {
+    if in_string(parent) {
         return sides;
     }
     let generics = generics && parent.kind().starts_with("type_");
@@ -115,19 +252,22 @@ fn pairs(parent: Node, children: &[Node], generics: bool) -> Vec<Option<Side>> {
             continue;
         }
         let close = match child.kind() {
-            "(" | "$(" => ")",
-            "[" => "]",
-            "{" => "}",
             "<" if generics => ">",
             kind @ (")" | "]" | "}" | ">") => {
                 if let Some(at) = open.iter().rposition(|(_, close)| *close == kind) {
-                    sides[open[at].0] = Some(Side::Open);
-                    sides[i] = Some(Side::Close);
+                    let first = open[at].0;
+                    if is_colored(children[first].kind()) {
+                        sides[first] = Some(Side::Open);
+                        sides[i] = Some(Side::Close);
+                    }
                     open.truncate(at);
                 }
                 continue;
             }
-            _ => continue,
+            kind => match closed_by(kind) {
+                Some(close) => close,
+                None => continue,
+            },
         };
         open.push((i, close));
     }

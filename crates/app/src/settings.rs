@@ -21,9 +21,9 @@ use crate::{App, Message, widget};
 pub(crate) const EXAMPLE: &str = r#"# Impostazioni dell'editor. Togli il `#` davanti a una riga per cambiarla.
 # Il file `.krustycode/config.toml` nella radice di un progetto vince su questo.
 
-# Tema: "Carapace", "Chiaro", "VS Code" o il nome di un tema nella cartella `themes` accanto a
-# questo file (un .toml con [ui], [syntax], [diagnostics]; `inherits` per partire
-# da un altro tema).
+# Tema: "Carapace", "Chiaro", "VS Code", "Visual Studio 2026" o il nome di un tema nella
+# cartella `themes` accanto a questo file (un .toml con [ui], [syntax], [diagnostics];
+# `inherits` per partire da un altro tema).
 # theme = "Carapace"
 
 [editor]

@@ -37,17 +37,24 @@ pub enum Msg {
 }
 
 /// The color of a type of token. None: the one of tree-sitter, which knows
-/// more about what depends on the text alone (keywords, strings, comments).
+/// more about what depends on the text alone (strings, comments); a keyword
+/// counts only for what is a name to it (see `over`).
 fn highlight(token_type: &str) -> Option<Highlight> {
     Highlight::resolve(match token_type {
-        "type" | "class" | "enum" | "interface" | "struct" | "typeParameter" | "typeAlias"
-        | "union" | "derive" => "type",
+        "type" | "class" | "typeAlias" | "union" | "derive" => "type",
+        "enum" => "type.enum",
+        "interface" => "type.interface",
+        "struct" => "type.struct",
+        "typeParameter" => "type.parameter",
         "builtinType" => "type.builtin",
         "parameter" => "variable.parameter",
         "variable" => "variable",
-        "const" | "static" | "constParameter" => "constant",
-        "property" | "event" => "property",
-        "enumMember" => "constructor",
+        "const" | "static" | "constParameter" | "constant" => "constant",
+        // `field`, `constant`: csharp-ls.
+        "property" | "event" | "field" => "property",
+        "enumMember" => "constructor.member",
+        "namespace" => "variable.module",
+        "keyword" => "keyword",
         "function" => "function",
         // `member`: typescript-language-server.
         "method" | "member" => "function.method",
@@ -86,6 +93,7 @@ fn legend(caps: &ServerCapabilities) -> Option<&SemanticTokensLegend> {
 fn decode(
     data: &[SemanticToken],
     colors: &[Option<Highlight>],
+    guesses: bool,
     rope: &Rope,
     encoding: Encoding,
 ) -> Vec<Token> {
@@ -106,7 +114,11 @@ fn decode(
         let end = char(character.saturating_add(t.length));
         if start < end
             && tokens.last().is_none_or(|last| last.end <= start)
-            && let Some(highlight) = guessed(highlight, rope.slice(start..end))
+            && let Some(highlight) = if guesses {
+                guessed(highlight, rope.slice(start..end))
+            } else {
+                Some(highlight)
+            }
         {
             tokens.push(Token {
                 start,
@@ -174,7 +186,24 @@ fn moved(tokens: &[Token], txn: &Transaction) -> Vec<Token> {
 }
 
 /// `spans` of a line with those of `tokens` over them (sorted, in bytes).
+///
+/// Not all: a keyword only where the grammar sees a variable (`value` in C#),
+/// a variable not over a label, and a module not over a primitive type
+/// (`usize`, while rust-analyzer loads the project).
 pub fn over(spans: &[Span], tokens: &[Span]) -> Vec<Span> {
+    let counts = |t: &&Span| {
+        let below = spans.get(spans.partition_point(|s| s.end <= t.start));
+        let below = below
+            .filter(|s| s.start <= t.start)
+            .map(|s| s.highlight.name());
+        match t.highlight.name() {
+            "keyword" => below == Some("variable"),
+            "variable" => below != Some("label"),
+            "variable.module" => below != Some("type.builtin"),
+            _ => true,
+        }
+    };
+    let tokens: Vec<Span> = tokens.iter().filter(counts).copied().collect();
     let mut out = Vec::with_capacity(spans.len() + tokens.len());
     let mut first = 0;
     for s in spans {
@@ -196,7 +225,7 @@ pub fn over(spans: &[Span], tokens: &[Span]) -> Vec<Span> {
             out.push(Span { start, ..*s });
         }
     }
-    out.extend_from_slice(tokens);
+    out.extend_from_slice(&tokens);
     out.sort_by_key(|s| s.start);
     out
 }
@@ -232,8 +261,10 @@ impl App {
         let request = self.lsp.manager().and_then(|m| {
             let target = m.target(key.doc)?;
             let legend = legend(m.server_of(key.doc)?.capabilities.as_ref()?)?;
-            let types = legend.token_types.iter();
-            let colors: Vec<_> = types.map(|t| highlight(t.as_str())).collect();
+            let types = legend.token_types.iter().map(|t| t.as_str());
+            let colors: Vec<_> = types.clone().map(highlight).collect();
+            // Only rust-analyzer has it.
+            let guesses = types.into_iter().any(|t| t == "const");
             let rope = m.versions(key.doc)?.0.text()?.clone();
             let params = SemanticTokensParams {
                 text_document: TextDocumentIdentifier { uri: target.uri },
@@ -248,7 +279,13 @@ impl App {
                     Some(SemanticTokensResult::Partial(t)) => t.data,
                     None => Vec::new(),
                 };
-                Ok(Arc::new(decode(&data, &colors, &rope, target.encoding)))
+                Ok(Arc::new(decode(
+                    &data,
+                    &colors,
+                    guesses,
+                    &rope,
+                    target.encoding,
+                )))
             };
             Some((id, tokens))
         });
@@ -311,7 +348,7 @@ mod tests {
             t(0, 0, 3, 9),
             t(0, 4, 50, 0),
         ];
-        let tokens = decode(&data, &colors, &rope, Encoding::Utf16);
+        let tokens = decode(&data, &colors, false, &rope, Encoding::Utf16);
         assert_eq!(tokens, [token(2, 3, A), token(4, 7, B), token(13, 16, A)]);
     }
 
@@ -326,7 +363,7 @@ mod tests {
             token_type: 0,
             token_modifiers_bitset: 0,
         });
-        let tokens = decode(&data, &[highlight("const")], &rope, Encoding::Utf8);
+        let tokens = decode(&data, &[highlight("const")], true, &rope, Encoding::Utf8);
         let names: Vec<_> = tokens
             .iter()
             .map(|t| (t.start, t.highlight.name()))
@@ -382,6 +419,25 @@ mod tests {
             ]
         );
         assert_eq!(over(&below, &[]), below);
+
+        let named = |start, end, name| span(start, end, Highlight::resolve(name).unwrap());
+        // `value` and `if` in C#, a label, `usize` in Rust.
+        let below = [
+            named(0, 5, "variable"),
+            named(6, 8, "keyword.control"),
+            named(9, 13, "label"),
+            named(14, 19, "type.builtin"),
+        ];
+        let above = [
+            named(0, 5, "keyword"),
+            named(6, 8, "keyword"),
+            named(9, 13, "variable"),
+            named(14, 19, "variable.module"),
+        ];
+        assert_eq!(
+            over(&below, &above),
+            [above[0], below[1], below[2], below[3]]
+        );
     }
 
     #[test]
@@ -396,19 +452,25 @@ mod tests {
         let function = highlight("function").unwrap();
         let tokens = |app: &App| app.semantic.of(doc).to_vec();
         wait(&mut ui, events, "token", |app| !tokens(app).is_empty());
-        // `let` is a keyword: not the server's.
-        assert_eq!(tokens(&ui.app), [token(11, 18, function)]);
+        let keyword = highlight("keyword").unwrap();
+        assert_eq!(
+            tokens(&ui.app),
+            [token(0, 3, keyword), token(11, 18, function)]
+        );
         ui.frame();
         ui.shot("semantic");
 
         ui.type_text("(");
-        assert_eq!(tokens(&ui.app), [token(12, 19, function)]);
+        assert_eq!(
+            tokens(&ui.app),
+            [token(1, 4, keyword), token(12, 19, function)]
+        );
         ui.app.execute(Command::SetCursor {
             pos: 26,
             extend: false,
         });
         ui.type_text("esempio ");
-        wait(&mut ui, events, "due token", |app| tokens(app).len() == 2);
+        wait(&mut ui, events, "due token", |app| tokens(app).len() == 3);
 
         ui.app.settings.config.editor.semantic_tokens = false;
         ui.send(Message::Fs(Vec::new()));

@@ -190,7 +190,8 @@ crates/config (editor-config) serde, toml 1, directories; nessuna dipendenza di 
   last_folder.rs  ultima cartella aperta, cartelle recenti, elenco delle finestre aperte
   keys.rs         combinazioni di tasti: Binding, Chord, parsing e Display
   theme.rs        temi: Rgba, Ui/Diagnostics (macro `colors!`), integrati, inherits
-  ../themes/      carapace.toml, light.toml ("Chiaro") e vscode.toml ("VS Code"), con include_str!
+  ../themes/      carapace.toml, light.toml ("Chiaro"), vscode.toml ("VS Code") e
+                  visualstudio.toml ("Visual Studio 2026"), con include_str!
 crates/project (editor-project) ignore, notify-debouncer-full; nessuna dipendenza di UI
   tree.rs         Tree: albero dei file (cartelle lette quando si aprono, ignorati
                   marcati, tastiera, reveal, refresh, rename di cartelle)
@@ -757,8 +758,13 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
   `YAML_KEYS`, `SHELL_FIRST`): vince il primo pattern. "Shell" è la grammatica di bash, anche per
   zsh e per `.env`.
 - `keyword.control` (`if`, `for`, `return`, `import`...): i `*_CONTROL`, `RUST_FIRST` e `SHELL_FIRST`, con le
-  parole delle grammatiche di VS Code. Solo il tema "VS Code" gli dà un colore; negli altri vale
-  quello di `keyword`.
+  parole delle grammatiche di VS Code. Solo i temi "VS Code" e "Visual Studio 2026" gli danno un
+  colore; negli altri vale quello di `keyword`.
+- C#: la grammatica comincia con "ogni nome è una variabile", che vince sul resto: `C_SHARP_FIRST` dice
+  cos'è un nome da dove sta. Nomi che ricadono sul genitore dove un tema non li ha: `type.struct`,
+  `type.interface`, `type.enum`, `type.parameter`, `type.builtin.keyword` (`int`), `constructor.member`
+  (voci di un enum), `variable.module`. I colori vengono dai file di VS Code (grammatica e token di
+  Roslyn, `keyword` e `controlKeyword`) e di Visual Studio 2026 (`*.pkgdef`).
 - Markdown: Corsivo e grassetto sono `text.emphasis` (corsivo nel tema) e `text.strong`
   (un colore: cosmic-text sceglie il font per parola). Il codice nei blocchi resta senza
   colori nell'editor.
@@ -797,9 +803,10 @@ diagnostiche a fine riga: `[editor] inline_diagnostics`.
   risolve nel nome più lungo che ne è prefisso per componenti
   (`function.method.call` → `function.method`), una volta sola al caricamento.
 - Parentesi per livello (`brackets.rs`): `punctuation.bracket.1`, `.2`, `.3` e da capo, dall'albero e non
-  dalle query; una parentesi senza compagna non ha livello. Tutti i tipi contano insieme, `<>` solo per
-  i tipi di C# e TypeScript; niente in HTML e Markdown, come in VS Code. Solo il tema "VS Code" dà
-  loro un colore. Di un nodo con molti figli si guardano solo i primi, gli ultimi e i visibili.
+  dalle query; una senza compagna è `punctuation.bracket.unmatched`: dove l'albero ha errori si abbinano
+  nell'ordine del testo, saltando ciò che errori non ne ha (al più `MAX_NODES` nodi, poi niente rosso). Tutti i tipi contano insieme, `<>` solo per
+  i tipi di C# e TypeScript; niente in HTML e Markdown, come in VS Code. Solo i temi "VS Code" e "Visual
+  Studio 2026" danno loro un colore. Di un nodo con molti figli si guardano solo i primi, gli ultimi e i visibili.
 - `bracket_pair(byte)`: la parentesi subito dopo il cursore (o prima) e la sua
   compagna tra i figli dello stesso nodo padre. Le parentesi dentro stringhe e
   commenti non sono nodi `(`/`)` e quindi sono ignorate.
@@ -1758,9 +1765,9 @@ iced non permette.
 ### Semantic tokens (`semantic.rs`)
 - `[editor] semantic_tokens` (di default sì, anche nelle impostazioni). Si chiedono con
   `App::pull` (vedi Inlay hint), sempre `full`; decodificati in char fuori dal thread della UI.
-- Solo i **nomi** (`highlight`: tipo del server → nome di `NAMES`; i modificatori sono ignorati):
-  parole chiave, stringhe, commenti, numeri e operatori restano a tree-sitter, che li distingue
-  meglio (`augmentsSyntaxTokens`). Un tipo di token sconosciuto non colora niente.
+- Solo i **nomi** (`highlight`: tipo del server → nome di `NAMES`; i modificatori sono ignorati; una
+  parola chiave solo dove tree-sitter vede una variabile, come `value` in C#): stringhe, commenti,
+  numeri e operatori restano a tree-sitter, che li distingue meglio (`augmentsSyntaxTokens`). Un tipo di token sconosciuto non colora niente.
 - Mentre carica il progetto rust-analyzer chiama `const` ogni nome usato come valore: uno con lettere
   minuscole diventa una variabile (`guessed`), finché con `semanticTokens/refresh` arrivano quelli giusti.
 - Una modifica sposta i token e toglie quelli che tocca (`moved`, un solo passaggio): fino alla

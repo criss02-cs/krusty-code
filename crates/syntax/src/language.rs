@@ -250,7 +250,11 @@ pub static LANGUAGES: [LanguageConfig; 14] = [
         &["cs", "csx"],
         &[],
         || tree_sitter_c_sharp::LANGUAGE.into(),
-        &[C_SHARP_CONTROL, tree_sitter_c_sharp::HIGHLIGHTS_QUERY],
+        &[
+            C_SHARP_CONTROL,
+            C_SHARP_FIRST,
+            tree_sitter_c_sharp::HIGHLIGHTS_QUERY,
+        ],
         &[outline::C_SHARP],
     ),
     LanguageConfig::new(
@@ -370,12 +374,85 @@ const TYPESCRIPT_CONTROL: &str = r#"
 /// Not the `if` of the preprocessor, nor `default(T)`.
 const C_SHARP_CONTROL: &str = r#"
 (preproc_if "if" @keyword)
-["break" "case" "catch" "continue" "do" "else" "finally" "for" "foreach" "goto"
-  "if" "lock" "return" "switch" "throw" "try" "using" "when" "while"
-  "yield"] @keyword.control
+["await" "break" "case" "catch" "continue" "do" "else" "finally" "for" "foreach"
+  "goto" "if" "return" "switch" "throw" "try" "when" "while" "yield"] @keyword.control
 (foreach_statement "in" @keyword.control)
 (switch_section "default" @keyword.control)
 (goto_statement "default" @keyword.control)
+"#;
+
+/// The rules of the grammar begin with "every name is a variable", which would
+/// win over the others: these are what a name is by where it stands.
+const C_SHARP_FIRST: &str = r#"
+(predefined_type) @type.builtin.keyword
+((identifier) @keyword (#eq? @keyword "dynamic"))
+(invocation_expression
+  function: (identifier) @keyword (#eq? @keyword "nameof"))
+(discard) @keyword
+["and" "fixed" "not" "or"] @keyword
+
+(using_directive name: (identifier) @type)
+(using_directive (identifier) @variable.module)
+(using_directive (qualified_name name: (identifier) @variable.module))
+(namespace_declaration name: (identifier) @variable.module)
+(namespace_declaration
+  name: (qualified_name name: (identifier) @variable.module))
+(file_scoped_namespace_declaration name: (identifier) @variable.module)
+(file_scoped_namespace_declaration
+  name: (qualified_name name: (identifier) @variable.module))
+(qualified_name qualifier: (identifier) @variable.module)
+(qualified_name
+  qualifier: (qualified_name name: (identifier) @variable.module))
+(qualified_name name: (identifier) @type)
+
+; Before the generic types.
+(invocation_expression
+  function: (generic_name (identifier) @function))
+(invocation_expression
+  function: (member_access_expression
+    name: (generic_name (identifier) @function.method)))
+
+(interface_declaration name: (identifier) @type.interface)
+(class_declaration name: (identifier) @type)
+(enum_declaration name: (identifier) @type.enum)
+(struct_declaration name: (identifier) @type.struct)
+(record_declaration name: (identifier) @type)
+(delegate_declaration name: (identifier) @type)
+(constructor_declaration name: (identifier) @constructor)
+(destructor_declaration name: (identifier) @constructor)
+(attribute name: (identifier) @type)
+(generic_name (identifier) @type)
+(type_parameter name: (identifier) @type.parameter)
+(type_argument_list (identifier) @type)
+(type_parameter_constraints_clause (identifier) @type)
+(as_expression right: (identifier) @type)
+(is_expression right: (identifier) @type)
+(base_list (identifier) @type)
+(_ type: (identifier) @type)
+(_ returns: (identifier) @type)
+
+(method_declaration name: (identifier) @function.method)
+(local_function_statement name: (identifier) @function)
+(invocation_expression function: (identifier) @function)
+(invocation_expression
+  function: (member_access_expression name: (identifier) @function.method))
+(invocation_expression
+  function: (member_binding_expression name: (identifier) @function.method))
+
+(enum_member_declaration name: (identifier) @constructor.member)
+(field_declaration
+  (modifier) @_const
+  (variable_declaration (variable_declarator name: (identifier) @constant))
+  (#eq? @_const "const"))
+(local_declaration_statement
+  (modifier) @_const
+  (variable_declaration (variable_declarator name: (identifier) @constant))
+  (#eq? @_const "const"))
+(labeled_statement (identifier) @label)
+(goto_statement (identifier) @label)
+(parameter name: (identifier) @variable.parameter)
+(implicit_parameter) @variable.parameter
+(preproc_region content: (preproc_arg) @string)
 "#;
 
 const CSS_CONTROL: &str = r#"

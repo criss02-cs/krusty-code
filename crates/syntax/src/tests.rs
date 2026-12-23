@@ -771,6 +771,45 @@ fn numbers_of_rust_are_not_constants() {
     );
 }
 
+/// Without a server: the first rule of the grammar makes every name a variable.
+#[test]
+fn names_of_c_sharp() {
+    let f = Fixture::new(
+        "C#",
+        "using System.Text;\n\
+         [Flags] enum E { Uno }\n\
+         interface I<T> {}\n\
+         struct S { const int Max = 1; }\n\
+         class C : B { void F(List<A> a) { a.G(); H<int>(); goto fine; fine: ; } }\n\
+         class D { string N(object o) => o is not null ? nameof(o) : null; }\n",
+    );
+    for (line, text, name) in [
+        (0, "using", "keyword"),
+        (0, "System", "variable.module"),
+        (0, "Text", "variable.module"),
+        (1, "Flags", "type"),
+        (1, "E", "type.enum"),
+        (1, "Uno", "constructor.member"),
+        (2, "I", "type.interface"),
+        (2, "T", "type.parameter"),
+        (3, "S", "type.struct"),
+        (3, "int", "type.builtin.keyword"),
+        (3, "Max", "constant"),
+        (4, "C", "type"),
+        (4, "B", "type"),
+        (4, "F", "function.method"),
+        (4, "List", "type"),
+        (4, "A", "type"),
+        (4, "G", "function.method"),
+        (4, "H", "function"),
+        (4, "fine", "label"),
+        (5, "not", "keyword"),
+        (5, "nameof", "keyword"),
+    ] {
+        assert_eq!(names(&f, &[(line, text)]), [name], "{text}");
+    }
+}
+
 #[test]
 fn control_words_have_their_own_name() {
     let check = |lang: &str, text: &str, control: &[(usize, &str)], plain: &[(usize, &str)]| {
@@ -832,7 +871,7 @@ fn control_words_have_their_own_name() {
     );
 }
 
-/// The levels of the brackets of `text`, `-` for those without.
+/// The levels of the brackets of `text`: `-` without one, `x` without a partner.
 fn levels(f: &Fixture, lines: std::ops::Range<usize>) -> String {
     let rope = f.doc.rope();
     let spans = f.syntax.highlight_lines(rope, lines.clone());
@@ -842,7 +881,11 @@ fn levels(f: &Fixture, lines: std::ops::Range<usize>) -> String {
         for (i, _) in text.match_indices(['(', ')', '[', ']', '{', '}', '<', '>']) {
             let span = spans.iter().find(|s| s.start <= i && i < s.end);
             let level = span.and_then(|s| s.highlight.name().strip_prefix("punctuation.bracket."));
-            out += level.unwrap_or("-");
+            out += match level {
+                Some("unmatched") => "x",
+                Some(level) => level,
+                None => "-",
+            };
         }
     }
     out
@@ -859,7 +902,15 @@ fn brackets_have_the_level_they_are_nested_at() {
     // Not in strings and comments, nor the `<` of Rust.
     check("Rust", "fn f(a: Vec<u8>) { g(\"(\"); } // (", "1--112-21-");
     // Without a partner.
-    check("Rust", "fn f() { ) }", "111-1");
+    check("Rust", "fn f() { ) }", "111x1");
+    check("Rust", "fn f() { g(1; }\nfn h() {}\n", "111x11111");
+    check("Rust", "fn f() {\nfn h() { g([1]); }\n", "11x22231132");
+    check("JSON", "[1, {\"a\": 2]", "1x1");
+    check("TypeScript", "f(`${a}`, [1);\n", "1--x1");
+    check("Python", "f(f\"{x}\"\n", "x--");
+    check("Shell", "case $a in\nx) b ;;\nesac\n(c\n", "-x");
+    check("SCSS", "a { b: #{$c}; }\n}\n", "1--1x");
+    check("HTML", "<p>(a</p><script>f([)</script>", "-------1x1--");
     check("JSON", "{\"a\": [[1], {}]}", "12333321");
     check("Python", "f([1], f\"{x}\")", "122--1");
     check(

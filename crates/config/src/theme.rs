@@ -253,10 +253,11 @@ struct ThemeFile {
 const DARK: &str = include_str!("../themes/carapace.toml");
 const LIGHT: &str = include_str!("../themes/light.toml");
 const VSCODE: &str = include_str!("../themes/vscode.toml");
+const VISUAL_STUDIO: &str = include_str!("../themes/visualstudio.toml");
 
 /// The built-in themes (complete: every color is set).
 pub fn builtin() -> Vec<Theme> {
-    [DARK, LIGHT, VSCODE]
+    [DARK, LIGHT, VSCODE, VISUAL_STUDIO]
         .iter()
         .filter_map(|text| match parse_complete(text) {
             Ok(theme) => Some(theme),
@@ -384,13 +385,15 @@ mod tests {
         parse_complete(DARK).unwrap();
         parse_complete(LIGHT).unwrap();
         parse_complete(VSCODE).unwrap();
+        parse_complete(VISUAL_STUDIO).unwrap();
         let themes = builtin();
-        assert_eq!(themes.len(), 3);
+        assert_eq!(themes.len(), 4);
         assert!(find(&themes, "carapace").is_some());
         // The name before the restyling.
         assert_eq!(find(&themes, "scuro"), find(&themes, "Carapace"));
         assert!(find(&themes, "Chiaro").is_some());
         assert!(find(&themes, "vs code").is_some());
+        assert!(find(&themes, "visual studio 2026").is_some());
     }
 
     #[test]
