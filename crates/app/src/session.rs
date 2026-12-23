@@ -236,6 +236,8 @@ impl App {
             visible: self.sidebar.visible,
             width: self.sidebar.width,
             view: self.sidebar.mode.id().to_owned(),
+            outline_height: self.outline.height,
+            files_height: self.git.files_height,
         };
         session.terminal = self.terminals.session();
         session.breakpoints = self.saved_breakpoints();
@@ -378,6 +380,8 @@ impl App {
         }
         self.sidebar.visible = session.sidebar.visible;
         self.sidebar.width = file_tree::clamp_width(session.sidebar.width);
+        self.outline.height = session.sidebar.outline_height;
+        self.git.files_height = session.sidebar.files_height;
         if let Some(mode) = file_tree::Mode::by_id(&session.sidebar.view) {
             self.sidebar.mode = mode;
         }
@@ -568,6 +572,8 @@ mod tests {
         ui.chord("n", MOD);
         ui.type_text("mai salvato è");
         ui.app.sidebar.width = 300.0;
+        ui.app.outline.height = Some(150.0);
+        ui.app.git.files_height = Some(90.0);
         ui.app.sidebar.mode = file_tree::Mode::Git;
         let before = tabs(&ui);
         assert_eq!(before.len(), 2);
@@ -581,6 +587,8 @@ mod tests {
         assert_eq!(ui.app.primary().head, 13);
         assert!(ui.app.doc().is_modified());
         assert_eq!(ui.app.sidebar.width, 300.0);
+        assert_eq!(ui.app.outline.height, Some(150.0));
+        assert_eq!(ui.app.git.files_height, Some(90.0));
         assert_eq!(ui.app.sidebar.mode, file_tree::Mode::Git);
         assert!(matches!(
             ui.app.snapshot().session.layout,

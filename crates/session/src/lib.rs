@@ -145,6 +145,11 @@ pub struct Sidebar {
     pub visible: bool,
     pub width: f32,
     pub view: String,
+    /// The heights chosen with the mouse; missing in older versions.
+    #[serde(default)]
+    pub outline_height: Option<f32>,
+    #[serde(default)]
+    pub files_height: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

@@ -42,7 +42,8 @@ const SIZE: u32 = 13;
 const MAX_LINES: usize = 300;
 /// Files shown in the list, at most.
 const MAX_FILES: usize = 1000;
-/// Height of the list of the files, at most, above the commits.
+/// Height of the list of the files, at most, above the commits, until
+/// another is chosen with the mouse.
 const FILES_HEIGHT: f32 = 280.0;
 
 /// A row chosen in a list of the omnibar.
@@ -86,6 +87,9 @@ pub enum Msg {
     MoreCommits,
     /// The title of the commits: hides or shows them.
     ToggleCommits,
+    /// The edge above the commits was dragged: the height of the files
+    /// (None: as many as they are).
+    ResizeFiles(Option<f32>),
     /// A click on a commit: hides or shows its files.
     ToggleCommit(Oid),
     /// The files of a commit (None: the reading failed).
@@ -219,6 +223,8 @@ pub struct Git {
     open: Vec<PathBuf>,
     /// Bumped when index or commits change: the reference texts too.
     commits: u64,
+    /// The height of the changed files chosen with the mouse.
+    pub files_height: Option<f32>,
     docs: HashMap<(DocId, Against), DocGit>,
     pub popup: Option<Popup>,
     pub compare: Option<Compare>,
@@ -245,6 +251,7 @@ impl Default for Git {
     fn default() -> Self {
         Self {
             snapshot: None,
+            files_height: None,
             folder: 0,
             stale: true,
             running: false,
@@ -343,6 +350,7 @@ impl Git {
                 !self.history.collapsed,
                 FILES_HEIGHT,
             )
+            .resizable(self.files_height, Msg::ResizeFiles)
             .into()
         };
         // Above, outside what changes when the commits arrive: the field
@@ -756,6 +764,7 @@ impl App {
             Msg::Log(key, log) => self.log_read(key, log),
             Msg::MoreCommits => self.more_commits(),
             Msg::ToggleCommits => self.git.history.toggle(),
+            Msg::ResizeFiles(height) => self.git.files_height = height,
             Msg::ToggleCommit(oid) => return self.toggle_commit(oid),
             Msg::CommitFiles(oid, files) => self.git.history.files_read(oid, files),
             Msg::OpenPast(oid, index) => return self.open_past(oid, index),

@@ -597,6 +597,20 @@ mod tests {
         ui.click_on("COMMIT");
         assert!(!ui.app.git.history.collapsed);
 
+        // The edge above the title is dragged: the files get 60 pixels more.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        ui.frame();
+        let title = |ui: &mut Ui| ui.find("COMMIT").center();
+        let from = title(&mut ui);
+        let edge = from.y - crate::ui::ROW / 2.0 - crate::ui::GRID;
+        ui.move_to(from.x, edge);
+        ui.press();
+        ui.move_to(from.x, edge + 60.0);
+        ui.release();
+        assert!((title(&mut ui).y - (from.y + 60.0)).abs() <= 1.0);
+        ui.shot("git-resized");
+        assert!(!ui.app.git.history.collapsed);
+
         // "Mostra altri" reads one more page.
         for i in 0..PAGE {
             commit(&format!("commit {i}"));

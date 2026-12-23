@@ -1,5 +1,6 @@
 //! Due parti una sopra l'altra, con un titolo in mezzo: quella sotto si apre
-//! e si chiude scorrendo, e il titolo scende in fondo.
+//! e si chiude scorrendo, e il titolo scende in fondo. Il bordo sopra il
+//! titolo si trascina per scegliere le altezze.
 
 use std::time::Duration;
 
@@ -12,14 +13,22 @@ use iced::time::Instant;
 use iced::{Element, Event, Length, Point, Rectangle, Size, Theme, Vector, window};
 
 use super::Renderer;
+use crate::ui::{GRID, ROW};
 
 const DURATION: Duration = Duration::from_millis(220);
+/// Height left to each part by dragging the edge, at least.
+const MIN: f32 = 2.0 * ROW;
+
+type OnResize<'a, Message> = Box<dyn Fn(Option<f32>) -> Message + 'a>;
 
 pub struct Fold<'a, Message> {
     /// Above, title, below.
     children: [Element<'a, Message>; 3],
     open: bool,
     limit: Limit,
+    /// The height chosen for the limited part, instead of its own.
+    chosen: Option<f32>,
+    on_resize: Option<OnResize<'a, Message>>,
 }
 
 /// Which part has a maximum height when both are shown: the other takes the rest.
@@ -42,6 +51,8 @@ impl<'a, Message> Fold<'a, Message> {
             children: [top.into(), title.into(), bottom.into()],
             open,
             limit: Limit::Top(max_top),
+            chosen: None,
+            on_resize: None,
         }
     }
 
@@ -57,14 +68,95 @@ impl<'a, Message> Fold<'a, Message> {
             children: [top.into(), title.into(), bottom.into()],
             open,
             limit: Limit::Bottom(max_bottom),
+            chosen: None,
+            on_resize: None,
         }
     }
+
+    /// The edge above the title can be dragged: `on_resize` gets the height
+    /// of the limited part, or `None` (a double click) for its own again.
+    pub fn resizable(
+        mut self,
+        chosen: Option<f32>,
+        on_resize: impl Fn(Option<f32>) -> Message + 'a,
+    ) -> Self {
+        self.chosen = chosen;
+        self.on_resize = Some(Box::new(on_resize));
+        self
+    }
+
+    /// Where the edge is taken; not while the part below is closed or moving.
+    fn grip(&self, layout: Layout<'_>, state: &State) -> Option<Rectangle> {
+        let ready = self.on_resize.is_some() && self.open && state.progress >= 1.0;
+        let title = layout.child(1).bounds();
+        ready.then_some(Rectangle {
+            y: title.y - GRID,
+            height: 2.0 * GRID,
+            ..title
+        })
+    }
+
+    /// Dragging the edge; whether the event was for it.
+    fn drag(
+        &self,
+        state: &mut State,
+        event: &mouse::Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        shell: &mut Shell<'_, Message>,
+    ) -> bool {
+        let Some(on_resize) = &self.on_resize else {
+            return false;
+        };
+        let title = layout.child(1).bounds();
+        match event {
+            mouse::Event::ButtonPressed(mouse::Button::Left) => {
+                let over = |grip| cursor.position_over(grip);
+                let Some(at) = self.grip(layout, state).and_then(over) else {
+                    return false;
+                };
+                let click = mouse::Click::new(at, mouse::Button::Left, state.last_click);
+                state.last_click = Some(click);
+                if click.kind() == mouse::click::Kind::Double {
+                    shell.publish(on_resize(None));
+                } else {
+                    state.grab = Some(at.y - title.y);
+                }
+            }
+            mouse::Event::CursorMoved { position } => {
+                let Some(grab) = state.grab else {
+                    return false;
+                };
+                let bounds = layout.bounds();
+                let free = bounds.height - title.height;
+                let top = position.y - grab - bounds.y;
+                let height = match self.limit {
+                    Limit::Top(_) => top,
+                    Limit::Bottom(_) => free - top,
+                };
+                shell.publish(on_resize(Some(within(height, free))));
+            }
+            mouse::Event::ButtonReleased(mouse::Button::Left) => {
+                return state.grab.take().is_some();
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// A height that leaves some room to the other part.
+fn within(height: f32, free: f32) -> f32 {
+    height.min(free - MIN).max(MIN).min(free).max(0.0).round()
 }
 
 struct State {
     animation: Animation<bool>,
     /// From 0 (closed) to 1, for the layout.
     progress: f32,
+    /// While the edge is dragged: how far below it the mouse took it.
+    grab: Option<f32>,
+    last_click: Option<mouse::Click>,
 }
 
 impl State {
@@ -75,6 +167,8 @@ impl State {
                 .duration(DURATION)
                 .easing(Easing::EaseInOutCubic),
             progress: if open { 1.0 } else { 0.0 },
+            grab: None,
+            last_click: None,
         }
     }
 
@@ -107,9 +201,11 @@ fn visible(layout: Layout<'_>) -> Rectangle {
     }
 }
 
-/// The mouse for each child: not over what is hidden.
+/// The mouse for each child: not over what is hidden, nor while dragging.
 fn cursor_for(i: usize, layout: Layout<'_>, cursor: mouse::Cursor, state: &State) -> mouse::Cursor {
-    if i < 2 || state.progress >= 1.0 || cursor.is_over(visible(layout)) {
+    if state.grab.is_some() {
+        mouse::Cursor::Unavailable
+    } else if i < 2 || state.progress >= 1.0 || cursor.is_over(visible(layout)) {
         cursor
     } else {
         mouse::Cursor::Unavailable
@@ -149,9 +245,12 @@ impl<Message> Widget<Message, Theme, Renderer> for Fold<'_, Message> {
         let height = title.size().height;
         let free = (size.height - height).max(0.0);
         // The height of the part above when the other is open.
-        let opened = match self.limit {
-            Limit::Top(max) => child(0, 0.0, free.min(max)).size().height,
-            Limit::Bottom(max) => free - child(2, 0.0, free.min(max)).size().height,
+        let chosen = self.chosen.map(|height| within(height, free));
+        let opened = match (self.limit, chosen) {
+            (Limit::Top(_), Some(height)) => height,
+            (Limit::Bottom(_), Some(height)) => free - height,
+            (Limit::Top(max), None) => child(0, 0.0, free.min(max)).size().height,
+            (Limit::Bottom(max), None) => free - child(2, 0.0, free.min(max)).size().height,
         };
         // Up: a missing fraction of a pixel would show a scrollbar.
         let top = (free + (opened - free) * progress).ceil().min(free);
@@ -206,6 +305,13 @@ impl<Message> Widget<Message, Theme, Renderer> for Fold<'_, Message> {
                 shell.request_redraw();
             }
         }
+        if let Event::Mouse(event) = event
+            && self.drag(state, event, layout, cursor, shell)
+        {
+            shell.capture_event();
+            shell.request_redraw();
+            return;
+        }
         for (i, child) in self.children.iter_mut().enumerate() {
             let cursor = cursor_for(i, layout, cursor, state);
             child.as_widget_mut().update(
@@ -230,6 +336,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Fold<'_, Message> {
         renderer: &Renderer,
     ) -> mouse::Interaction {
         let state = tree.state.downcast_ref::<State>();
+        let grip = self.grip(layout, state);
+        if state.grab.is_some() || grip.is_some_and(|grip| cursor.is_over(grip)) {
+            return mouse::Interaction::ResizingVertically;
+        }
         let children = self.children.iter().enumerate();
         let interactions = children.map(|(i, child)| {
             let cursor = cursor_for(i, layout, cursor, state);

@@ -26,7 +26,7 @@ use crate::{App, Message, background};
 
 const DELAY: Duration = Duration::from_millis(400);
 const SCROLL_ID: Id = Id::new("outline");
-/// Height of the section, at most.
+/// Height of the section, at most, until another is chosen with the mouse.
 const HEIGHT: f32 = 8.5 * ui::ROW;
 /// Symbols kept, at most.
 const MAX: usize = 5000;
@@ -153,6 +153,8 @@ pub enum Msg {
     Scrolled(f32),
     /// The title: the list opens or closes.
     Toggle,
+    /// The edge of the list was dragged: its height (None: its own again).
+    Resize(Option<f32>),
 }
 
 #[derive(Default)]
@@ -165,9 +167,15 @@ pub struct Outline {
     /// Where the list is scrolled to: only the rows around are built.
     top: f32,
     pub collapsed: bool,
+    /// The height chosen with the mouse.
+    pub height: Option<f32>,
 }
 
 impl Outline {
+    fn view_height(&self) -> f32 {
+        self.height.unwrap_or(HEIGHT)
+    }
+
     pub fn of(&self, doc: DocId) -> &[Symbol] {
         if self.doc == Some(doc) {
             &self.symbols
@@ -258,6 +266,8 @@ impl App {
         if other {
             self.outline = Outline {
                 doc: Some(key.doc),
+                collapsed: self.outline.collapsed,
+                height: self.outline.height,
                 ..Outline::default()
             };
         }
@@ -372,6 +382,7 @@ impl App {
             Msg::Jump(at) => return self.go_to(at),
             Msg::Scrolled(top) => self.outline.top = top,
             Msg::Toggle => self.outline.collapsed = !self.outline.collapsed,
+            Msg::Resize(height) => self.outline.height = height,
             Msg::Reveal(pane, path) => {
                 self.focus_pane(pane);
                 self.sidebar.reveal(&path);
@@ -391,7 +402,7 @@ impl App {
         let Some(i) = current else {
             return Task::none();
         };
-        let y = (i as f32 * ui::ROW - HEIGHT / 2.0).max(0.0);
+        let y = (i as f32 * ui::ROW - self.outline.view_height() / 2.0).max(0.0);
         self.outline.top = y;
         operation::scroll_to(
             SCROLL_ID,
@@ -415,7 +426,11 @@ impl App {
             ui::divider(theme),
             container(title).padding([GRID, 1.5 * GRID])
         ];
-        Fold::below(tree, title, list, open, HEIGHT).into()
+        Fold::below(tree, title, list, open, HEIGHT)
+            .resizable(self.outline.height, |height| {
+                Message::Outline(Msg::Resize(height))
+            })
+            .into()
     }
 
     /// The list of STRUTTURA; nothing for a text without symbols.
@@ -428,10 +443,11 @@ impl App {
         let current = self.outline.around(self.primary().head).last().copied();
         // Thousands of rows cost several ms per frame: only the visible ones,
         // with a margin, between two spaces as tall as the others.
+        let height = self.outline.view_height();
         let first = ((self.outline.top / ui::ROW) as usize)
             .saturating_sub(MARGIN)
             .min(symbols.len());
-        let last = (first + (HEIGHT / ui::ROW) as usize + 2 * MARGIN).min(symbols.len());
+        let last = (first + (height / ui::ROW) as usize + 2 * MARGIN).min(symbols.len());
         let gap = |rows: usize| space().height(rows as f32 * ui::ROW).into();
         let shown = symbols[first..last].iter().zip(first..).map(|(s, i)| {
             let state = if current == Some(i) {
@@ -459,7 +475,7 @@ impl App {
             .direction(ui::list_bar())
             .style(ui::scroll_style(theme.ui))
             .width(Length::Fill);
-        Some(container(list).max_height(HEIGHT).into())
+        Some(container(list).max_height(height).into())
     }
 
     /// The path of the document and the symbols around the cursor.
@@ -574,6 +590,33 @@ mod tests {
         assert_eq!(ui.app.primary().head, before);
         ui.click_on("STRUTTURA");
         assert!(!ui.app.outline.collapsed);
+        // Its edge is dragged: 100 pixels up, and never over the whole tree.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        ui.frame();
+        let title = |ui: &mut Ui| ui.find("STRUTTURA").center();
+        let from = title(&mut ui);
+        // The divider, above the title.
+        let edge = from.y - ui::ROW / 2.0 - GRID;
+        ui.move_to(from.x, edge);
+        ui.press();
+        ui.move_to(from.x, edge - 100.0);
+        assert!((title(&mut ui).y - (from.y - 100.0)).abs() <= 1.0);
+        ui.shot("outline-taller");
+        ui.move_to(from.x, 0.0);
+        ui.release();
+        let top = title(&mut ui).y;
+        assert!(top > 2.0 * ui::ROW);
+        let height = ui.app.outline.height;
+        assert!(height.is_some());
+        // Released: the mouse moves nothing any more.
+        ui.move_to(from.x, 300.0);
+        assert_eq!(ui.app.outline.height, height);
+        // A double click: as before.
+        let edge = top - ui::ROW / 2.0 - GRID;
+        ui.click(from.x, edge);
+        ui.click(from.x, edge);
+        assert_eq!(ui.app.outline.height, None);
+        assert_eq!(title(&mut ui), from);
         // The folder in the breadcrumb.
         ui.app.sidebar.visible = false;
         ui.frame();

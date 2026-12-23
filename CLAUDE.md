@@ -296,7 +296,8 @@ crates/app   (editor, bin `krustycode`) iced 0.14, arboard, rfd, nucleo, ignore,
   widget/long.rs  Piece: il layout di una riga, o del solo pezzo visibile se è lunghissima
   widget/diff.rs  DiffView: due testi affiancati in sola lettura (confronto di git)
   widget/inlay.rs Slots: gli inlay hint nello shaping di una riga, byte ↔ byte
-  widget/fold.rs  Fold: la parte sotto un titolo si apre e chiude con un'animazione (commit, struttura)
+  widget/fold.rs  Fold: la parte sotto un titolo si apre e chiude con un'animazione e si ridimensiona
+                  (commit, struttura)
   widget/row_tools.rs  righe strette: testo che finisce con "…", pulsanti sotto il mouse
   widget/terminal.rs TerminalView: disegno della griglia, tasti e mouse → TermEvent
   widget/layout.rs TextStyle (font, metriche, shaping colorato), LineLayout, LineCache
@@ -1075,7 +1076,9 @@ iced non permette.
   .gitignore (`/percorso` in fondo a quello della radice; solo non tracciati), Mostra in
   Esplora file / nel Finder (`explorer /select,`, `open -R`; su Linux la cartella), Mostra
   nell'albero. Le voci che non valgono per lo stato del file non ci sono.
-- **Commit** (`git/log.rs`), sotto le modifiche (al più 280 px, poi scorrono): quelli del
+- **Altezze** di COMMIT e STRUTTURA (`Fold::resizable`): si trascina il bordo sopra il titolo, con il
+  doppio click tornano quelle di sempre; almeno 2 righe per parte. Stanno nella sessione.
+- **Commit** (`git/log.rs`), sotto le modifiche (al più 280 px, poi scorrono, o l'altezza scelta): quelli del
   branch attuale e del remoto che segue, per data (gli ordinamenti topologici leggono prima
   tutta la storia), 200 alla volta ("Mostra altri"). Letti solo con la vista aperta, di nuovo
   quando cambia `(folder, commits, limite)`. Anello = HEAD, ↑ = in nessun branch remoto
