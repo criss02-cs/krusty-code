@@ -1734,6 +1734,9 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
         };
         let left = |piece: &Piece| piece.left(geo.origin_x, state.scroll.x);
 
+        // The first and the last line may be cut: what marks them ends with
+        // the editor. No `return` before the end of the layer.
+        renderer.start_layer(bounds);
         for &line in &cursor_lines {
             renderer.fill_quad(
                 quad(Rectangle {
@@ -1952,6 +1955,8 @@ impl<Message> Widget<Message, Theme, Renderer> for EditorView<'_, Message> {
                 }
             }
         }
+
+        renderer.end_layer();
 
         // In layers of their own: the software renderer of iced ignores
         // `clip_bounds` for raw text.

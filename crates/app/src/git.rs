@@ -1404,6 +1404,48 @@ mod tests {
         assert_eq!(ui.app.doc().rope().to_string(), edited);
     }
 
+    /// The lines cut by the top and by the bottom of the editor: what marks
+    /// them ends with it.
+    #[test]
+    fn marks_stay_inside_the_editor() {
+        let (_dir, mut ui) = repo("git-clip");
+        let all = {
+            let rope = ui.app.doc().rope();
+            (0..30)
+                .map(|line| (rope.line_to_char(line), rope.line_to_char(line) + 4, "RIGA"))
+                .map(|(from, to, text)| (from, to, text.to_owned()))
+                .collect()
+        };
+        ui.app.execute(Command::ReplaceRanges(all));
+        ui.send(Message::Fs(Vec::new()));
+        ui.wait("modifiche", |app| kinds(app) == [(0..30, Kind::Modified)]);
+        let editor = ui.bounds(widget::EDITOR_ID);
+        let (x, _, height) = ui.mark_position();
+        // The pixels around the mark, in a strip as high as a line.
+        let strip = |shot: &[u8], top: f32| -> Vec<[u8; 4]> {
+            let rows = (top * 2.0) as usize..((top + height) * 2.0) as usize;
+            let columns = ((x - 6.0) * 2.0) as usize..((x + 6.0) * 2.0) as usize;
+            rows.flat_map(|y| columns.clone().map(move |x| (y * 2000 + x) * 4))
+                .map(|at| [shot[at], shot[at + 1], shot[at + 2], shot[at + 3]])
+                .collect()
+        };
+        let mark = crate::theme::color(ui.app.theme.git.modified).into_rgba8();
+        let above = editor.y - height;
+        let below = (editor.y + editor.height).ceil();
+        ui.move_to(editor.center_x(), editor.center_y());
+        let whole = ui.shot("git-clip-whole");
+        assert!(strip(&whole, editor.y).contains(&mark));
+        // A third of a line: the first one is also that of the cursor.
+        ui.wheel(-0.1);
+        ui.frame();
+        let cut = ui.shot("git-clip-cut");
+        assert!(cut != whole, "scrolled");
+        assert!(strip(&cut, above) == strip(&whole, above));
+        for shot in [&whole, &cut] {
+            assert!(!strip(shot, below).contains(&mark));
+        }
+    }
+
     #[test]
     fn the_list_opens_files_on_their_changes() {
         let (dir, mut ui) = repo("git-list");
