@@ -1,0 +1,4 @@
+# Il runtime di Visual C++ dentro l'exe: su un Windows appena installato VCRUNTIME140.dll non c'è,
+# e l'editor non partirebbe.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

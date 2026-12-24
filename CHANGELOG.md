@@ -3,6 +3,13 @@
 What changes for those who use Krusty Code. The section of a version is also the text of its
 release, and what the editor shows when it finds an update.
 
+## 0.5.1
+
+- **Windows**: the editor also starts where the Visual C++ runtime is not installed; it asked for a
+  missing `VCRUNTIME140.dll`.
+- Of a line cut by the edge of the editor, the marks (git changes, errors, the line of the debugger)
+  no longer come out of it.
+
 ## 0.5.0
 
 - **The interface is now in English too**, besides Italian. The installer asks for the language;

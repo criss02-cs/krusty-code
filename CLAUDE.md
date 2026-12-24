@@ -78,6 +78,9 @@ $env:EDITOR_LSP_LOG = "lsp.log"; cargo run -p editor -- <file>   # log LSP con i
 - **CI** (`.github/workflows/ci.yml`): a ogni push su `main` e a ogni pull request `fmt` (Linux), poi
   clippy e test su Windows e macOS, con `--locked`: dopo un cambio di versione serve il `Cargo.lock`
   aggiornato (`cargo update --workspace --offline`).
+- **Runtime di Visual C++** dentro l'exe (`.cargo/config.toml`, `crt-static`): altrimenti l'editor non
+  parte dove manca `VCRUNTIME140.dll`. Una variabile `RUSTFLAGS` sostituirebbe quell'opzione; la
+  release lo controlla.
 - `tree-sitter-scss` viene da un commit del suo repository (`[patch.crates-io]`): la 1.0.0 su
   crates.io non compila con MSVC. Da togliere con la prossima versione.
 - **Release**: alzare `version` nel `Cargo.toml` del workspace e nelle dipendenze `editor-*` dei

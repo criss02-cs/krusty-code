@@ -1222,7 +1222,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "editor"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -1258,7 +1258,7 @@ dependencies = [
 
 [[package]]
 name = "editor-config"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "directories",
  "editor-i18n",
@@ -1269,7 +1269,7 @@ dependencies = [
 
 [[package]]
 name = "editor-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "criterion",
  "editor-i18n",
@@ -1285,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "editor-dap"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "editor-i18n",
  "editor-lsp",
@@ -1298,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "editor-git"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "editor-i18n",
  "gix",
@@ -1307,7 +1307,7 @@ dependencies = [
 
 [[package]]
 name = "editor-i18n"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "regex",
  "sys-locale",
@@ -1316,7 +1316,7 @@ dependencies = [
 
 [[package]]
 name = "editor-log"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -1324,7 +1324,7 @@ dependencies = [
 
 [[package]]
 name = "editor-lsp"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "editor-core",
  "editor-i18n",
@@ -1340,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "editor-project"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "editor-core",
  "editor-i18n",
@@ -1353,7 +1353,7 @@ dependencies = [
 
 [[package]]
 name = "editor-session"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "editor-core",
  "editor-i18n",
@@ -1363,7 +1363,7 @@ dependencies = [
 
 [[package]]
 name = "editor-syntax"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "editor-core",
  "tracing",
@@ -1385,7 +1385,7 @@ dependencies = [
 
 [[package]]
 name = "editor-terminal"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "alacritty_terminal",
  "portable-pty",
@@ -1394,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "editor-update"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "editor-i18n",
  "minisign",

@@ -118,6 +118,14 @@ jobs:
           path: licenses
       - name: Compila
         run: cargo build --release --locked -p editor
+      - name: Non serve il runtime di Visual C++ (.cargo/config.toml)
+        shell: pwsh
+        run: |
+          $exe = [IO.File]::ReadAllBytes("$PWD/target/release/krustycode.exe")
+          if ([Text.Encoding]::ASCII.GetString($exe) -match 'VCRUNTIME\d+\.dll') {
+            Write-Output "::error::krustycode.exe richiede $($Matches[0])"
+            exit 1
+          }
       - name: Pacchetti (zip e installer)
         shell: pwsh
         run: |

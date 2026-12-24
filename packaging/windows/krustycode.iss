@@ -31,6 +31,7 @@ AppId={{CE08F289-5522-4DBF-896F-E2F50F40E508}
 AppName=Krusty Code
 AppVersion={#AppVersion}
 AppVerName=Krusty Code {#AppVersion}
+AppPublisher=Cristiano Aloigi
 DefaultDirName={autopf}\Krusty Code
 DefaultGroupName=Krusty Code
 DisableProgramGroupPage=yes
